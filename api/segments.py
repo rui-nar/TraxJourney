@@ -142,14 +142,14 @@ def _compute_segment_geometry(
             seg.start.lat, seg.start.lon, seg.end.lat, seg.end.lon)
         ROUTE_RESOLVES.labels(
             "boat", ferry.source, str(ferry.degraded).lower()).inc()
-        return ferry.polyline, 2, ferry.degraded, "ferry"
+        return ferry.polyline, 2, ferry.degraded, ferry.strategy
 
     if seg.segment_type == "bus":
         bus = get_bus_geometry(
             seg.start.lat, seg.start.lon, seg.end.lat, seg.end.lon)
         ROUTE_RESOLVES.labels(
             "bus", bus.source, str(bus.degraded).lower()).inc()
-        return bus.polyline, 2, bus.degraded, "bus"
+        return bus.polyline, 2, bus.degraded, bus.strategy
 
     raise ValueError("Route resolution only supported for train, boat, and bus segments")
 

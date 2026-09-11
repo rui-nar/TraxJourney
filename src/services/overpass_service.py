@@ -1389,6 +1389,16 @@ def _resolve_route(
     source: RouteSource,
 ) -> tuple[list[list[float]], str]:
     """
+    Returns (polyline, strategy). The strategy is qualified by mode —
+    ``ferry_relation``, ``bus_way_dijkstra`` — because "relation" alone means
+    something different for each, and the value is stored on the segment as
+    ``route_strategy`` where rail's own names sit beside it.
+
+    It used to be computed here, logged, and dropped, with the segment stamped
+    with the mode instead ("ferry"). That made the one question the stamp
+    exists to answer — which trips did this strategy draw — unanswerable for
+    everything that is not a train (issue #364, adversarial review).
+
     Three strategies tried in order, against one source:
       A  Route-relation strategy: query OSM route relations for *route_tag*
          (e.g. "ferry", "bus"), pick the best-fitting one, return trimmed geometry.
@@ -1420,7 +1430,11 @@ def _resolve_route(
             _log.info("ferry strategy C (ferry=yes dijkstra) failed: %s", exc)
     if poly is None:
         raise OverpassError(f"No {route_tag} route found between the two endpoints")
-    return poly, strategy
+    # `ferry_yes_dijkstra` already names its mode; `relation` and `way_dijkstra`
+    # do not, and unqualified they would collide across ferry and bus.
+    qualified = (strategy if strategy.startswith(route_tag)
+                 else f"{route_tag}_{strategy}")
+    return poly, qualified
 
 
 def _via_route_relation_type(
