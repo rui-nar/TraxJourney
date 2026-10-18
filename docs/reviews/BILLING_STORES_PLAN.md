@@ -127,3 +127,41 @@ Envelope: plan section "Review envelope" + REVIEW.md defaults
 ## Round 3 — 2026-10-18, reviewed at 7ee461e2 + uncommitted plan (round 2 fixes)
 
 No findings. The review stops here (REVIEW.md §6).
+
+## Unit U1 review, round 1 — 2026-10-18, reviewed at feat/bs-u1 289ad0b2 (diff from f0c414be)
+
+### U1R1-1 — A released schedule no longer clears the pending downgrade
+- Trigger: a subscriber with a scheduled downgrade; the schedule is released in Stripe → the event carries no `subscription` (moved to `released_subscription`) → dropped → /me keeps promising a tier change Stripe will not make
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U1R1-2 — /change-plan compares with the governing plan, not the live subscription being changed
+- Trigger: Tier 3 goes unpaid (still granting), user buys Tier 1, asks to upgrade to Tier 3 → 409 already_on_plan
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports "already on that plan" on an upgrade; /change-plan answers already_on_plan where target.plan differs from the request; or plan R1-6 is taken up (fix both together)
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U1R1-3 — Two first events of a dashboard-created subscription race to insert the same row
+- Trigger: support creates a subscription in the dashboard → created and updated arrive together with no account lock → IntegrityError, 500, Stripe redelivers
+- Scores: trigger=plausible, impact=degraded-ux, detect=logged, later=cheap, fix=S/shared, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: an IntegrityError on store_subscription (store, external_id) appears in webhook logs, or dashboard-created subscriptions become routine
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U1R1-4 — Deleting an account with only an abandoned checkout needs Stripe and says "paid plan"
+- Trigger: a Free user abandons a checkout, later deletes the account while Stripe is unreachable → 502 mentioning a paid plan
+- Scores: trigger=plausible, impact=cosmetic (triager; reviewer said degraded-ux), detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user complains the deletion mentions a plan they never had, or deletion 502s appear for accounts with no Stripe subscription row
+- Guard: —
+- Override: —
+- Outcome: open
