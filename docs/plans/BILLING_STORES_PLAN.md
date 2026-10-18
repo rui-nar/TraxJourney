@@ -156,7 +156,7 @@ step).
 **D6 — Own verification (owner, 2026-10-17).** No RevenueCat. The server
 talks to each store.
 
-- **App Store:** Apple's `app-store-server-library` (PyPI, MIT, maintained by
+- **App Store:** Apple's `app-store-server-library` (PyPI, permissive licence, maintained by
   Apple). It verifies signed payloads against Apple's root certificates,
   which we vendor, and calls the App Store Server API with an In-App
   Purchase key. *Rules out* our own JWS chain check: getting it subtly
