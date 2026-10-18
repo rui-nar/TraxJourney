@@ -633,7 +633,7 @@ def _documented_update() -> str:
 
     doc = (Path(__file__).resolve().parents[1] / "docs" / "BILLING.md").read_text(
         encoding="utf-8")
-    found = re.findall(r"^\s*(UPDATE subscription SET status = 'canceled'[^;]*;)",
+    found = re.findall(r"^\s*(UPDATE store_subscription SET status = 'canceled'[^;]*;)",
                        doc, re.MULTILINE)
     assert len(found) == 1, "docs/BILLING.md must document exactly one such UPDATE"
     return found[0]

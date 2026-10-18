@@ -381,19 +381,22 @@ refusal and a server-log warning point here.
 
    ```sql
    SELECT id, email FROM userinfo WHERE email = 'user@example.com';
-   SELECT provider_customer_id, provider_subscription_id, status
-     FROM subscription WHERE user_info_id = <id>;
+   SELECT provider_customer_id FROM subscription WHERE user_info_id = <id>;
+   SELECT store, external_id, customer_id, status
+     FROM store_subscription WHERE user_info_id = <id>;
    ```
 
-2. In the Stripe dashboard of the account this deployment used, open the
-   customer `provider_customer_id` (or search for `provider_subscription_id`)
-   and make sure **every** subscription is canceled. Cancel any that is not,
+2. In the Stripe dashboard of the account this deployment used, open each
+   customer listed (`provider_customer_id`, and the `customer_id` of every
+   `stripe` row), or search for each `external_id` of a `stripe` row, and
+   make sure **every** subscription is canceled. Cancel any that is not,
    and expire any open checkout session.
 
 3. Only then, record it (back up the database first):
 
    ```sql
-   UPDATE subscription SET status = 'canceled' WHERE user_info_id = <id>;
+   UPDATE store_subscription SET status = 'canceled'
+    WHERE user_info_id = <id> AND store = 'stripe';
    ```
 
 4. Delete the account again. With a customer on record and a status that
