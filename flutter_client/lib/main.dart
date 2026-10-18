@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'src/api/client.dart';
 import 'src/auth/auth_service.dart';
 import 'src/auth/auth_notifier.dart';
+import 'src/billing/purchase_sync.dart';
 import 'src/projects/projects_service.dart';
 import 'src/projects/projects_notifier.dart';
 import 'src/projects/project_service.dart';
@@ -54,6 +55,9 @@ void main() async {
   // A Strava connect can finish after the screen that started it is gone,
   // so its outcome is shown through the app-level messenger.
   showStravaConnectOutcomes(scaffoldMessengerKey);
+  // In-app purchases (#581), iOS and Android only: listened to from the
+  // start, so a purchase an earlier run left unfinished is sent again.
+  startPurchaseSync();
   runApp(
     // MultiProvider lives here — above TraxJourneyApp — so its providers are
     // never reconstructed by theme changes. Only the Builder inside
@@ -64,7 +68,12 @@ void main() async {
           create: (_) => ThemeNotifier(),
         ),
         ChangeNotifierProvider<AuthNotifier>(
-          create: (_) => AuthNotifier(AuthService())..init(),
+          create: (_) {
+            final auth = AuthNotifier(AuthService())..init();
+            // Purchases that waited for a session are sent once there is one.
+            purchaseSync?.followSignIn(auth);
+            return auth;
+          },
         ),
         ChangeNotifierProvider<OnboardingNotifier>(
           create: (_) => OnboardingNotifier(hasSeenOnboarding),

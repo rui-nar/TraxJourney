@@ -71,6 +71,15 @@ dependencies:
   sign_in_with_apple: ^8.2.0
   crypto: ^3.0.7
 
+  # In-app purchase on iOS and Android (#581). StoreKit 2 is the storekit
+  # package's default, so each transaction arrives as the JWS the server
+  # verifies. The platform packages are named for their store-specific calls:
+  # Play's past purchases and replacement modes, and their purchase types.
+  in_app_purchase: ^3.3.1
+  in_app_purchase_android: ^0.5.4
+  in_app_purchase_platform_interface: ^1.4.1
+  in_app_purchase_storekit: ^0.4.14
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

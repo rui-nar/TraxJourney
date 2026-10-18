@@ -82,6 +82,128 @@ void main() {
     });
   });
 
+  group('BillingStatus.fromJson store fields (#581)', () {
+    test('reads the stores, the subscriptions and the account token', () {
+      final status = BillingStatus.fromJson({
+        'billing_enabled': true,
+        'plan': 'tier_2',
+        'status': 'active',
+        'store': 'app_store',
+        'subscriptions': [
+          {
+            'store': 'app_store',
+            'plan': 'tier_2',
+            'plan_name': 'Tier 2',
+            'status': 'active',
+            'current_period_end': 1893456000.0,
+            'cancel_at_period_end': false,
+            'pending_plan': 'tier_1',
+            'pending_plan_at': 1893456000.0,
+            'product_id': 'traxjourney.tier_2.monthly',
+          },
+          {
+            'store': 'stripe',
+            'plan': 'tier_1',
+            'plan_name': 'Tier 1',
+            'status': 'active',
+            'current_period_end': 1893000000,
+            'cancel_at_period_end': true,
+            'pending_plan': '',
+            'pending_plan_at': 0,
+            'product_id': 'tier_1_monthly',
+          },
+        ],
+        'duplicate': true,
+        'purchase_channels': ['stripe', 'app_store'],
+        'store_account_token': '3f0c2a52-1d4e-4c8e-9a51-0e7f9b1c2d3e',
+        'portal_available': true,
+      });
+
+      expect(status.store, 'app_store');
+      expect(status.duplicate, isTrue);
+      expect(status.purchaseChannels, ['stripe', 'app_store']);
+      expect(status.storeAccountToken, '3f0c2a52-1d4e-4c8e-9a51-0e7f9b1c2d3e');
+      expect(status.portalAvailable, isTrue);
+      expect(status.subscriptions, hasLength(2));
+      final apple = status.subscriptions.first;
+      expect(apple.store, 'app_store');
+      expect(apple.plan, 'tier_2');
+      expect(apple.planName, 'Tier 2');
+      expect(apple.status, 'active');
+      expect(apple.currentPeriodEnd, 1893456000.0);
+      expect(apple.cancelAtPeriodEnd, isFalse);
+      expect(apple.pendingPlan, 'tier_1');
+      expect(apple.pendingPlanAt, 1893456000.0);
+      expect(apple.productId, 'traxjourney.tier_2.monthly');
+      expect(status.subscriptions.last.cancelAtPeriodEnd, isTrue);
+      expect(status.subscriptions.last.currentPeriodEnd, 1893000000.0);
+    });
+
+    test('portal_available false is taken as said, whatever the status', () {
+      final status = BillingStatus.fromJson(
+          {'status': 'canceled', 'portal_available': false});
+      expect(status.portalAvailable, isFalse);
+    });
+
+    test('an older server without them parses to defaults', () {
+      final status = BillingStatus.fromJson({
+        'billing_enabled': true,
+        'plan': 'tier_1',
+        'status': 'active',
+      });
+      expect(status.store, '');
+      expect(status.subscriptions, isEmpty);
+      expect(status.duplicate, isFalse);
+      expect(status.storeAccountToken, '');
+      // It sold through Stripe alone, and opened the portal for any account
+      // that had bought once.
+      expect(status.purchaseChannels, ['stripe']);
+      expect(status.portalAvailable, isTrue);
+    });
+
+    test('an older server with billing off offers no channel and no portal',
+        () {
+      final status = BillingStatus.fromJson({});
+      expect(status.purchaseChannels, isEmpty);
+      expect(status.portalAvailable, isFalse);
+      expect(status.subscriptions, isEmpty);
+    });
+
+    test('a subscription entry with missing fields does not throw', () {
+      final status = BillingStatus.fromJson({
+        'subscriptions': [
+          {'store': 'play'},
+        ],
+      });
+      final play = status.subscriptions.single;
+      expect(play.store, 'play');
+      expect(play.plan, 'free');
+      expect(play.status, 'none');
+      expect(play.currentPeriodEnd, 0);
+      expect(play.productId, '');
+    });
+  });
+
+  group('PlanInfo.fromJson store products (#581)', () {
+    test('reads each store product id', () {
+      final plan = PlanInfo.fromJson({
+        'id': 'tier_1',
+        'store_products': {
+          'app_store': 'traxjourney.tier_1.monthly',
+          'play': 'traxjourney.tier_1',
+        },
+      });
+      expect(plan.storeProducts, {
+        'app_store': 'traxjourney.tier_1.monthly',
+        'play': 'traxjourney.tier_1',
+      });
+    });
+
+    test('an older server without them has none', () {
+      expect(PlanInfo.fromJson({'id': 'tier_1'}).storeProducts, isEmpty);
+    });
+  });
+
   group('PlanInfo.fromJson purchasable', () {
     test('reads the flag the server sends', () {
       expect(PlanInfo.fromJson({'id': 'tier_1', 'purchasable': true}).purchasable,
@@ -149,6 +271,50 @@ void main() {
   });
 
   group('BillingService', () {
+    test('verifyAppStore() posts the signed transaction and reads /me',
+        () async {
+      late http.Request request;
+      final mock = MockClient((req) async {
+        request = req;
+        return http.Response(
+            jsonEncode({
+              'billing_enabled': true,
+              'plan': 'tier_1',
+              'store': 'app_store',
+            }),
+            200);
+      });
+      final status = await _service(mock).verifyAppStore('a.b.c');
+      expect(request.method, 'POST');
+      expect(request.url.path, '/api/billing/app-store/transactions');
+      expect(jsonDecode(request.body), {'signed_transaction': 'a.b.c'});
+      expect(status.plan, 'tier_1');
+      expect(status.store, 'app_store');
+    });
+
+    test('verifyPlay() posts the product and the purchase token', () async {
+      late http.Request request;
+      final mock = MockClient((req) async {
+        request = req;
+        return http.Response(
+            jsonEncode({'billing_enabled': true, 'plan': 'tier_3'}), 200);
+      });
+      final status =
+          await _service(mock).verifyPlay('traxjourney.tier_3', 'tok');
+      expect(request.url.path, '/api/billing/play/purchases');
+      expect(jsonDecode(request.body),
+          {'product_id': 'traxjourney.tier_3', 'purchase_token': 'tok'});
+      expect(status.plan, 'tier_3');
+    });
+
+    test('a refused verification surfaces as ApiException', () async {
+      final mock = MockClient((req) async => http.Response(
+          jsonEncode({'detail': 'x', 'code': 'owned_by_other_account'}), 409));
+      expect(_service(mock).verifyAppStore('a.b.c'),
+          throwsA(isA<ApiException>()
+              .having((e) => e.statusCode, 'statusCode', 409)));
+    });
+
     test('status() reads /api/billing/me', () async {
       late String path;
       final mock = MockClient((req) async {
