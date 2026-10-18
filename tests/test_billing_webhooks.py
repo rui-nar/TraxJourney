@@ -14,12 +14,14 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from models.billing import Subscription
+from models.billing import StoreSubscription, Subscription
 from models.user import UserInfo
+from src.billing.entitlements import governing_row, store_rows
 from src.billing.plans import FREE, TIER_1, TIER_2, TIER_3, price_lookup_key
 from src.billing.subscriptions import (
     apply_schedule,
     apply_update,
+    get_store_row,
     get_subscription,
     is_orphaned,
     set_admin_override,
@@ -278,6 +280,12 @@ def sess():
         yield session
 
 
+def _sub(sess, subscription_id="sub_1") -> StoreSubscription:
+    """The Stripe row of one subscription, as committed (#482)."""
+    sess.expire_all()
+    return get_store_row(sess, "stripe", subscription_id)
+
+
 def _update(**kw) -> SubscriptionUpdate:
     defaults = dict(
         event_id="evt_1", event_at=1000.0, customer_id="cus_1",
@@ -291,10 +299,10 @@ def _update(**kw) -> SubscriptionUpdate:
 class TestApplyUpdate:
     def test_creates_the_row_on_first_event(self, sess):
         assert apply_update(sess, _update()) is True
-        row = get_subscription(sess, 1)
+        row = _sub(sess)
         assert row.plan == TIER_2
         assert row.status == "active"
-        assert row.provider_customer_id == "cus_1"
+        assert get_subscription(sess, 1).provider_customer_id == "cus_1"
 
     def test_replaying_the_same_event_is_a_no_op(self, sess):
         apply_update(sess, _update())
@@ -308,14 +316,14 @@ class TestApplyUpdate:
             event_id="evt_old", event_at=1000.0, plan=FREE, status="canceled",
         ))
         assert applied is False
-        assert get_subscription(sess, 1).plan == TIER_2
+        assert _sub(sess).plan == TIER_2
 
     def test_a_newer_event_updates_the_row(self, sess):
         apply_update(sess, _update(event_id="evt_1", event_at=1000.0))
         apply_update(sess, _update(
             event_id="evt_2", event_at=2000.0, plan=FREE, status="canceled",
         ))
-        assert get_subscription(sess, 1).plan == FREE
+        assert _sub(sess).plan == FREE
 
     def test_events_are_matched_by_customer_id_when_our_id_is_absent(self, sess):
         apply_update(sess, _update())  # checkout event carries user_info_id
@@ -324,7 +332,7 @@ class TestApplyUpdate:
             status="past_due",
         ))
         assert applied is True
-        assert get_subscription(sess, 1).status == "past_due"
+        assert _sub(sess).status == "past_due"
 
     def test_an_unattributable_event_is_ignored_not_an_error(self, sess):
         """A 2xx is still owed, or the provider retries forever."""
@@ -337,14 +345,13 @@ class TestApplyUpdate:
                                    current_period_end=9999.0))
         apply_update(sess, _update(event_id="evt_co", event_at=1500.0,
                                    current_period_end=0.0))
-        assert get_subscription(sess, 1).current_period_end == 9999.0
+        assert _sub(sess).current_period_end == 9999.0
 
     def test_a_webhook_does_not_clear_an_admin_comp(self, sess):
         set_admin_override(sess, 1, TIER_2)
         apply_update(sess, _update(plan=FREE, status="canceled"))
-        row = get_subscription(sess, 1)
-        assert row.admin_override_plan == TIER_2
-        assert row.plan == FREE  # provider state is still recorded faithfully
+        assert get_subscription(sess, 1).admin_override_plan == TIER_2
+        assert _sub(sess).plan == FREE  # provider state is still recorded faithfully
 
 
 class TestDeletedAccounts:
@@ -374,22 +381,23 @@ class TestDeletedAccounts:
         assert get_subscription(sess, 1).provider_customer_id == "cus_1"
 
 
-class TestOneTrackedSubscription:
-    """The row tracks one subscription (issue #429, review round 4)."""
+class TestOneRowPerSubscription:
+    """Each subscription has its own row (issue #429 review round 4; #482)."""
 
     def test_another_subscription_ending_leaves_a_live_one_alone(self, sess):
         """A paying user must not lose their plan because some other
-        subscription of theirs ended."""
+        subscription of theirs ended. The ending is recorded on its own row."""
         apply_update(sess, _update(subscription_id="sub_a", status="active",
                                    plan=TIER_2))
         applied = apply_update(sess, _update(
             event_id="evt_2", event_at=2000.0, subscription_id="sub_b",
             status="canceled", plan=FREE,
         ))
-        assert applied is False
-        row = get_subscription(sess, 1)
-        assert (row.provider_subscription_id, row.status, row.plan) == (
-            "sub_a", "active", TIER_2)
+        assert applied is True
+        row = _sub(sess, "sub_a")
+        assert (row.external_id, row.status, row.plan) == ("sub_a", "active", TIER_2)
+        assert _sub(sess, "sub_b").status == "canceled"
+        assert governing_row(store_rows(sess, 1)).external_id == "sub_a"
 
     def test_the_tracked_subscription_ending_is_recorded(self, sess):
         apply_update(sess, _update(subscription_id="sub_a", status="active"))
@@ -397,20 +405,19 @@ class TestOneTrackedSubscription:
             event_id="evt_2", event_at=2000.0, subscription_id="sub_a",
             status="canceled", plan=FREE,
         )) is True
-        assert get_subscription(sess, 1).status == "canceled"
+        assert _sub(sess, "sub_a").status == "canceled"
 
     def test_a_new_live_subscription_takes_over(self, sess):
         """Buying again after cancelling, or a second subscription started
-        from the dashboard: the live one is what the account now has."""
+        from the dashboard: the live one is what decides the plan now."""
         apply_update(sess, _update(subscription_id="sub_a", status="canceled",
                                    plan=FREE))
         assert apply_update(sess, _update(
             event_id="evt_2", event_at=2000.0, subscription_id="sub_b",
             status="active", plan=TIER_3,
         )) is True
-        row = get_subscription(sess, 1)
-        assert (row.provider_subscription_id, row.status, row.plan) == (
-            "sub_b", "active", TIER_3)
+        row = governing_row(store_rows(sess, 1))
+        assert (row.external_id, row.status, row.plan) == ("sub_b", "active", TIER_3)
 
 
 class TestIsOrphaned:
@@ -518,7 +525,7 @@ class TestApplySchedule:
     def test_records_the_pending_change_without_touching_the_plan(self, sess):
         apply_update(sess, _update(plan=TIER_3))
         assert apply_schedule(sess, _schedule()) is True
-        row = get_subscription(sess, 1)
+        row = _sub(sess)
         assert row.pending_plan == TIER_1
         assert row.pending_plan_at == 5000.0
         # The point of "at the end of the period": they keep what they paid for.
@@ -535,13 +542,13 @@ class TestApplySchedule:
     def test_a_schedule_for_another_subscription_is_ignored(self, sess):
         apply_update(sess, _update(plan=TIER_3, subscription_id="sub_1"))
         assert apply_schedule(sess, _schedule(subscription_id="sub_other")) is False
-        assert get_subscription(sess, 1).pending_plan == ""
+        assert _sub(sess).pending_plan == ""
 
     def test_cancelling_the_schedule_clears_what_was_pending(self, sess):
         apply_update(sess, _update(plan=TIER_3))
         apply_schedule(sess, _schedule())
         assert apply_schedule(sess, _schedule(plan="", effective_at=0.0)) is True
-        row = get_subscription(sess, 1)
+        row = _sub(sess)
         assert row.pending_plan == ""
         assert row.pending_plan_at == 0.0
 
@@ -551,7 +558,7 @@ class TestApplySchedule:
         apply_update(sess, _update(plan=TIER_3))
         apply_schedule(sess, _schedule())
         apply_update(sess, _update(event_id="evt_2", event_at=6000.0, plan=TIER_1))
-        row = get_subscription(sess, 1)
+        row = _sub(sess)
         assert row.plan == TIER_1
         assert row.pending_plan == ""
 
@@ -560,7 +567,7 @@ class TestApplySchedule:
         apply_update(sess, _update(plan=TIER_3))
         apply_schedule(sess, _schedule())
         apply_update(sess, _update(event_id="evt_2", event_at=6000.0, plan=TIER_2))
-        assert get_subscription(sess, 1).pending_plan == ""
+        assert _sub(sess).pending_plan == ""
 
     def test_an_unrelated_update_leaves_the_promise_alone(self, sess):
         """A card retry does not cancel a scheduled downgrade."""
@@ -568,7 +575,7 @@ class TestApplySchedule:
         apply_schedule(sess, _schedule())
         apply_update(sess, _update(event_id="evt_2", event_at=6000.0,
                                    plan=TIER_3, status="past_due"))
-        assert get_subscription(sess, 1).pending_plan == TIER_1
+        assert _sub(sess).pending_plan == TIER_1
 
 
 class TestAdminOverride:
@@ -670,7 +677,7 @@ class TestContractStart:
         apply_update(sess, _update(event_id="evt_2", event_at=2000.0,
                                    plan=TIER_3, paid_since=1900.0))
         row = _committed(sess)
-        assert row.plan == TIER_3
+        assert _sub(sess).plan == TIER_3
         assert row.contract_started_at == 950.0
 
     def test_a_new_subscription_after_the_last_ended_starts_a_new_contract(self, sess):
@@ -740,10 +747,11 @@ class TestContractStart:
         assert _committed(sess).contract_started_at == 0
 
     def test_a_backfilled_contract_is_never_reopened_by_its_renewals(self, sess):
-        sess.add(Subscription(user_info_id=1, status="active",
-                              provider_subscription_id="sub_1",
+        sess.add(Subscription(user_info_id=1,
                               contract_subscription_id="sub_1",
                               contract_started_at=1.0))
+        sess.add(StoreSubscription(user_info_id=1, store="stripe",
+                                   external_id="sub_1", status="active"))
         sess.commit()
         apply_update(sess, _update(paid_since=1_780_000_000.0))
         assert _committed(sess).contract_started_at == 1.0
@@ -756,7 +764,7 @@ class TestContractStart:
                                    paid_since=950.0))
         row = _committed(sess)
         assert row.contract_started_at == 0
-        assert row.status == "past_due"
+        assert _sub(sess).status == "past_due"
 
 
 class TestContractWebhook:
@@ -775,12 +783,14 @@ class TestContractWebhook:
         SQLModel.metadata.create_all(engine)
         with Session(engine) as s:
             s.add(UserInfo(id=1, email="a@example.com", display_name="A"))
-            s.add(Subscription(user_info_id=1, status="active",
+            s.add(Subscription(user_info_id=1,
                                provider_customer_id="cus_1",
-                               provider_subscription_id="sub_2",
                                contract_subscription_id="sub_1",
                                contract_started_at=950.0,
                                contract_checked_subscription_id=checked))
+            s.add(StoreSubscription(user_info_id=1, store="stripe",
+                                    external_id="sub_2", customer_id="cus_1",
+                                    status="active"))
             s.commit()
         asked = []
 

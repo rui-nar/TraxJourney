@@ -21,7 +21,7 @@ import models.db as db_module
 import src.admin.storage as storage_mod
 from api.deps import get_current_user
 from api.router import app
-from models.billing import Subscription, UserUsage
+from models.billing import StoreSubscription, Subscription, UserUsage
 from models.project_db import DBMemory, DBProject
 from models.user import LocalUser, UserInfo
 from src.billing.gateway import GatewayError, set_gateway
@@ -65,6 +65,12 @@ class FakeGateway:
         # Asked only for a row with no contract start on record (#441); these
         # tests are about cancelling, so there is nothing paid to refund.
         return None
+
+    def ensure_customer(self, user_info_id, email):
+        return "cus_new"
+
+    def expire_open_checkouts(self, customer_id):
+        return []
 
     def create_checkout_session(self, **kwargs):
         self.checkout_calls.append(kwargs)
@@ -124,10 +130,12 @@ def _seed(engine, *, status="active", customer="cus_1", sub_id="sub_live",
         sess.add(DBMemory(project_id=proj.id, date="2026-01-01"))
         sess.add(UserUsage(user_info_id=uid, storage_bytes=10))
         if with_subscription:
-            sess.add(Subscription(
-                user_info_id=uid, plan="tier_2", status=status,
-                provider_customer_id=customer, provider_subscription_id=sub_id,
-            ))
+            sess.add(Subscription(user_info_id=uid, provider_customer_id=customer))
+            if sub_id and status != "none":
+                sess.add(StoreSubscription(
+                    user_info_id=uid, store="stripe", external_id=sub_id,
+                    customer_id=customer, plan="tier_2", status=status,
+                ))
         sess.commit()
     return uid
 
@@ -719,8 +727,8 @@ class TestOwnCancellationDuringDeletion:
     re-check then refused a paying user with 409 "billing changed"."""
 
     @pytest.mark.parametrize("sub_id, recorded", [
-        ("sub_live", True),     # the tracked one: recorded as canceled
-        ("sub_second", False),  # another one ending never overwrites the row
+        ("sub_live", True),    # recorded as canceled on its row
+        ("sub_second", True),  # recorded on a row of its own, touching no other
     ])
     def test_the_cancellation_event_does_not_stop_the_deletion(
         self, file_engine, sub_id, recorded,

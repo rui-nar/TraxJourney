@@ -29,7 +29,7 @@ import models.db as db_module
 import src.admin.storage as storage_mod
 from api.deps import get_current_user
 from api.router import app
-from models.billing import Subscription, SubscriptionRefund
+from models.billing import StoreSubscription, Subscription, SubscriptionRefund
 from models.user import LocalUser, UserInfo
 from src.billing.refunds import prorated_refund_amount
 from src.billing.gateway import (
@@ -262,12 +262,22 @@ def _seed(engine, *, started=START, status="active", sub_id="sub_1",
         sess.refresh(user)
         uid = user.id
         sess.add(Subscription(
-            user_info_id=uid, plan="tier_2", status=status,
-            provider_customer_id=customer, provider_subscription_id=sub_id,
+            user_info_id=uid, provider_customer_id=customer,
             contract_started_at=started, contract_subscription_id=contract,
         ))
+        if sub_id:
+            sess.add(StoreSubscription(
+                user_info_id=uid, store="stripe", external_id=sub_id,
+                customer_id=customer, plan="tier_2", status=status,
+            ))
         sess.commit()
     return uid
+
+
+def _sub(engine, sub_id="sub_1") -> StoreSubscription | None:
+    with Session(engine) as sess:
+        return sess.exec(select(StoreSubscription).where(
+            StoreSubscription.external_id == sub_id)).first()
 
 
 def _as(uid) -> TestClient:
@@ -953,7 +963,7 @@ class TestWithdraw:
 
         assert gw.calls("cancel") == [("cancel", "sub_1")]
         assert gw.calls("refund")[0][1] == "sub_1"
-        assert _row(engine, uid).status == "active"  # sub_2 still runs
+        assert _sub(engine, "sub_2").status == "active"  # sub_2 still runs
 
     def test_without_billing_it_does_not_exist(self, engine, monkeypatch):
         monkeypatch.setenv("BILLING_ENABLED", "0")
@@ -1077,6 +1087,9 @@ class TestCheckoutTermsLink:
                 calls.append(kwargs)
                 return {"url": "https://pay.test", "customer_id": "cus_1",
                         "session_id": "cs_1"}
+
+            def expire_open_checkouts(self, customer_id):
+                return []
 
         monkeypatch.setattr(billing_mod, "_FRONTEND_ORIGIN", "https://app.test")
         uid = _seed(engine, status="none", sub_id="", contract="", started=0.0)
@@ -1435,11 +1448,12 @@ class TestEarlierContractsPendingRefund:
         with Session(engine) as sess:
             row = sess.exec(select(Subscription).where(
                 Subscription.user_info_id == uid)).first()
-            row.provider_subscription_id = "sub_2"
             row.contract_subscription_id = "sub_2"
             row.contract_started_at = START + 12 * DAY
-            row.status = "active"
             sess.add(row)
+            sess.add(StoreSubscription(user_info_id=uid, store="stripe",
+                                       external_id="sub_2", customer_id="cus_1",
+                                       plan="tier_2", status="active"))
             sess.commit()
         clock.now = START + 30 * DAY  # sub_2's window closed too
         return uid, gw
@@ -1970,10 +1984,12 @@ class TestEarlierContractsCancelNeverLanded:
         with Session(engine) as sess:
             row = sess.exec(select(Subscription).where(
                 Subscription.user_info_id == uid)).first()
-            row.provider_subscription_id = "sub_2"
             row.contract_subscription_id = "sub_2"
             row.contract_started_at = START + 12 * DAY
             sess.add(row)
+            sess.add(StoreSubscription(user_info_id=uid, store="stripe",
+                                       external_id="sub_2", customer_id="cus_1",
+                                       plan="tier_2", status="active"))
             sess.commit()
         clock.now = START + 30 * DAY  # sub_2's window closed too
         gw.fail_cancel = False

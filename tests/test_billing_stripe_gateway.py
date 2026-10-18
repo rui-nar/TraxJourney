@@ -479,6 +479,13 @@ class _FakeStripe:
             def delete(cid):  # must never be called
                 fake.log.append(("customer.delete", cid))
 
+            @staticmethod
+            def create(**params):
+                fake.log.append(("customer.create", params))
+                if customer_error is not None:
+                    raise customer_error
+                return _obj(id="cus_made")
+
         class Session:
             @staticmethod
             def list(**params):
@@ -632,6 +639,51 @@ class TestCancelAllForCustomer:
         fake = _FakeStripe()
         with pytest.raises(GatewayError):
             _install(monkeypatch, fake).cancel_all_for_customer("")
+
+
+class TestOneCustomerPerAccount:
+    """Every checkout names the account's customer, made beforehand (#482, D8)."""
+
+    def test_the_customer_is_created_under_the_accounts_idempotency_key(
+        self, monkeypatch,
+    ):
+        """Two first checkouts at once must get the same customer back."""
+        fake = _FakeStripe()
+        assert _install(monkeypatch, fake).ensure_customer(7, "a@x.io") == "cus_made"
+        assert fake.calls("customer.create") == [{
+            "metadata": {"user_info_id": "7"}, "email": "a@x.io",
+            "idempotency_key": "traxjourney-customer-7",
+        }]
+
+    def test_a_failed_creation_is_an_error(self, monkeypatch):
+        import stripe
+        fake = _FakeStripe(customer_error=stripe.APIConnectionError("reset"))
+        with pytest.raises(GatewayError):
+            _install(monkeypatch, fake).ensure_customer(7, "a@x.io")
+
+    def test_open_checkouts_are_expired(self, monkeypatch):
+        fake = _FakeStripe(sessions=[{"id": "cs_1"}, {"id": "cs_2"}])
+        expired = _install(monkeypatch, fake).expire_open_checkouts("cus_1")
+        assert expired == ["cs_1", "cs_2"]
+        assert fake.calls("session.list") == [
+            {"customer": "cus_1", "status": "open", "limit": 100}]
+        assert fake.calls("session.expire") == ["cs_1", "cs_2"]
+
+    def test_a_session_still_open_after_a_failed_expire_is_an_error(self, monkeypatch):
+        import stripe
+        fake = _FakeStripe(
+            sessions=[{"id": "cs_1"}],
+            expire_error=stripe.APIConnectionError("reset"),
+            session_status_after_expire_error="open",
+        )
+        with pytest.raises(GatewayError):
+            _install(monkeypatch, fake).expire_open_checkouts("cus_1")
+
+    def test_a_listing_failure_is_an_error(self, monkeypatch):
+        import stripe
+        fake = _FakeStripe(list_error=stripe.APIConnectionError("reset"))
+        with pytest.raises(GatewayError):
+            _install(monkeypatch, fake).expire_open_checkouts("cus_1")
 
 
 class TestMissingSubscriptionWithAKnownCustomer:

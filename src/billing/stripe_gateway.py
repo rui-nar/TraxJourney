@@ -250,6 +250,55 @@ class StripeGateway:
             "session_id": str(_field(session, "id") or ""),
         }
 
+    def ensure_customer(self, user_info_id: int, email: str) -> str:
+        """Create the account's Stripe customer before its first checkout (D8).
+
+        Under the idempotency key ``traxjourney-customer-<id>``: two first
+        checkouts at once (two tabs) get the same customer back rather than
+        one each. The caller stores it, keeping one stored meanwhile.
+        """
+        stripe = _stripe()
+        params: dict = {"metadata": {"user_info_id": str(user_info_id)}}
+        if email:
+            params["email"] = email
+        try:
+            customer = stripe.Customer.create(
+                **params, idempotency_key=f"traxjourney-customer-{user_info_id}")
+        except Exception as exc:
+            _log.warning("Stripe customer creation failed for account %s: %s",
+                         user_info_id, exc)
+            raise GatewayError(str(exc)) from exc
+        customer_id = str(_field(customer, "id") or "")
+        if not customer_id:
+            raise GatewayError("Stripe returned a customer without an id")
+        return customer_id
+
+    def expire_open_checkouts(self, customer_id: str) -> list[str]:
+        """Expire every open checkout session of ``customer_id`` (D8)."""
+        stripe = _stripe()
+        if not customer_id:
+            return []
+        try:
+            return self._expire_open_sessions(stripe, customer_id)
+        except GatewayError:
+            raise
+        except Exception as exc:
+            _log.warning("Stripe session listing failed for customer %s: %s",
+                         customer_id, exc)
+            raise GatewayError(str(exc)) from exc
+
+    def _expire_open_sessions(self, stripe, customer_id: str) -> list[str]:
+        """List the customer's open checkout sessions and expire each one."""
+        sessions = stripe.checkout.Session.list(
+            customer=customer_id, status="open", limit=100
+        )
+        expired = []
+        for session in sessions.auto_paging_iter():
+            session_id = str(_field(session, "id") or "")
+            self._expire_session(stripe, session_id)
+            expired.append(session_id)
+        return expired
+
     def expire_checkout_session(self, session_id: str) -> None:
         """Expire one checkout session; see :meth:`_expire_session`."""
         stripe = _stripe()
@@ -435,11 +484,7 @@ class StripeGateway:
             return []  # a deleted customer has nothing left that can bill
 
         try:
-            sessions = stripe.checkout.Session.list(
-                customer=customer_id, status="open", limit=100
-            )
-            for session in sessions.auto_paging_iter():
-                self._expire_session(stripe, str(_field(session, "id") or ""))
+            self._expire_open_sessions(stripe, customer_id)
             subscriptions = stripe.Subscription.list(
                 customer=customer_id, status="all", limit=100
             )

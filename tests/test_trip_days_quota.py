@@ -18,7 +18,7 @@ import api.strava as strava_module
 import models.db as db_module
 from api.deps import get_current_user
 from api.router import app
-from models.billing import Subscription
+from models.billing import StoreSubscription
 from models.project_db import DBMemory, DBProject, DBProjectMember
 from models.user import StravaToken, UserInfo
 from src.billing.plans import TIER_1, TIER_3
@@ -262,8 +262,9 @@ class TestPlans:
         client, engine = env
         _enforcing(monkeypatch)
         with Session(engine) as sess:
-            sess.add(Subscription(user_info_id=1, plan=TIER_1, status="active",
-                                  current_period_end=9e9))
+            sess.add(StoreSubscription(user_info_id=1, store="stripe",
+                                       external_id="sub_1", plan=TIER_1,
+                                       status="active", current_period_end=9e9))
             sess.commit()
         _seed_memory(engine, "2026-06-01")
         assert _add_memory(client, "2026-08-01").status_code == 201
@@ -272,8 +273,9 @@ class TestPlans:
         client, engine = env
         _enforcing(monkeypatch)
         with Session(engine) as sess:
-            sess.add(Subscription(user_info_id=1, plan=TIER_3, status="active",
-                                  current_period_end=9e9))
+            sess.add(StoreSubscription(user_info_id=1, store="stripe",
+                                       external_id="sub_1", plan=TIER_3,
+                                       status="active", current_period_end=9e9))
             sess.commit()
         _seed_memory(engine, "2020-01-01")
         assert _add_memory(client, "2030-01-01").status_code == 201
@@ -306,8 +308,9 @@ class TestSharedTrips:
         with Session(engine) as sess:
             sess.add(DBProjectMember(project_id=1, user_info_id=2,
                                      role="editor", invited_by=1))
-            sess.add(Subscription(user_info_id=2, plan=TIER_3, status="active",
-                                  current_period_end=9e9))
+            sess.add(StoreSubscription(user_info_id=2, store="stripe",
+                                       external_id="sub_2", plan=TIER_3,
+                                       status="active", current_period_end=9e9))
             sess.commit()
         _seed_memory(engine, "2026-06-01")
         app.dependency_overrides[get_current_user] = lambda: {

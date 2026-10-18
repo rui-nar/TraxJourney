@@ -20,7 +20,7 @@ import api.memories as mem_mod
 import models.db as db_module
 from api.deps import get_current_user
 from api.router import app
-from models.billing import Subscription, UserUsage
+from models.billing import StoreSubscription, Subscription, UserUsage
 from models.project_db import DBMemory, DBProject, DBProjectMember
 from models.user import UserInfo
 from src.billing.plans import TIER_2
@@ -71,8 +71,9 @@ def _enforcing(monkeypatch):
 
 def _subscribe(engine, user_id=1, plan=TIER_2, status="active"):
     with Session(engine) as sess:
-        sess.add(Subscription(user_info_id=user_id, plan=plan, status=status,
-                              current_period_end=9e9))
+        sess.add(StoreSubscription(user_info_id=user_id, store="stripe",
+                                   external_id=f"sub_{user_id}", plan=plan,
+                                   status=status, current_period_end=9e9))
         sess.commit()
 
 
@@ -156,8 +157,10 @@ class TestProjectQuota:
         client, engine = env
         _enforcing(monkeypatch)
         with Session(engine) as sess:
-            sess.add(Subscription(user_info_id=1, plan=TIER_2, status="canceled",
-                                  current_period_end=1.0))  # long past
+            sess.add(StoreSubscription(user_info_id=1, store="stripe",
+                                       external_id="sub_1", plan=TIER_2,
+                                       status="canceled",
+                                       current_period_end=1.0))  # long past
             sess.commit()
         assert client.post("/api/projects/", json={"name": "Trip 2"}).status_code == 402
 

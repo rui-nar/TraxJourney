@@ -27,7 +27,7 @@ import src.admin.storage as storage_mod
 import src.auth.apple as apple
 from api.deps import get_current_user
 from api.router import app
-from models.billing import Subscription
+from models.billing import StoreSubscription, Subscription
 from models.user import AppleToken, LocalUser, UserInfo
 from src.auth.account_deletion import delete_user_and_data
 from src.billing.gateway import set_gateway
@@ -303,9 +303,10 @@ class TestEndpoints:
         refused, so the account keeps its Apple sign-in."""
         uid = _user(engine)
         with Session(engine) as sess:
-            sess.add(Subscription(user_info_id=uid, plan="tier_2", status="active",
-                                  provider_customer_id="cus_1",
-                                  provider_subscription_id="sub_live"))
+            sess.add(Subscription(user_info_id=uid, provider_customer_id="cus_1"))
+            sess.add(StoreSubscription(user_info_id=uid, store="stripe",
+                                       external_id="sub_live", customer_id="cus_1",
+                                       plan="tier_2", status="active"))
             sess.commit()
         set_gateway(None)
 

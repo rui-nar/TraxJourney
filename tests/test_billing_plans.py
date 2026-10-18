@@ -378,3 +378,33 @@ class TestCatalogue:
         monkeypatch.setenv("TIER_1_PRICE_LABEL", "$2 / month")
         tier_1 = [e for e in plans.catalogue() if e["id"] == TIER_1][0]
         assert tier_1["price_label"] == "$2 / month"
+
+
+class TestStoreProducts:
+    """Our fixed product ids in each store (#581, D5)."""
+
+    def test_each_store_has_its_own_fixed_ids(self):
+        assert plans.store_product_id("stripe", TIER_2) == plans.price_lookup_key(TIER_2)
+        assert plans.store_product_id("app_store", TIER_2) == "traxjourney.tier_2.monthly"
+        assert plans.store_product_id("play", TIER_3) == "traxjourney.tier_3"
+
+    def test_the_free_plan_has_no_product(self):
+        assert plans.store_product_id("app_store", FREE) == ""
+
+    @pytest.mark.parametrize("store", ["stripe", "app_store", "play"])
+    def test_every_product_maps_back_to_its_plan(self, store):
+        for plan in (TIER_1, TIER_2, TIER_3):
+            assert plans.plan_for_store_product(
+                store, plans.store_product_id(store, plan)) == plan
+
+    def test_an_unknown_product_grants_the_entry_tier_loudly(self, caplog):
+        with caplog.at_level("WARNING"):
+            assert plans.plan_for_store_product("play", "traxjourney.tier_9") == TIER_1
+        assert any("traxjourney.tier_9" in r.getMessage() for r in caplog.records)
+
+    def test_no_product_is_free(self):
+        assert plans.plan_for_store_product("app_store", "") == FREE
+
+    def test_another_stores_id_is_not_recognised(self):
+        assert plans.plan_for_store_product(
+            "play", plans.store_product_id("app_store", TIER_3)) == TIER_1

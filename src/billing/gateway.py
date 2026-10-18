@@ -111,6 +111,23 @@ class BillingGateway(Protocol):
         takes.
         """
 
+    def ensure_customer(self, user_info_id: int, email: str) -> str:
+        """The account's provider customer, created now (#482, D8).
+
+        Made before the account's first checkout, so every session names it
+        and the account's open sessions can be found. Idempotent per account
+        at the provider, so two first checkouts at once get the same customer.
+        Returns its id. Raises :class:`GatewayError` on failure.
+        """
+
+    def expire_open_checkouts(self, customer_id: str) -> list[str]:
+        """Make every open checkout page of ``customer_id`` unpayable (D8).
+
+        Done before a new one is opened, so a second tab cannot become a
+        second subscription. Returns the ids expired. Raises
+        :class:`GatewayError` when one may still be open.
+        """
+
     def expire_checkout_session(self, session_id: str) -> None:
         """Make a checkout page unpayable. A session already closed is fine.
 

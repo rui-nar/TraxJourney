@@ -44,7 +44,7 @@ from models.project_db import (
     DBJournalEntry,
     DBRecoveryWrap,
 )
-from models.billing import Subscription, SubscriptionRefund, UserUsage
+from models.billing import StoreSubscription, Subscription, SubscriptionRefund, UserUsage
 from models.user import (
     AppleToken,
     EmailVerification,
@@ -119,12 +119,14 @@ def cancel_live_subscription(sess: Session, user_info_id: int) -> list[str]:
     gateway treats an already-ended subscription as success. Writes nothing.
     Returns the ids of the subscriptions it cancelled.
 
-    Once the account has a provider customer, the provider decides, not our
-    cached row: the row can say "none" while a checkout page opened earlier is
-    still waiting to be paid, and it tracks only one subscription. So every
-    open checkout of that customer is expired and every running subscription
-    cancelled. Only a row with no customer falls back to its one stored
-    subscription.
+    For every Stripe customer the account has — on its account row and on
+    each of its Stripe subscription rows (#482, D12) — the provider decides,
+    not our cached rows: they can say "none" while a checkout page opened
+    earlier is still waiting to be paid. So every open checkout of each
+    customer is expired and every running subscription cancelled. Only a
+    subscription row with no customer is cancelled by its own id.
+
+    App Store and Play subscriptions are not handled here (#581).
 
     Raises :class:`AccountDeletionRefused` when something may still bill and
     could not be stopped — including when this deployment has no payment
@@ -135,12 +137,20 @@ def cancel_live_subscription(sess: Session, user_info_id: int) -> list[str]:
     row = sess.exec(
         select(Subscription).where(Subscription.user_info_id == user_info_id)
     ).first()
-    if row is None:
-        return []
-    customer_id = row.provider_customer_id or ""
-    subscription_id = row.provider_subscription_id or ""
-    may_bill = (row.status or "") not in _ENDED_SUBSCRIPTION_STATUSES
-    if not customer_id and not (subscription_id and may_bill):
+    rows = sess.exec(
+        select(StoreSubscription).where(
+            StoreSubscription.user_info_id == user_info_id,
+            StoreSubscription.store == "stripe",
+        )
+    ).all()
+    customers = list(dict.fromkeys(
+        c for c in [row.provider_customer_id if row else ""]
+        + [r.customer_id for r in rows] if c))
+    statuses = [r.status or "" for r in rows]
+    may_bill = any(s not in _ENDED_SUBSCRIPTION_STATUSES for s in statuses)
+    loose = [r.external_id for r in rows
+             if not r.customer_id and (r.status or "") not in _ENDED_SUBSCRIPTION_STATUSES]
+    if not customers and not loose:
         return []
 
     gateway = get_gateway()
@@ -153,10 +163,10 @@ def cancel_live_subscription(sess: Session, user_info_id: int) -> list[str]:
         # 409, not 502: nothing upstream failed and retrying will not help —
         # the server is not in a state where this deletion can be done.
         _log.warning(
-            "Deletion of account %s refused: status %r may still bill customer "
+            "Deletion of account %s refused: statuses %r may still bill customers "
             "%r and billing is not configured. Resolve it as described under "
             "\"Deleting an account\" in docs/BILLING.md.",
-            user_info_id, row.status, customer_id,
+            user_info_id, statuses, customers,
         )
         raise AccountDeletionRefused(
             "This account has a paid plan that this server cannot cancel, "
@@ -165,10 +175,13 @@ def cancel_live_subscription(sess: Session, user_info_id: int) -> list[str]:
             status_code=409, code=BILLING_UNAVAILABLE,
         )
     try:
-        if customer_id:
-            return gateway.cancel_all_for_customer(customer_id)
-        gateway.cancel_subscription(subscription_id)
-        return [subscription_id]
+        cancelled = []
+        for customer_id in customers:
+            cancelled += gateway.cancel_all_for_customer(customer_id)
+        for subscription_id in loose:
+            gateway.cancel_subscription(subscription_id)
+            cancelled.append(subscription_id)
+        return cancelled
     except GatewayError as exc:
         # 502: the payment provider failed. Retrying later may succeed.
         raise AccountDeletionRefused(
@@ -328,19 +341,28 @@ def refund_inside_window(sess: Session, user_info_id: int, now: float) -> None:
 
 
 def _billing_state(sess: Session, user_info_id: int) -> tuple | None:
-    """What deletion settles billing from: customer, subscription, status.
+    """What deletion settles billing from: the account's Stripe customers, and
+    its Stripe subscriptions as ``(store, id, status)``. None without any.
 
-    Read as columns, not as the ORM row: the session's identity map would hand
-    back the object loaded earlier, with its stale attributes.
+    Read as columns, not as ORM rows: the session's identity map would hand
+    back the objects loaded earlier, with their stale attributes.
     """
-    row = sess.execute(
-        select(
-            Subscription.provider_customer_id,
-            Subscription.provider_subscription_id,
-            Subscription.status,
-        ).where(Subscription.user_info_id == user_info_id)
+    account = sess.execute(
+        select(Subscription.provider_customer_id)
+        .where(Subscription.user_info_id == user_info_id)
     ).first()
-    return tuple(row) if row is not None else None
+    rows = sess.execute(
+        select(StoreSubscription.store, StoreSubscription.external_id,
+               StoreSubscription.status, StoreSubscription.customer_id)
+        .where(StoreSubscription.user_info_id == user_info_id,
+               StoreSubscription.store == "stripe")
+    ).all()
+    if account is None and not rows:
+        return None
+    customers = {c for c in [account[0] if account else ""]
+                 + [r.customer_id for r in rows] if c}
+    return (frozenset(customers),
+            frozenset((r.store, r.external_id, r.status or "") for r in rows))
 
 
 def _billing_moved(settled: tuple | None, current: tuple | None) -> bool:
@@ -348,21 +370,23 @@ def _billing_moved(settled: tuple | None, current: tuple | None) -> bool:
 
     Deletion's own cancellation makes Stripe send
     ``customer.subscription.deleted``, which can land before the deletion takes
-    the lock and rewrite the row to that (other, or same) subscription as
-    ``canceled``. That is the cancellation succeeding, not a reason to refuse.
+    the lock and record that subscription as ``canceled`` — on its own row,
+    new or not. That is the cancellation succeeding, not a reason to refuse.
     What must stop the deletion is a customer it never settled, or a
-    subscription left in a state that can still bill. A row that vanished is
-    treated as moved: only a deletion removes it, and a deleted account is
-    caught before this is asked.
+    subscription that appeared or moved to a state that can still bill
+    (#482, D12). Billing state that vanished is treated as moved: only a
+    deletion removes it, and a deleted account is caught before this is asked.
     """
     if current == settled:
         return False
     if current is None:
         return True
-    customer, _subscription, status = current
-    if customer != (settled[0] if settled else ""):
+    customers, rows = current
+    settled_customers, settled_rows = settled if settled else (frozenset(), frozenset())
+    if customers - settled_customers:
         return True
-    return (status or "") not in _ENDED_SUBSCRIPTION_STATUSES
+    return any(status not in _ENDED_SUBSCRIPTION_STATUSES
+               for _store, _id, status in rows - settled_rows)
 
 
 def _unhook_split_pieces(sess: Session, head_id: int) -> None:
@@ -706,14 +730,18 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     # The refund ledger (#441) is keyed by Stripe customer, not by account:
     # finished refunds (done, settled) go with the account; one recorded as
     # owed stays until the owner settles it, as the privacy policy says.
-    customer_ids = [c for c in sess.exec(
+    customer_ids = sorted({c for c in [*sess.exec(
         select(Subscription.provider_customer_id)
         .where(Subscription.user_info_id == user_info_id)
-    ).all() if c]
+    ).all(), *sess.exec(
+        select(StoreSubscription.customer_id)
+        .where(StoreSubscription.user_info_id == user_info_id)
+    ).all()] if c})
     if customer_ids:
         _delete_all(SubscriptionRefund,
                     SubscriptionRefund.customer_id.in_(customer_ids),
                     SubscriptionRefund.state.in_((DONE, SETTLED)))
+    _delete_all(StoreSubscription, StoreSubscription.user_info_id == user_info_id)
     _delete_all(Subscription, Subscription.user_info_id == user_info_id)
     _delete_all(UserUsage, UserUsage.user_info_id == user_info_id)
 
