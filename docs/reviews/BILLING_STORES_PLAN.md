@@ -1,0 +1,129 @@
+# Review ledger — One plan, three stores (#482, #581)
+
+Subject: docs/plans/BILLING_STORES_PLAN.md
+Envelope: plan section "Review envelope" + REVIEW.md defaults
+
+## Round 1 — 2026-10-17, reviewed at 7ee461e2 + uncommitted plan draft
+
+### R1-1 — Checkout expiry does not cover the first purchase
+- Trigger: a user with no Stripe customer opens /checkout in two tabs and pays both → two subscriptions and two Stripe customers on one account
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/shared, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R1-2 — /me does not say whether the Stripe portal exists
+- Trigger: an App Store subscriber with no Stripe customer opens the web plan page → "Manage billing" shows, /portal answers 409, generic error
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R1-3 — store_account_token never minted for an account without a subscription row
+- Trigger: a new user opens the plan page on iOS → /me reports token "" → the purchase carries no token; a notification before the client call matches nothing
+- Scores: trigger=concrete, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R1-4 — Play purchases acknowledged only on the client route
+- Trigger: a user buys on Android, the app is killed before /play/purchases, and the phone is not reopened for three days → Google refunds and revokes the purchase
+- Scores: trigger=plausible, impact=wrong-visible, detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (override)
+- Revisit when: —
+- Guard: —
+- Override: user: Fix now — a few lines, and an unasked refund must not ship at v1; D13 claimed a guarantee the plan did not keep
+- Outcome: fixed
+
+### R1-5 — iOS deployment target 13.0, StoreKit 2 needs 15
+- Trigger: a user on iOS 13/14 buys → StoreKit 1 receipt, server answers 400, paid with no plan
+- Scores: trigger=concrete, impact=wrong-visible, detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R1-6 — A canceled-but-granting Stripe row of a higher tier hides a live store row
+- Trigger: a user's Stripe Tier 3 is cancelled immediately (still granting), they buy Tier 1 in the App Store → web shows Stripe tiles; tapping one gives a generic checkout error
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: /checkout answers 409 subscribed_elsewhere to an account whose governing row is Stripe; a user reports a checkout error while holding a store subscription
+- Guard: —
+- Override: —
+- Outcome: open
+
+### R1-7 — No subscription disclosure on the store purchase screens
+- Trigger: the owner submits the iOS build → App Review rejects under 3.1.2 (price per period, auto-renewal, Terms and Privacy links missing)
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R1-8 — U7 depends on U6 in the same wave
+- Trigger: the orchestrator runs U7 in parallel with U6 → docs written against unintegrated code; acceptance cannot be checked
+- Scores: trigger=concrete, impact=maintainability, detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R1-9 — Unit format slips (U7 lacks X3; U4 points at the wrong precedent)
+- Trigger: the U7 implementer needs a file outside Scope and has no instruction to stop; the U4 implementer looks in src/auth/ for google-auth verification and finds none
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+## Round 2 — 2026-10-18, reviewed at 7ee461e2 + uncommitted plan (round 1 fixes)
+
+### R2-1 — Pre-checkout customer makes "Manage billing" show for accounts that never paid
+- Trigger: a Free user opens web checkout and leaves without paying → the customer is already stored, portal_available is true, "Manage billing" opens an empty portal
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R2-2 — "Manage billing" not restricted to web
+- Trigger: a web subscriber opens the iOS plan page → "Manage billing" launches the Stripe portal, against D9 and App Review 3.1.1
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R2-3 — U2 names a Podfile that does not exist
+- Trigger: the U2 implementer finds no Podfile, stops or hand-writes one → breaks the next iOS build
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R2-4 — /me can create a row for an account deleted under it
+- Trigger: the account is deleted on one device while another calls /me → an orphan subscription row with an unused token
+- Scores: trigger=plausible, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: under the lock, check the account exists; if not, log WARNING and roll back
+- Override: —
+- Outcome: guard added
+
+## Round 3 — 2026-10-18, reviewed at 7ee461e2 + uncommitted plan (round 2 fixes)
+
+No findings. The review stops here (REVIEW.md §6).
