@@ -314,7 +314,10 @@ def schedule_update_from_event(
         event_id=str(event.get("id") or ""),
         event_at=_as_float(event.get("created")),
         customer_id=_customer_id(obj),
-        subscription_id=_subscription_id(obj),
+        # A released schedule no longer names its subscription in
+        # ``subscription`` (null); Stripe moves it to ``released_subscription``.
+        subscription_id=(_subscription_id(obj)
+                         or str(obj.get("released_subscription") or "")),
         plan=plan,
         effective_at=_as_float(phase.get("start_date")) if phase else 0.0,
     )

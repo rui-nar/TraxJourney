@@ -446,3 +446,19 @@ def test_deletion_cancels_every_stripe_customer(engine, gateway):
         assert sess.get(UserInfo, 1) is None
         assert sess.exec(select(StoreSubscription)).all() == []
         assert sess.exec(select(Subscription)).all() == []
+
+
+def test_change_plan_compares_with_the_subscription_being_changed(engine, gateway):
+    """U1R1-2: an unpaid Tier 3 still inside its period decides the plan, but
+    the subscription that can be changed is the live Tier 1. Asking for Tier 3
+    moves that one, rather than answering "already on that plan"."""
+    _seed(engine, customer="cus_1", rows=[
+        dict(external_id="sub_unpaid", plan=TIER_3, status="unpaid",
+             current_period_end=FUTURE * 2),
+        dict(external_id="sub_live", plan=TIER_1, status="active"),
+    ])
+
+    res = _client().post("/api/billing/change-plan", json={"plan": TIER_3})
+
+    assert res.status_code == 200, res.text
+    assert gateway.calls("create_plan_change_session") == [("sub_live",)]

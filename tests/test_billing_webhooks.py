@@ -868,3 +868,22 @@ class TestConsentIsKept:
                                    terms_accepted_at=900.0, terms_version="v1"))
         row = _committed(sess)
         assert (row.terms_accepted_at, row.terms_version) == (5000.0, "v2")
+
+
+class TestReleasedSchedule:
+    def test_a_released_schedule_clears_the_pending_change(self, sess):
+        """U1R1-1: on ``released`` Stripe moves the id from ``subscription``
+        (now null) to ``released_subscription``. Read only the first, the
+        event named no subscription and the downgrade stayed promised."""
+        apply_update(sess, _update(plan=TIER_3))
+        apply_schedule(sess, _schedule())
+        event = _schedule_event("subscription_schedule.released", event_id="evt_r")
+        event["data"]["object"]["subscription"] = None
+        event["data"]["object"]["released_subscription"] = "sub_1"
+
+        update = schedule_update_from_event(event)
+
+        assert update.subscription_id == "sub_1"
+        assert apply_schedule(sess, update) is True
+        row = _sub(sess)
+        assert (row.pending_plan, row.pending_plan_at) == ("", 0.0)

@@ -592,7 +592,10 @@ def change_plan(
                        or (row.provider_customer_id if row else ""))
         subscription_id = target.external_id if target else ""
         live = target is not None
-        current_plan = plan_for(sess, user_info_id)
+        # Compared with the subscription being changed, not the plan in force
+        # (U1R1-2): an unpaid higher tier still in its period, or an admin
+        # comp, can decide the plan while this one is a different tier.
+        current_plan = target.plan if target else ""
 
     # A plan bought in an app store is changed in that store (#581, D9).
     if store and store != STRIPE:
