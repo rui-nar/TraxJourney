@@ -233,3 +233,5 @@ U1R3-1 and U1R3-2 confirmed closed (the reviewer traced both sequences and all 7
 - Guard: —
 - Override: —
 - Outcome: open
+
+User, 2026-10-19: decouple — pending is written only by the Stripe schedule read; subscription events never clear it; the U1R4-1 stamp is removed; /me shows a pending change only while its date is in the future and its tier differs from the current plan. One short review round after.
