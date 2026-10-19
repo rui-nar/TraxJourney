@@ -20,6 +20,7 @@ import '../api/client.dart';
 import '../core/design_tokens.dart';
 import 'billing_service.dart';
 import 'plan_widgets.dart';
+import 'purchase_sync.dart';
 
 /// What the withdrawal confirmation says (issue #441). [quote] is the
 /// server's estimate: the refund itself is measured the moment the
@@ -98,9 +99,21 @@ class _PlanScreenState extends State<PlanScreen> {
 
   Timer? _poll;
 
+  /// A store purchase the sync recorded: show the account as the server
+  /// answered it, without asking again.
+  void _onPurchaseRecorded() {
+    final recorded = purchaseSync?.status.value;
+    if (recorded != null && mounted) {
+      setState(() {
+        _status = Future.value(recorded);
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    purchaseSync?.status.addListener(_onPurchaseRecorded);
     if (widget.checkoutOutcome == 'success') {
       _status.then(
         (first) {
@@ -113,6 +126,7 @@ class _PlanScreenState extends State<PlanScreen> {
 
   @override
   void dispose() {
+    purchaseSync?.status.removeListener(_onPurchaseRecorded);
     _poll?.cancel();
     super.dispose();
   }
@@ -331,9 +345,12 @@ class _PlanScreenState extends State<PlanScreen> {
 
   Widget _body(BuildContext context, BillingStatus status) {
     final theme = Theme.of(context);
+    final platform = PlanPlatform.current;
+    final manageUrl = manageSubscriptionUrl(platform, status);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        DuplicateBanner(status: status),
         if (widget.checkoutOutcome == 'success')
           _Banner(
             icon: Icons.check_circle_outline,
@@ -381,7 +398,23 @@ class _PlanScreenState extends State<PlanScreen> {
                     style: theme.textTheme.bodySmall
                         ?.copyWith(color: theme.colorScheme.error)),
               ],
-              if (status.canManage) ...[
+              ManagedElsewhereNotes(status: status, platform: platform),
+              if (manageUrl != null) ...[
+                const SizedBox(height: 20),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    style:
+                        OutlinedButton.styleFrom(minimumSize: const Size(0, 40)),
+                    onPressed: () => _launch(manageUrl),
+                    icon: const Icon(Icons.manage_accounts_outlined, size: 18),
+                    label: const Text('Manage subscription'),
+                  ),
+                ),
+              ],
+              // The Stripe portal: the web only, and only when it has
+              // something to show (D10). Never on a phone (D9).
+              if (platform == PlanPlatform.web && status.portalAvailable) ...[
                 const SizedBox(height: 20),
                 Text('Invoices, payment method and cancellation.',
                     style: theme.textTheme.bodySmall),
@@ -441,22 +474,18 @@ class _PlanScreenState extends State<PlanScreen> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final plan in plans)
-                    PlanTile(
-                      plan: plan,
-                      isCurrent: plan.id == status.plan,
-                      isRecommended: false,
-                      busy: _busyPlan == plan.id,
-                      // Free is not something you buy — but a subscriber can
-                      // move down to it, which means ending the subscription.
-                      action: plan.id == status.plan
-                          ? null
-                          : plan.isFree
-                              ? (status.isLive ? 'Cancel subscription' : null)
-                              : 'Choose ${plan.name}',
-                      onChoose: () => _choose(plan, status),
-                    ),
-                  if (status.isLive)
+                  PlanChoices(
+                    plans: plans,
+                    status: status,
+                    currentPlan: status.plan,
+                    subscribed: status.isLive,
+                    platform: platform,
+                    busyPlan: _busyPlan,
+                    onChoose: (plan) => _choose(plan, status),
+                  ),
+                  if (status.isLive &&
+                      planChannel(platform, status) == PlanChannel.stripe &&
+                      storesLiveElsewhere(status, platform).isEmpty)
                     Text(
                       'Moving up takes effect straight away and is charged for '
                       'the rest of the month. Moving down takes effect when '

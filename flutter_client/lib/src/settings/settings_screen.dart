@@ -15,6 +15,8 @@ import '../auth/auth_notifier.dart';
 import '../auth/auth_service.dart';
 import '../billing/billing_section.dart';
 import '../billing/billing_service.dart';
+import '../billing/plan_widgets.dart';
+import '../billing/store_purchases.dart' show kAppStore;
 import '../core/app_version.dart';
 import '../core/brand.dart';
 import '../core/legal_links.dart';
@@ -41,6 +43,24 @@ import 'theme_notifier.dart';
 /// `incomplete`): naming "your Free plan" as the thing being cancelled would
 /// be nonsense.
 String deleteAccountWarning(BillingStatus? billing) {
+  const base = 'This will permanently delete your account and all projects. '
+      'This cannot be undone.';
+  // The server cannot cancel an App Store subscription (D12): it keeps
+  // renewing until the user cancels it in the App Store. The plan it grants is
+  // not cancelled by deleting, so none of the sentences below applies to it.
+  if (billing != null && billing.store == kAppStore) {
+    return appStoreRenews(billing) ? '$base\n\n$kAppStoreRenewsWarning' : base;
+  }
+  final text = _planDeletionWarning(billing);
+  return appStoreRenews(billing) ? '$text\n\n$kAppStoreRenewsWarning' : text;
+}
+
+/// D12: said in the delete dialog while an App Store subscription will renew.
+const kAppStoreRenewsWarning = 'Your App Store subscription is not cancelled '
+    'by deleting your account. It keeps renewing until you cancel it in the '
+    'App Store.';
+
+String _planDeletionWarning(BillingStatus? billing) {
   const base = 'This will permanently delete your account and all projects. '
       'This cannot be undone.';
   const general = '$base\n\nAny active paid plan will be cancelled '
@@ -265,7 +285,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete account?'),
-        content: Text(deleteAccountWarning(billing)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(deleteAccountWarning(billing)),
+            // Only the App Store's own page cancels it, and only an iPhone or
+            // iPad can open that page (D9, D12).
+            if (appStoreRenews(billing) && PlanPlatform.current == PlanPlatform.ios)
+              TextButton(
+                onPressed: () => launchUrl(Uri.parse(kAppStoreSubscriptionsUrl),
+                    mode: LaunchMode.externalApplication),
+                child: const Text('Manage subscription'),
+              ),
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),

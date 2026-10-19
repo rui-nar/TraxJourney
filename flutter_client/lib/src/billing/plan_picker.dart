@@ -63,9 +63,27 @@ class PlanPicker extends StatefulWidget {
 
 class _PlanPickerState extends State<PlanPicker> {
   late final BillingService _billing = widget.service ?? BillingService();
-  late final Future<List<PlanInfo>> _plans = _billing.plans();
+  late final Future<({List<PlanInfo> plans, BillingStatus? status})> _loaded =
+      _load();
   String? _busyPlan;
   String? _failure;
+
+  /// The catalogue, and the account that says which channel sells it. A `/me`
+  /// that does not load is null: the web then sells as ever, a phone sells
+  /// nothing.
+  Future<({List<PlanInfo> plans, BillingStatus? status})> _load() async {
+    final status = _statusOrNull();
+    final plans = await _billing.plans();
+    return (plans: plans, status: await status);
+  }
+
+  Future<BillingStatus?> _statusOrNull() async {
+    try {
+      return await _billing.status();
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<void> _buy(PlanInfo plan) async {
     setState(() {
@@ -95,8 +113,8 @@ class _PlanPickerState extends State<PlanPicker> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return FutureBuilder<List<PlanInfo>>(
-      future: _plans,
+    return FutureBuilder<({List<PlanInfo> plans, BillingStatus? status})>(
+      future: _loaded,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const Padding(
@@ -104,7 +122,8 @@ class _PlanPickerState extends State<PlanPicker> {
             child: Center(child: CircularProgressIndicator()),
           );
         }
-        final plans = snapshot.data ?? const <PlanInfo>[];
+        final plans = snapshot.data?.plans ?? const <PlanInfo>[];
+        final status = snapshot.data?.status;
         if (plans.isEmpty) {
           return Padding(
             padding: const EdgeInsets.all(24),
@@ -138,22 +157,20 @@ class _PlanPickerState extends State<PlanPicker> {
                     style: theme.textTheme.bodySmall
                         ?.copyWith(color: theme.colorScheme.error)),
               ],
+              if (status != null)
+                ManagedElsewhereNotes(
+                    status: status, platform: PlanPlatform.current),
               const SizedBox(height: 16),
-              for (final plan in plans)
-                PlanTile(
-                  plan: plan,
-                  isCurrent: plan.id == widget.currentPlan,
-                  isRecommended: recommended != null && plan.id == recommended.id,
-                  busy: _busyPlan == plan.id,
-                  // Free is not something you buy — but a subscriber *can*
-                  // move down to it, which means ending the subscription.
-                  action: plan.id == widget.currentPlan
-                      ? null
-                      : plan.isFree
-                          ? (widget.subscribed ? 'Cancel subscription' : null)
-                          : 'Choose ${plan.name}',
-                  onChoose: () => _buy(plan),
-                ),
+              PlanChoices(
+                plans: plans,
+                status: status,
+                currentPlan: widget.currentPlan,
+                subscribed: widget.subscribed,
+                recommendedId: recommended?.id,
+                busyPlan: _busyPlan,
+                onChoose: _buy,
+                onStoreStarted: () => Navigator.of(context).maybePop(true),
+              ),
             ],
           ),
         );
