@@ -179,8 +179,11 @@ class StoreState:
     """What one store event — or our own record of one — says about one
     subscription (#482).
 
-    ``None`` leaves a field as stored. ``pending_plan`` of ``None`` also means
-    the usual rule: a move of ``plan`` clears whatever was pending.
+    ``None`` leaves a field as stored. The pending change is written only by
+    :func:`apply_pending_change` (a read of Stripe's schedule) and by our own
+    explicit records, never as a side effect of the plan moving (U1R5-1):
+    how long it is shown is decided when it is reported
+    (``entitlements.pending_to_show``).
 
     ``event_id`` / ``event_at`` are the ordering guard (D3). A state with
     neither — a schedule, or the cancellation a withdrawal just made — is
@@ -241,8 +244,7 @@ def apply_store_state(sess, user_info_id: int, state: StoreState) -> bool:
         return False
     if _is_stale(row, state.event_id, state.event_at):
         return False
-    is_new = row is None
-    if is_new:
+    if row is None:
         if state.plan is None or state.status is None:
             return False  # nothing to say about a subscription never seen
         row = StoreSubscription(user_info_id=user_info_id, store=state.store,
@@ -251,19 +253,6 @@ def apply_store_state(sess, user_info_id: int, state: StoreState) -> bool:
     if state.pending_plan is not None:
         row.pending_plan = state.pending_plan
         row.pending_plan_at = state.pending_plan_at or 0.0
-    elif state.plan is not None and state.plan != row.plan:
-        # A pending change that has now happened is no longer pending. Clearing
-        # it on *any* plan move, not just the one that was scheduled, is
-        # deliberate: buying a different tier outright supersedes whatever was
-        # queued, and a promise the account can no longer keep is worse than
-        # none.
-        row.pending_plan = ""
-        row.pending_plan_at = 0.0
-        # A schedule read that started before this move saw the phase that
-        # has now run; landing later, it must not bring it back (U1R4-1). A
-        # new row has no read to outdate: none is made before the row exists.
-        if not is_new:
-            row.schedule_checked_at = time.time()
     if state.plan is not None:
         row.plan = state.plan
     if state.status is not None:

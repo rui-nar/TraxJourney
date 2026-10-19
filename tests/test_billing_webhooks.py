@@ -18,7 +18,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 from models.billing import StoreSubscription, Subscription
 from models.user import UserInfo
-from src.billing.entitlements import governing_row, store_rows
+from src.billing.entitlements import governing_row, pending_to_show, store_rows
 from src.billing.plans import FREE, TIER_1, TIER_2, TIER_3, price_lookup_key
 from src.billing.subscriptions import (
     apply_pending_change,
@@ -514,6 +514,8 @@ class TestScheduleMapping:
 
 
 _checks = iter(range(1, 100_000))
+#: A pending change still to come, whatever today's date.
+_LATER = time.time() + 365 * 86_400
 
 
 def _pending(sess, change=(TIER_1, 5000.0), sub="sub_1", checked_at=None) -> bool:
@@ -565,43 +567,34 @@ class TestApplyPendingChange:
         assert _pending(sess, None, checked_at=200.0) is True
         assert _sub(sess).pending_plan == ""
 
-    def test_a_read_started_before_a_plan_move_changes_nothing(self, sess):
-        """U1R4-1: the schedule ran and the plan moved. A read that started
-        before the move still saw the schedule's future phase; landing after
-        it, it must not bring back a change that has already happened. A read
-        started after the move still applies."""
-        apply_update(sess, _update(plan=TIER_3))
-        before_move = time.time()
-        while time.time() == before_move:  # a coarse clock must tick first
-            pass
-        apply_update(sess, _update(event_id="evt_2", event_at=6000.0, plan=TIER_1))
-
-        assert _pending(sess, (TIER_1, 5000.0), checked_at=before_move) is False
-        assert _sub(sess).pending_plan == ""
-        assert _pending(sess, (TIER_2, 9000.0), checked_at=time.time()) is True
-        assert _sub(sess).pending_plan == TIER_2
-
     def test_it_shares_no_ordering_guard_with_subscription_events(self, sess):
         apply_update(sess, _update(plan=TIER_3))
         _pending(sess)
         assert _sub(sess).last_event_id == "evt_1"
 
-    def test_the_change_landing_clears_the_promise(self, sess):
+    def test_the_change_landing_is_no_longer_reported(self, sess):
         """The scheduled phase runs and Stripe sends a subscription.updated with
-        the new price — nothing is pending any more."""
+        the new price. The stored change is left for the next schedule read
+        (U1R5-1), but /me reports nothing: the plan is the one promised."""
         apply_update(sess, _update(plan=TIER_3))
-        _pending(sess)
+        _pending(sess, (TIER_1, _LATER))
         apply_update(sess, _update(event_id="evt_2", event_at=6000.0, plan=TIER_1))
         row = _sub(sess)
         assert row.plan == TIER_1
-        assert row.pending_plan == ""
+        assert pending_to_show(row) == ("", 0.0)
 
-    def test_buying_a_different_tier_supersedes_the_promise(self, sess):
-        """A queued downgrade the account can no longer keep is worse than none."""
+    def test_buying_a_different_tier_keeps_the_promise_until_stripe_is_read(
+        self, sess,
+    ):
+        """A plan move no longer clears the pending change (U1R5-1): only a
+        read of Stripe's schedule does, and buying outright releases the
+        schedule, whose event triggers that read."""
         apply_update(sess, _update(plan=TIER_3))
-        _pending(sess)
+        _pending(sess, (TIER_1, _LATER))
         apply_update(sess, _update(event_id="evt_2", event_at=6000.0, plan=TIER_2))
-        assert _sub(sess).pending_plan == ""
+        assert pending_to_show(_sub(sess)) == (TIER_1, _LATER)
+        _pending(sess, None)
+        assert pending_to_show(_sub(sess)) == ("", 0.0)
 
     def test_an_unrelated_update_leaves_the_promise_alone(self, sess):
         """A card retry does not cancel a scheduled downgrade."""

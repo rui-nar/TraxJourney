@@ -29,7 +29,7 @@ from api.router import app
 from models.billing import StoreSubscription, Subscription
 from models.user import LocalUser, UserInfo
 from src.auth.account_deletion import delete_user_and_data
-from src.billing.entitlements import duplicate, governing_row
+from src.billing.entitlements import duplicate, governing_row, pending_to_show
 from src.billing.gateway import GatewayError, set_gateway
 from src.billing.plans import FREE, TIER_1, TIER_2, TIER_3
 from src.billing.subscriptions import apply_pending_change, apply_update, get_store_row
@@ -614,3 +614,61 @@ def test_a_release_naming_its_subscription_elsewhere_clears_pending(engine, gate
 def test_a_schedule_of_an_unknown_subscription_asks_nothing(engine, gateway):
     assert not _deliver(gateway, _schedule_event("created", "sched_X", "sub_x")).applied
     assert gateway.calls("pending_change") == []
+
+
+# ── Pending changes: written by the schedule read only, filtered for display ─
+
+def test_a_late_plan_move_keeps_the_newer_schedules_change(engine, gateway):
+    """U1R5-1: the schedule read records a move to Tier 2; then a plan-move
+    event to Tier 3, delivered late, lands. The Tier 2 change stays."""
+    _apply(engine, plan=TIER_1)
+    gateway.schedules["sub_a"] = (TIER_2, FUTURE)
+    _deliver(gateway, _schedule_event("created", "sched_B"))
+
+    _apply(engine, event_id="evt_late", event_at=2000.0, plan=TIER_3)
+
+    me = _client().get("/api/billing/me").json()
+    assert me["plan"] == TIER_3
+    assert (me["pending_plan"], me["pending_plan_at"]) == (TIER_2, FUTURE)
+    assert (me["subscriptions"][0]["pending_plan"],
+            me["subscriptions"][0]["pending_plan_at"]) == (TIER_2, FUTURE)
+
+
+def test_a_change_dated_in_the_past_is_not_reported(engine, gateway):
+    """U1R4-1: a read that started before the phase ran lands after the plan
+    moved, and stores a change whose date has passed. /me shows nothing."""
+    _apply(engine, plan=TIER_1)
+    with Session(engine) as sess:
+        apply_pending_change(sess, "sub_a", (TIER_2, 1000.0), 1.0)
+
+    me = _client().get("/api/billing/me").json()
+    assert (me["pending_plan"], me["pending_plan_name"], me["pending_plan_at"]) == (
+        "", "", 0)
+    assert (me["subscriptions"][0]["pending_plan"],
+            me["subscriptions"][0]["pending_plan_at"]) == ("", 0)
+
+
+def test_a_change_to_the_rows_own_plan_is_not_reported(engine, gateway):
+    """Not governing, so the top-level rule (pending == plan in force) does
+    not apply: the row's own plan is what hides it."""
+    _apply(engine, plan=TIER_3)
+    _apply(engine, event_id="evt_b", event_at=1001.0, subscription_id="sub_b",
+           plan=TIER_1)
+    with Session(engine) as sess:
+        apply_pending_change(sess, "sub_b", (TIER_1, FUTURE), 1.0)
+
+    subs = _client().get("/api/billing/me").json()["subscriptions"]
+    assert [(s["plan"], s["pending_plan"]) for s in subs] == [
+        (TIER_3, ""), (TIER_1, "")]
+
+
+def test_pending_to_show_filters_the_past_and_the_current_plan():
+    now = NOW
+    assert pending_to_show(_sub(plan=TIER_3, pending_plan=TIER_1,
+                                pending_plan_at=now + 1), now) == (TIER_1, now + 1)
+    assert pending_to_show(_sub(plan=TIER_3, pending_plan=TIER_1,
+                                pending_plan_at=now), now) == ("", 0.0)
+    assert pending_to_show(_sub(plan=TIER_1, pending_plan=TIER_1,
+                                pending_plan_at=now + 1), now) == ("", 0.0)
+    assert pending_to_show(_sub(plan=TIER_3), now) == ("", 0.0)
+    assert pending_to_show(None, now) == ("", 0.0)

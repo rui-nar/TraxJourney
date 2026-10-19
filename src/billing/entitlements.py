@@ -148,6 +148,22 @@ def duplicate(rows) -> bool:
                and not r.cancel_at_period_end) > 1
 
 
+def pending_to_show(row, now: float | None = None) -> tuple[str, float]:
+    """The tier change to report for a subscription row, ``("", 0.0)`` for none.
+
+    Pure. The stored change is only ever what the last read of Stripe's
+    schedule said (U1R5-1), and nothing clears it when the plan moves. So it
+    is reported only while it is still to come and is not the plan the row
+    already has: a change whose date has passed, or that has happened, is
+    none — until the next schedule event re-reads it.
+    """
+    ts = time.time() if now is None else now
+    if (row is None or not row.pending_plan or row.pending_plan == row.plan
+            or not (row.pending_plan_at or 0.0) > ts):
+        return "", 0.0
+    return row.pending_plan, row.pending_plan_at
+
+
 def store_rows(sess, user_info_id: int) -> list[StoreSubscription]:
     """Every subscription row of an account, in any store."""
     return list(sess.exec(

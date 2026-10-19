@@ -38,6 +38,7 @@ from src.billing.entitlements import (
     duplicate,
     governing_row,
     limits_for_user,
+    pending_to_show,
     plan_display_name,
     plan_for,
     plan_from_subscription,
@@ -278,9 +279,9 @@ def billing_me(current_user: Annotated[dict, Depends(get_current_user)]):
     # deciding the plan (#482, D2). A scheduled change to the plan already in
     # force says nothing worth showing — it would read as "switching to the
     # tier you are on".
-    pending = (governing.pending_plan if governing else "") or ""
+    pending, pending_at = pending_to_show(governing, now)
     if pending == plan:
-        pending = ""
+        pending, pending_at = "", 0.0
     return BillingMeOut(
         billing_enabled=selling,
         quotas_enforced=quotas_enforced(),
@@ -292,7 +293,7 @@ def billing_me(current_user: Annotated[dict, Depends(get_current_user)]):
         admin_override=bool(row.admin_override_plan) if row else False,
         pending_plan=pending,
         pending_plan_name=plan_display_name(pending) if pending else "",
-        pending_plan_at=(governing.pending_plan_at if governing and pending else 0.0),
+        pending_plan_at=pending_at,
         withdrawal_open=_withdrawal_offered(row, ledger, now),
         withdrawal_closes_at=(
             withdrawal_window_closes_at(row.contract_started_at) if row else 0.0
@@ -324,16 +325,17 @@ def _subscriptions_out(rows: list[StoreSubscription], governing, now: float
              or plan_from_subscription(r.plan, r.status, r.current_period_end,
                                        now) != FREE]
     shown.sort(key=lambda r: (r is not governing, -(r.updated_at or 0.0)))
-    return [
-        SubscriptionOut(
+    out = []
+    for r in shown:
+        pending, pending_at = pending_to_show(r, now)
+        out.append(SubscriptionOut(
             store=r.store, plan=r.plan, plan_name=plan_display_name(r.plan),
             status=r.status, current_period_end=r.current_period_end,
             cancel_at_period_end=bool(r.cancel_at_period_end),
-            pending_plan=r.pending_plan, pending_plan_at=r.pending_plan_at,
+            pending_plan=pending, pending_plan_at=pending_at,
             product_id=r.product_id,
-        )
-        for r in shown
-    ]
+        ))
+    return out
 
 
 def _ensure_account_row(user_info_id: int) -> None:
