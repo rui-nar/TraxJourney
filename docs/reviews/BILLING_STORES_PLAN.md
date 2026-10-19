@@ -208,10 +208,10 @@ U1R3-1 and U1R3-2 confirmed closed (the reviewer traced both sequences and all 7
 ### U1R4-1 — A plan move does not advance schedule_checked_at
 - Trigger: a schedule read starts just before a scheduled downgrade takes effect; the plan-move event lands first → the read restores a pending change dated in the past, shown in /me's per-subscription list until the transition's own schedule event re-reads
 - Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
-- Decision: Defer (D10)
-- Revisit when: /me returns a per-subscription pending change dated in the past, or a Stripe schedule transition turns out not to send its own schedule event
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — stamp schedule_checked_at on a plan move
 - Outcome: open
 
 ### U1R4-2 — docs/BILLING.md still documents the removed apply_schedule
