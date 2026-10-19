@@ -182,6 +182,7 @@ class _BillingSectionState extends State<BillingSection> {
                 ],
               ),
               const Divider(height: 24),
+              DuplicateBanner(status: status),
               Wrap(
                 spacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
