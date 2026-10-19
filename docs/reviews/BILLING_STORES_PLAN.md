@@ -137,16 +137,16 @@ No findings. The review stops here (REVIEW.md §6).
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed
 
 ### U1R1-2 — /change-plan compares with the governing plan, not the live subscription being changed
 - Trigger: Tier 3 goes unpaid (still granting), user buys Tier 1, asks to upgrade to Tier 3 → 409 already_on_plan
 - Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
-- Decision: Defer (D10)
-- Revisit when: a user reports "already on that plan" on an upgrade; /change-plan answers already_on_plan where target.plan differs from the request; or plan R1-6 is taken up (fix both together)
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
-- Outcome: open
+- Override: user: Fix now — a one-line comparison against the subscription being changed
+- Outcome: fixed
 
 ### U1R1-3 — Two first events of a dashboard-created subscription race to insert the same row
 - Trigger: support creates a subscription in the dashboard → created and updated arrive together with no account lock → IntegrityError, 500, Stripe redelivers
@@ -164,4 +164,15 @@ No findings. The review stops here (REVIEW.md §6).
 - Revisit when: a user complains the deletion mentions a plan they never had, or deletion 502s appear for accounts with no Stripe subscription row
 - Guard: —
 - Override: —
+- Outcome: open
+
+## Unit U1 review, round 2 — 2026-10-18, reviewed at feat/bs-u1 56d0efb8 (diff from 289ad0b2)
+
+### U1R2-1 — A late-delivered schedule event erases a newer schedule's pending change
+- Trigger: a subscriber cancels a scheduled downgrade while the API is restarting → released(A) is retried by Stripe after the user schedules a new downgrade B → the retry clears B's pending plan → /me shows nothing pending while Stripe downgrades at period end
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=M/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: — (user approved Fix now, 2026-10-19)
 - Outcome: open
