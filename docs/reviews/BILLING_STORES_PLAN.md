@@ -186,7 +186,7 @@ No findings. The review stops here (REVIEW.md §6).
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (12a2d229)
 
 ### U1R3-2 — A stale schedule revived after its release blocks every later schedule
 - Trigger: created(A) fails during a restart and is queued → user cancels A → the created(A) retry sets A's pending change → every later schedule B is refused until the plan moves
@@ -195,8 +195,30 @@ No findings. The review stops here (REVIEW.md §6).
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (12a2d229)
 
 Same root cause as each other: the row cannot tell which schedule Stripe has attached now. Round 3 is the cap (REVIEW.md §6).
 
 User, 2026-10-19: fix by re-reading the subscription's current schedule from Stripe on every schedule event (the event is only a signal; a later-started fetch wins), replacing the schedule-id guard; and a fourth unit-review round on that fix.
+
+## Unit U1 review, round 4 (asked for by the user) — 2026-10-19, reviewed at feat/bs-u1 12a2d229 (diff from 714fe47d)
+
+U1R3-1 and U1R3-2 confirmed closed (the reviewer traced both sequences and all 720 orderings in the tests). Lock discipline and the Stripe SDK reading checked, no finding.
+
+### U1R4-1 — A plan move does not advance schedule_checked_at
+- Trigger: a schedule read starts just before a scheduled downgrade takes effect; the plan-move event lands first → the read restores a pending change dated in the past, shown in /me's per-subscription list until the transition's own schedule event re-reads
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: /me returns a per-subscription pending change dated in the past, or a Stripe schedule transition turns out not to send its own schedule event
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U1R4-2 — docs/BILLING.md still documents the removed apply_schedule
+- Trigger: a maintainer reads "How it holds together" and finds a function that no longer exists, and no word that schedule events are re-read from Stripe
+- Scores: trigger=concrete, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
