@@ -1058,6 +1058,45 @@ def _record_refund_failure(event: dict) -> bool:
     return True
 
 
+def _refresh_pending_change(gateway, schedule) -> WebhookAck:
+    """A schedule event: read the subscription's schedule now, and store it.
+
+    The event is only a signal (U1R3). Stripe delivers schedule events late,
+    retried and in any order, so what one says can be older than what is
+    stored; the subscription's current schedule cannot. The read time is taken
+    before Stripe is asked, and an answer read earlier never replaces one read
+    later (:func:`src.billing.subscriptions.apply_pending_change`). Stripe is
+    asked outside the account's lock; a failure answers 502 so Stripe
+    delivers the event again.
+    """
+    subscription_id = schedule.subscription_id
+    with get_session() as sess:
+        row = subs.get_store_row(sess, STRIPE, subscription_id)
+        owner = row.user_info_id if row is not None else 0
+    if not owner:
+        _log.info("Schedule webhook %s: no subscription %s on record — ignoring",
+                  schedule.event_id, subscription_id or "(none)")
+        return WebhookAck(received=True, applied=False)
+
+    checked_at = time.time()
+    try:
+        change = gateway.pending_change(subscription_id)
+    except GatewayError as exc:
+        _log.warning("Schedule webhook %s: could not read the schedule of %s: %s",
+                     schedule.event_id, subscription_id, exc)
+        raise HTTPException(status_code=502, detail="Could not reach the billing service")
+
+    with get_session() as sess:
+        subs.lock_account(sess, owner)
+        applied = subs.apply_pending_change(sess, subscription_id, change, checked_at)
+        sess.rollback()  # release the lock when nothing was written
+    if applied:
+        _log.info("Billing: %s → pending plan=%s at %s (event %s)",
+                  subscription_id, change[0] if change else "none",
+                  change[1] if change else 0, schedule.event_id)
+    return WebhookAck(received=True, applied=applied)
+
+
 def _handle_webhook(gateway, payload: bytes, signature: str) -> WebhookAck:
     """The blocking part of :func:`webhook`: verify, then apply."""
     try:
@@ -1074,15 +1113,7 @@ def _handle_webhook(gateway, payload: bytes, signature: str) -> WebhookAck:
 
     schedule = schedule_update_from_event(event)
     if schedule is not None:
-        with get_session() as sess:
-            applied = subs.apply_schedule(sess, schedule)
-        if applied:
-            _log.info(
-                "Billing: %s → pending plan=%s at %s (event %s)",
-                schedule.customer_id, schedule.plan or "none",
-                schedule.effective_at, schedule.event_id,
-            )
-        return WebhookAck(received=True, applied=applied)
+        return _refresh_pending_change(gateway, schedule)
 
     update = subscription_update_from_event(event)
     if update is None:

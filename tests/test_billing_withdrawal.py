@@ -134,6 +134,10 @@ class StripeLikeGateway:
         self.log.append(("latest", customer_id))
         return self.latest
 
+    def pending_change(self, subscription_id):
+        # No schedule at the provider (U1R3).
+        return None
+
     def subscriptions_in_force(self, customer_id):
         return [sid for sid, at in self.ended.items() if not at] \
             if self.in_force is None else list(self.in_force)

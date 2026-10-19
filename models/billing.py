@@ -107,9 +107,10 @@ class StoreSubscription(sqlmodel.SQLModel, table=True):
     pending_plan: str = sqlmodel.Field(default="")
     # When the pending change takes effect, unix seconds.
     pending_plan_at: float = sqlmodel.Field(default=0.0)
-    # The Stripe schedule that set the pending change: only that schedule's
-    # events may change or clear it (U1R2-1). "" = none on record.
-    pending_schedule_id: str = sqlmodel.Field(default="")
+    # When the pending change was last read from Stripe, unix seconds: taken
+    # before the read, so an answer read earlier never replaces one read later
+    # (U1R3). Schedule events are only a signal to read it again.
+    schedule_checked_at: float = sqlmodel.Field(default=0.0)
     # The last store event applied to this row, and its store timestamp: the
     # ordering guard, per subscription (D3).
     last_event_id: str = sqlmodel.Field(default="")

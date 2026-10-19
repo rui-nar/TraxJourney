@@ -23,7 +23,7 @@ from sqlmodel import select
 from models.billing import StoreSubscription, Subscription
 from models.user import UserInfo
 from src.billing.plans import STRIPE, store_product_id
-from src.billing.webhook_events import ScheduleUpdate, SubscriptionUpdate
+from src.billing.webhook_events import SubscriptionUpdate
 from src.utils.logging import get_logger
 
 _log = get_logger(__name__)
@@ -197,7 +197,7 @@ class StoreState:
     cancel_at_period_end: bool | None = None
     pending_plan: str | None = None
     pending_plan_at: float | None = None
-    pending_schedule_id: str | None = None
+    schedule_checked_at: float | None = None
     customer_id: str | None = None
     product_id: str | None = None
     environment: str | None = None
@@ -250,7 +250,6 @@ def apply_store_state(sess, user_info_id: int, state: StoreState) -> bool:
     if state.pending_plan is not None:
         row.pending_plan = state.pending_plan
         row.pending_plan_at = state.pending_plan_at or 0.0
-        row.pending_schedule_id = state.pending_schedule_id or ""
     elif state.plan is not None and state.plan != row.plan:
         # A pending change that has now happened is no longer pending. Clearing
         # it on *any* plan move, not just the one that was scheduled, is
@@ -259,7 +258,6 @@ def apply_store_state(sess, user_info_id: int, state: StoreState) -> bool:
         # none.
         row.pending_plan = ""
         row.pending_plan_at = 0.0
-        row.pending_schedule_id = ""
     if state.plan is not None:
         row.plan = state.plan
     if state.status is not None:
@@ -274,6 +272,8 @@ def apply_store_state(sess, user_info_id: int, state: StoreState) -> bool:
         row.product_id = state.product_id
     if state.environment is not None:
         row.environment = state.environment
+    if state.schedule_checked_at is not None:
+        row.schedule_checked_at = state.schedule_checked_at
     if state.event_id or state.event_at:
         row.last_event_id = state.event_id
         row.last_event_at = state.event_at
@@ -406,51 +406,37 @@ def apply_update(sess, update: SubscriptionUpdate, *,
     return True
 
 
-def apply_schedule(sess, update: ScheduleUpdate) -> bool:
-    """Record a tier change agreed now and applied later. True when it changed.
+def apply_pending_change(sess, subscription_id: str,
+                         change: tuple[str, float] | None, checked_at: float) -> bool:
+    """Record the tier change Stripe says a subscription's schedule will make.
 
-    Written to the row of the schedule's own subscription; a schedule of a
-    subscription with no row is ignored. Deliberately *not* folded into
-    :func:`apply_update`. Schedule events and subscription events are two
-    streams about the same subscription, arriving independently: sharing
-    ``last_event_id`` / ``last_event_at`` would make each look like an
-    out-of-order redelivery of the other and drop it. This one has no ordering
-    guard of its own — a schedule event always carries the schedule's whole
-    current shape, so the latest one to arrive is the right answer and a
-    redelivery is a no-op by construction.
+    ``change`` is what :meth:`BillingGateway.pending_change` read — ``(plan,
+    effective_at)``, or None for nothing pending — and ``checked_at`` when that
+    read started (U1R3). Schedule events are only the signal to read it:
+    they arrive late, retried and out of order, and deciding from them let an
+    old schedule's event undo a newer one's change. A read that started
+    before the one already applied changes nothing; one started at the same
+    instant is applied (it read newer or equal state).
+
+    Deliberately apart from the subscription's own events: it neither reads
+    nor moves ``last_event_*``. A subscription with no row is ignored. True
+    when the pending change changed; commits.
     """
-    row = get_store_row(sess, STRIPE, update.subscription_id)
+    row = get_store_row(sess, STRIPE, subscription_id)
     if row is None:
-        _log.info(
-            "Schedule webhook %s: no subscription %s on record (customer %s) "
-            "— ignoring", update.event_id, update.subscription_id or "(none)",
-            update.customer_id,
-        )
+        _log.info("Schedule: no subscription %s on record — ignoring",
+                  subscription_id or "(none)")
         return False
-
-    # Only the schedule that set the pending change may change or clear it
-    # (U1R2-1): Stripe delivers late and retries, and a released or updated
-    # event of an older schedule must not undo the newer one's. A row with
-    # nothing pending, or no schedule on record, takes any schedule's.
-    if (row.pending_plan and row.pending_schedule_id
-            and update.schedule_id != row.pending_schedule_id):
-        _log.info(
-            "Schedule webhook %s: schedule %s is not %s, which set the pending "
-            "change of %s — ignoring", update.event_id, update.schedule_id or "(none)",
-            row.pending_schedule_id, update.subscription_id,
-        )
+    if checked_at < (row.schedule_checked_at or 0.0):
+        _log.info("Schedule of %s read at %s, before the one applied at %s "
+                  "— ignoring", subscription_id, checked_at, row.schedule_checked_at)
         return False
-
-    schedule_id = update.schedule_id if update.plan else ""
-    if (row.pending_plan == update.plan and row.pending_plan_at == update.effective_at
-            and row.pending_schedule_id == schedule_id):
-        return False
-
-    changed = apply_store_state(sess, row.user_info_id, StoreState(
-        store=STRIPE, external_id=update.subscription_id,
-        pending_plan=update.plan,
-        pending_plan_at=update.effective_at if update.plan else 0.0,
-        pending_schedule_id=schedule_id,
+    plan, effective_at = change if change else ("", 0.0)
+    changed = (row.pending_plan, row.pending_plan_at) != (plan, effective_at)
+    apply_store_state(sess, row.user_info_id, StoreState(
+        store=STRIPE, external_id=subscription_id,
+        pending_plan=plan, pending_plan_at=effective_at,
+        schedule_checked_at=checked_at,
     ))
     sess.commit()
     return changed

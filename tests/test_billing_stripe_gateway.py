@@ -1395,3 +1395,71 @@ class TestCheckoutConsentAndTax:
         assert params["automatic_tax"] == {"enabled": True}
         assert "customer_update" not in params
         assert params["customer_email"] == "a@b.c"
+
+
+class TestPendingChange:
+    """The webhook reads a subscription's schedule from Stripe (U1R3)."""
+
+    def _gateway(self, monkeypatch, sub=None, error=None):
+        asked = []
+
+        class Subscription:
+            @staticmethod
+            def retrieve(sid, **params):
+                asked.append((sid, params))
+                if error is not None:
+                    raise error
+                return _obj(**(sub or {"id": sid, "schedule": None}))
+
+        monkeypatch.setattr("src.billing.stripe_gateway._stripe",
+                            lambda: types.SimpleNamespace(Subscription=Subscription))
+        return StripeGateway(), asked
+
+    @staticmethod
+    def _schedule(status="active", start=None, price=None):
+        now = time.time()
+        start = now + 86_400 if start is None else start
+        price = price or {"id": "price_x", "lookup_key": price_lookup_key(TIER_1),
+                          "metadata": {}}
+        return {"id": "sub_1", "schedule": {
+            "id": "sub_sched_1", "status": status,
+            "phases": [
+                {"start_date": now - 86_400, "items": [{"price": {"id": "price_t3"}}]},
+                {"start_date": start, "items": [{"price": price}]},
+            ]}}
+
+    def test_reads_the_future_phase_with_prices_expanded(self, monkeypatch):
+        sched = self._schedule()
+        gateway, asked = self._gateway(monkeypatch, sched)
+        start = sched["schedule"]["phases"][1]["start_date"]
+        assert gateway.pending_change("sub_1") == (TIER_1, start)
+        assert asked == [("sub_1", {"expand": ["schedule.phases.items.price"]})]
+
+    def test_no_schedule_is_nothing_pending(self, monkeypatch):
+        gateway, _ = self._gateway(monkeypatch)
+        assert gateway.pending_change("sub_1") is None
+
+    @pytest.mark.parametrize("status", ["released", "canceled", "completed"])
+    def test_a_schedule_that_no_longer_runs_is_nothing_pending(self, monkeypatch, status):
+        gateway, _ = self._gateway(monkeypatch, self._schedule(status=status))
+        assert gateway.pending_change("sub_1") is None
+
+    def test_every_phase_started_is_nothing_pending(self, monkeypatch):
+        gateway, _ = self._gateway(monkeypatch,
+                                   self._schedule(start=time.time() - 60))
+        assert gateway.pending_change("sub_1") is None
+
+    def test_a_price_named_by_id_resolves_through_the_configured_prices(
+        self, monkeypatch,
+    ):
+        sched = self._schedule()
+        sched["schedule"]["phases"][1]["items"][0]["price"] = "price_t2"
+        gateway, _ = self._gateway(monkeypatch, sched)
+        assert gateway.pending_change("sub_1")[0] == TIER_2
+
+    def test_a_failed_read_is_a_gateway_error(self, monkeypatch):
+        import stripe
+        gateway, _ = self._gateway(monkeypatch,
+                                   error=stripe.APIConnectionError("reset"))
+        with pytest.raises(GatewayError):
+            gateway.pending_change("sub_1")

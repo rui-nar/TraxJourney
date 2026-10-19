@@ -13,6 +13,7 @@ per session, as in production); the payment provider is a fake gateway.
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import uuid
 
@@ -20,6 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, select
 
+import api.billing as billing_mod
 import models.db as db_module
 import src.admin.storage as storage_mod
 from api.deps import get_current_user
@@ -28,10 +30,10 @@ from models.billing import StoreSubscription, Subscription
 from models.user import LocalUser, UserInfo
 from src.auth.account_deletion import delete_user_and_data
 from src.billing.entitlements import duplicate, governing_row
-from src.billing.gateway import set_gateway
+from src.billing.gateway import GatewayError, set_gateway
 from src.billing.plans import FREE, TIER_1, TIER_2, TIER_3
-from src.billing.subscriptions import apply_schedule, apply_update, get_store_row
-from src.billing.webhook_events import ScheduleUpdate, SubscriptionUpdate
+from src.billing.subscriptions import apply_pending_change, apply_update, get_store_row
+from src.billing.webhook_events import SubscriptionUpdate
 
 NOW = 1_800_000_000.0
 FUTURE = NOW + 30 * 86_400
@@ -43,6 +45,11 @@ class FakeGateway:
     def __init__(self):
         self.log: list[tuple] = []
         self.on_ensure_customer = None
+        #: What Stripe reports as each subscription's pending change now.
+        self.schedules: dict = {}
+        self.fail_pending = False
+        self.on_pending_change = None
+        self.event: dict = {}
         self._customers = iter(["cus_a", "cus_b", "cus_c"])
 
     def ensure_customer(self, user_info_id, email):
@@ -77,6 +84,20 @@ class FakeGateway:
 
     def latest_subscription(self, customer_id):
         return None
+
+    def parse_webhook(self, payload, signature):
+        return self.event
+
+    def pending_change(self, subscription_id):
+        self.log.append(("pending_change", subscription_id))
+        if self.fail_pending:
+            raise GatewayError("provider down")
+        answer = self.schedules.get(subscription_id)
+        if self.on_pending_change is not None:
+            # Stripe changes, and a later read lands, before this one returns.
+            hook, self.on_pending_change = self.on_pending_change, None
+            hook()
+        return answer
 
     def calls(self, name):
         return [c[1:] for c in self.log if c[0] == name]
@@ -195,9 +216,7 @@ def test_out_of_order_events_of_two_subscriptions_both_apply(engine):
 def test_ending_event_of_other_subscription_changes_nothing_else(engine):
     _apply(engine, event_id="evt_a", subscription_id="sub_a", plan=TIER_3)
     with Session(engine) as sess:
-        apply_schedule(sess, ScheduleUpdate(
-            event_id="evt_s", event_at=1001.0, customer_id="cus_1",
-            subscription_id="sub_a", plan=TIER_1, effective_at=FUTURE))
+        apply_pending_change(sess, "sub_a", (TIER_1, FUTURE), 1.0)
     before = _row(engine, "sub_a").model_dump()
 
     _apply(engine, event_id="evt_b", event_at=3000.0, subscription_id="sub_b",
@@ -406,15 +425,13 @@ def test_duplicate_counts_only_rows_that_will_renew():
     assert duplicate([a, _sub(external_id="d", status="canceled")]) is False
 
 
-def test_schedule_event_sets_pending_on_its_own_row(engine):
+def test_schedule_event_sets_pending_on_its_own_row(engine, gateway):
     _apply(engine, event_id="evt_a", subscription_id="sub_a", plan=TIER_3)
     _apply(engine, event_id="evt_b", event_at=1001.0, subscription_id="sub_b",
            plan=TIER_3)
+    gateway.schedules["sub_b"] = (TIER_1, FUTURE)
 
-    with Session(engine) as sess:
-        assert apply_schedule(sess, ScheduleUpdate(
-            event_id="evt_s", event_at=1002.0, customer_id="cus_1",
-            subscription_id="sub_b", plan=TIER_1, effective_at=FUTURE))
+    assert _deliver(gateway, _schedule_event("created", "sched_1", "sub_b")).applied
 
     assert (_row(engine, "sub_b").pending_plan, _row(engine, "sub_b").plan) == (
         TIER_1, TIER_3)
@@ -462,3 +479,138 @@ def test_change_plan_compares_with_the_subscription_being_changed(engine, gatewa
 
     assert res.status_code == 200, res.text
     assert gateway.calls("create_plan_change_session") == [("sub_live",)]
+
+
+
+# ── Schedules: the event is a signal, Stripe's answer is the state (U1R3) ────
+
+def _schedule_event(kind, schedule_id, sub_id="sub_a", *, n=0) -> dict:
+    """A subscription_schedule.<kind> event of one schedule. Its phases are
+    deliberately empty: what the event says is never what gets stored."""
+    obj = {"id": schedule_id, "customer": "cus_1", "subscription": sub_id,
+           "phases": []}
+    if kind == "released":
+        # U1R1-1: Stripe nulls the subscription and moves it here.
+        obj["subscription"] = None
+        obj["released_subscription"] = sub_id
+    return {"id": f"evt_{kind}_{schedule_id}_{n}",
+            "type": f"subscription_schedule.{kind}", "created": 1000,
+            "data": {"object": obj}}
+
+
+def _deliver(gateway, event):
+    gateway.event = event
+    return billing_mod._handle_webhook(gateway, b"{}", "sig")
+
+
+def _pending(engine, sub_id="sub_a"):
+    row = _row(engine, sub_id)
+    return (row.pending_plan, row.pending_plan_at) if row.pending_plan else None
+
+
+def _reset_pending(engine, sub_id="sub_a"):
+    with Session(engine) as sess:
+        row = get_store_row(sess, "stripe", sub_id)
+        row.pending_plan, row.pending_plan_at = TIER_2, 1.0  # stale on purpose
+        row.schedule_checked_at = 0.0
+        sess.add(row)
+        sess.commit()
+
+
+_A_THEN_B = [_schedule_event(kind, sched)
+             for sched in ("sched_A", "sched_B")
+             for kind in ("created", "updated", "released")]
+
+
+@pytest.mark.parametrize("stripe_now", [(TIER_1, FUTURE), None])
+def test_every_delivery_order_ends_on_what_stripe_reports(engine, gateway, stripe_now):
+    """Whatever order the six events of schedules A and B arrive in, the row
+    ends on the change Stripe reports now: B's, or none once released."""
+    _apply(engine, plan=TIER_3)
+    gateway.schedules["sub_a"] = stripe_now
+    for order in itertools.permutations(_A_THEN_B):
+        _reset_pending(engine)
+        for event in order:
+            _deliver(gateway, event)
+        assert _pending(engine) == stripe_now, [e["id"] for e in order]
+
+
+def test_a_retried_release_of_a_after_b_leaves_b(engine, gateway):
+    """U1R3-1: B's events arrive while A is on record, then a retry of
+    released(A) arrives. After A's release Stripe reports B."""
+    _apply(engine, plan=TIER_3)
+    gateway.schedules["sub_a"] = (TIER_1, FUTURE)            # A
+    _deliver(gateway, _schedule_event("created", "sched_A"))
+    gateway.schedules["sub_a"] = (TIER_2, FUTURE + 5)        # A released, B made
+    _deliver(gateway, _schedule_event("created", "sched_B"))
+    _deliver(gateway, _schedule_event("updated", "sched_B"))
+    _deliver(gateway, _schedule_event("released", "sched_A", n=1))
+    assert _pending(engine) == (TIER_2, FUTURE + 5)
+
+
+def test_a_revived_creation_of_a_does_not_block_later_schedules(engine, gateway):
+    """U1R3-2: created(A) redelivered after A's release, then B, then B's
+    release: each read lands what Stripe has, and nothing gets stuck."""
+    _apply(engine, plan=TIER_3)
+    gateway.schedules["sub_a"] = (TIER_1, FUTURE)
+    _deliver(gateway, _schedule_event("created", "sched_A"))
+    gateway.schedules["sub_a"] = None
+    _deliver(gateway, _schedule_event("released", "sched_A"))
+    _deliver(gateway, _schedule_event("created", "sched_A", n=1))  # revived
+    assert _pending(engine) is None
+    gateway.schedules["sub_a"] = (TIER_2, FUTURE + 5)
+    _deliver(gateway, _schedule_event("created", "sched_B"))
+    assert _pending(engine) == (TIER_2, FUTURE + 5)
+    gateway.schedules["sub_a"] = None
+    _deliver(gateway, _schedule_event("released", "sched_B"))
+    assert _pending(engine) is None
+
+
+def test_an_earlier_started_read_applied_later_changes_nothing(engine, gateway):
+    """The first read sees A; while it is in flight Stripe moves to B and a
+    second delivery reads and stores B. The first answer then lands: it was
+    read earlier, so it changes nothing."""
+    _apply(engine, plan=TIER_3)
+    gateway.schedules["sub_a"] = (TIER_1, FUTURE)
+
+    def stripe_moves_on():
+        gateway.schedules["sub_a"] = (TIER_2, FUTURE + 5)
+        assert _deliver(gateway, _schedule_event("updated", "sched_B")).applied
+
+    gateway.on_pending_change = stripe_moves_on
+    late = _deliver(gateway, _schedule_event("created", "sched_A"))
+
+    assert late.applied is False
+    assert _pending(engine) == (TIER_2, FUTURE + 5)
+
+
+def test_a_failed_read_answers_502_and_writes_nothing(engine, gateway):
+    _apply(engine, plan=TIER_3)
+    _reset_pending(engine)
+    gateway.fail_pending = True
+    gateway.event = _schedule_event("released", "sched_A")
+
+    res = TestClient(app).post("/api/billing/webhook", content=b"{}",
+                               headers={"stripe-signature": "x"})
+
+    assert res.status_code == 502
+    row = _row(engine, "sub_a")
+    assert (row.pending_plan, row.pending_plan_at, row.schedule_checked_at) == (
+        TIER_2, 1.0, 0.0)
+
+
+def test_a_release_naming_its_subscription_elsewhere_clears_pending(engine, gateway):
+    """U1R1-1: subscription null, released_subscription set, and Stripe
+    reports no schedule: the pending change goes."""
+    _apply(engine, plan=TIER_3)
+    _reset_pending(engine)
+    gateway.schedules["sub_a"] = None
+
+    assert _deliver(gateway, _schedule_event("released", "sched_A")).applied
+    assert gateway.calls("pending_change") == [("sub_a",)]
+    assert _pending(engine) is None
+
+
+def test_a_schedule_of_an_unknown_subscription_asks_nothing(engine, gateway):
+    assert not _deliver(gateway, _schedule_event("created", "sched_X", "sub_x")).applied
+    assert gateway.calls("pending_change") == []

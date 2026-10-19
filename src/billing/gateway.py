@@ -128,6 +128,11 @@ class BillingGateway(Protocol):
         :class:`GatewayError` when one may still be open.
         """
 
+    def pending_change(self, subscription_id: str) -> tuple[str, float] | None:
+        """The tier change a subscription's schedule will make, as it stands
+        now at the provider: ``(plan, effective_at)``, or None when no
+        schedule will change it (U1R3). Raises :class:`GatewayError`."""
+
     def expire_checkout_session(self, session_id: str) -> None:
         """Make a checkout page unpayable. A session already closed is fine.
 

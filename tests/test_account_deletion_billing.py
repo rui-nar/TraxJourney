@@ -85,6 +85,10 @@ class FakeGateway:
     def parse_webhook(self, payload, signature):
         return self.event
 
+    def pending_change(self, subscription_id):
+        # No schedule at the provider (U1R3).
+        return None
+
     @property
     def touched(self) -> bool:
         return bool(self.customer_calls or self.subscription_calls)

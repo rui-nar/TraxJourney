@@ -19,7 +19,7 @@ from models.user import UserInfo
 from src.billing.entitlements import governing_row, store_rows
 from src.billing.plans import FREE, TIER_1, TIER_2, TIER_3, price_lookup_key
 from src.billing.subscriptions import (
-    apply_schedule,
+    apply_pending_change,
     apply_update,
     get_store_row,
     get_subscription,
@@ -27,7 +27,6 @@ from src.billing.subscriptions import (
     set_admin_override,
 )
 from src.billing.webhook_events import (
-    ScheduleUpdate,
     SubscriptionUpdate,
     plan_for_price,
     plan_for_price_object,
@@ -512,51 +511,68 @@ class TestScheduleMapping:
         assert schedule_update_from_event(_checkout_event()) is None
 
 
-def _schedule(**kw) -> ScheduleUpdate:
-    defaults = dict(
-        event_id="evt_s", event_at=1000.0, customer_id="cus_1",
-        subscription_id="sub_1", plan=TIER_1, effective_at=5000.0,
-    )
-    defaults.update(kw)
-    return ScheduleUpdate(**defaults)
+_checks = iter(range(1, 100_000))
 
 
-class TestApplySchedule:
+def _pending(sess, change=(TIER_1, 5000.0), sub="sub_1", checked_at=None) -> bool:
+    """Apply what a read of Stripe's schedule returned (U1R3)."""
+    at = float(next(_checks)) if checked_at is None else checked_at
+    return apply_pending_change(sess, sub, change, at)
+
+
+class TestApplyPendingChange:
     def test_records_the_pending_change_without_touching_the_plan(self, sess):
         apply_update(sess, _update(plan=TIER_3))
-        assert apply_schedule(sess, _schedule()) is True
+        assert _pending(sess) is True
         row = _sub(sess)
         assert row.pending_plan == TIER_1
         assert row.pending_plan_at == 5000.0
         # The point of "at the end of the period": they keep what they paid for.
         assert row.plan == TIER_3
 
-    def test_an_unattributable_schedule_is_ignored_not_an_error(self, sess):
-        assert apply_schedule(sess, _schedule(customer_id="cus_unknown")) is False
+    def test_an_unknown_subscription_is_ignored_not_an_error(self, sess):
+        assert _pending(sess, sub="sub_unknown") is False
 
-    def test_a_redelivery_changes_nothing(self, sess):
+    def test_the_same_answer_again_changes_nothing(self, sess):
         apply_update(sess, _update(plan=TIER_3))
-        apply_schedule(sess, _schedule())
-        assert apply_schedule(sess, _schedule(event_id="evt_s2")) is False
+        _pending(sess)
+        assert _pending(sess) is False
 
-    def test_a_schedule_for_another_subscription_is_ignored(self, sess):
+    def test_another_subscriptions_schedule_leaves_this_one(self, sess):
         apply_update(sess, _update(plan=TIER_3, subscription_id="sub_1"))
-        assert apply_schedule(sess, _schedule(subscription_id="sub_other")) is False
+        assert _pending(sess, sub="sub_other") is False
         assert _sub(sess).pending_plan == ""
 
-    def test_cancelling_the_schedule_clears_what_was_pending(self, sess):
+    def test_no_schedule_clears_what_was_pending(self, sess):
         apply_update(sess, _update(plan=TIER_3))
-        apply_schedule(sess, _schedule())
-        assert apply_schedule(sess, _schedule(plan="", effective_at=0.0)) is True
+        _pending(sess)
+        assert _pending(sess, None) is True
         row = _sub(sess)
         assert row.pending_plan == ""
         assert row.pending_plan_at == 0.0
+
+    def test_a_read_that_started_earlier_changes_nothing(self, sess):
+        """U1R3: the answer read later is the newer one, whatever order the
+        two are applied in. A read started at the same instant is applied."""
+        apply_update(sess, _update(plan=TIER_3))
+        assert _pending(sess, (TIER_2, 7000.0), checked_at=200.0) is True
+        assert _pending(sess, (TIER_1, 5000.0), checked_at=100.0) is False
+        row = _sub(sess)
+        assert (row.pending_plan, row.pending_plan_at, row.schedule_checked_at) == (
+            TIER_2, 7000.0, 200.0)
+        assert _pending(sess, None, checked_at=200.0) is True
+        assert _sub(sess).pending_plan == ""
+
+    def test_it_shares_no_ordering_guard_with_subscription_events(self, sess):
+        apply_update(sess, _update(plan=TIER_3))
+        _pending(sess)
+        assert _sub(sess).last_event_id == "evt_1"
 
     def test_the_change_landing_clears_the_promise(self, sess):
         """The scheduled phase runs and Stripe sends a subscription.updated with
         the new price — nothing is pending any more."""
         apply_update(sess, _update(plan=TIER_3))
-        apply_schedule(sess, _schedule())
+        _pending(sess)
         apply_update(sess, _update(event_id="evt_2", event_at=6000.0, plan=TIER_1))
         row = _sub(sess)
         assert row.plan == TIER_1
@@ -565,14 +581,14 @@ class TestApplySchedule:
     def test_buying_a_different_tier_supersedes_the_promise(self, sess):
         """A queued downgrade the account can no longer keep is worse than none."""
         apply_update(sess, _update(plan=TIER_3))
-        apply_schedule(sess, _schedule())
+        _pending(sess)
         apply_update(sess, _update(event_id="evt_2", event_at=6000.0, plan=TIER_2))
         assert _sub(sess).pending_plan == ""
 
     def test_an_unrelated_update_leaves_the_promise_alone(self, sess):
         """A card retry does not cancel a scheduled downgrade."""
         apply_update(sess, _update(plan=TIER_3))
-        apply_schedule(sess, _schedule())
+        _pending(sess)
         apply_update(sess, _update(event_id="evt_2", event_at=6000.0,
                                    plan=TIER_3, status="past_due"))
         assert _sub(sess).pending_plan == TIER_1
@@ -870,80 +886,12 @@ class TestConsentIsKept:
         assert (row.terms_accepted_at, row.terms_version) == (5000.0, "v2")
 
 
-class TestReleasedSchedule:
-    def test_a_released_schedule_clears_the_pending_change(self, sess):
+
+class TestReleasedScheduleMapping:
+    def test_a_released_schedule_names_its_subscription(self):
         """U1R1-1: on ``released`` Stripe moves the id from ``subscription``
-        (now null) to ``released_subscription``. Read only the first, the
-        event named no subscription and the downgrade stayed promised."""
-        apply_update(sess, _update(plan=TIER_3))
-        apply_schedule(sess, _schedule())
+        (now null) to ``released_subscription``."""
         event = _schedule_event("subscription_schedule.released", event_id="evt_r")
         event["data"]["object"]["subscription"] = None
         event["data"]["object"]["released_subscription"] = "sub_1"
-
-        update = schedule_update_from_event(event)
-
-        assert update.subscription_id == "sub_1"
-        assert apply_schedule(sess, update) is True
-        row = _sub(sess)
-        assert (row.pending_plan, row.pending_plan_at) == ("", 0.0)
-
-
-class TestScheduleIdentity:
-    """U1R2-1: a schedule event acts only on the pending change of its own
-    schedule. Stripe delivers late and retries, so an event of an old
-    schedule (A) can arrive after a newer one (B) was applied."""
-
-    def _event(self, etype, schedule_id, *, event_id, phases=None):
-        event = _schedule_event(etype, event_id=event_id, phases=phases)
-        event["data"]["object"]["id"] = schedule_id
-        if etype == "subscription_schedule.released":
-            event["data"]["object"]["subscription"] = None
-            event["data"]["object"]["released_subscription"] = "sub_1"
-        return schedule_update_from_event(event, now=2000)
-
-    def _b_pending(self, sess):
-        apply_update(sess, _update(plan=TIER_3))
-        assert apply_schedule(sess, self._event(
-            "subscription_schedule.updated", "sched_A", event_id="evt_a1"))
-        assert apply_schedule(sess, self._event(
-            "subscription_schedule.released", "sched_A", event_id="evt_a2"))
-        b_phases = [{"start_date": 1000, "end_date": 7000,
-                     "items": [{"price": "price_t3"}]},
-                    {"start_date": 7000, "items": [{"price": "price_t2"}]}]
-        assert apply_schedule(sess, self._event(
-            "subscription_schedule.created", "sched_B", event_id="evt_b1",
-            phases=b_phases))
-        row = _sub(sess)
-        assert (row.pending_plan, row.pending_plan_at,
-                row.pending_schedule_id) == (TIER_2, 7000.0, "sched_B")
-
-    def test_the_schedule_id_is_read_off_the_event(self):
-        assert self._event("subscription_schedule.updated", "sched_A",
-                           event_id="e").schedule_id == "sched_A"
-
-    def test_a_late_release_of_an_old_schedule_leaves_the_new_one(self, sess):
-        self._b_pending(sess)
-        assert apply_schedule(sess, self._event(
-            "subscription_schedule.released", "sched_A", event_id="evt_a2")) is False
-        assert _sub(sess).pending_plan == TIER_2
-
-    def test_a_late_update_of_an_old_schedule_does_not_overwrite(self, sess):
-        self._b_pending(sess)
-        assert apply_schedule(sess, self._event(
-            "subscription_schedule.updated", "sched_A", event_id="evt_a1")) is False
-        row = _sub(sess)
-        assert (row.pending_plan, row.pending_plan_at) == (TIER_2, 7000.0)
-
-    def test_releasing_the_current_schedule_clears_it(self, sess):
-        self._b_pending(sess)
-        assert apply_schedule(sess, self._event(
-            "subscription_schedule.released", "sched_B", event_id="evt_b2")) is True
-        row = _sub(sess)
-        assert (row.pending_plan, row.pending_schedule_id) == ("", "")
-
-    def test_the_plan_moving_forgets_the_schedule(self, sess):
-        self._b_pending(sess)
-        apply_update(sess, _update(event_id="evt_2", event_at=8000.0, plan=TIER_2))
-        row = _sub(sess)
-        assert (row.pending_plan, row.pending_schedule_id) == ("", "")
+        assert schedule_update_from_event(event).subscription_id == "sub_1"

@@ -70,6 +70,10 @@ class FakeGateway:
             raise GatewayError("bad signature")
         return self.event
 
+    def pending_change(self, subscription_id):
+        # No schedule at the provider (U1R3).
+        return None
+
 
 @pytest.fixture
 def engine(monkeypatch):
