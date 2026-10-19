@@ -198,3 +198,5 @@ No findings. The review stops here (REVIEW.md §6).
 - Outcome: open
 
 Same root cause as each other: the row cannot tell which schedule Stripe has attached now. Round 3 is the cap (REVIEW.md §6).
+
+User, 2026-10-19: fix by re-reading the subscription's current schedule from Stripe on every schedule event (the event is only a signal; a later-started fetch wins), replacing the schedule-id guard; and a fourth unit-review round on that fix.
