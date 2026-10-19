@@ -239,3 +239,16 @@ User, 2026-10-19: decouple — pending is written only by the Stripe schedule re
 ## Unit U1 review, round 6 (asked for by the user) — 2026-10-19, reviewed at feat/bs-u1 44008245 (diff from 2d1c4981)
 
 No findings. U1R5-1 and U1R4-1 confirmed closed; no other reader shows or acts on a stored pending change unfiltered. Unit review closed.
+
+## Unit U3 review, round 1 — 2026-10-20, reviewed at feat/bs-u3 921e76f3 (diff from 122f7ec4)
+
+The re-read-on-notification deviation (notifications are a signal; status is read from the App Store Server API) raised no finding.
+
+### U3R1-1 — A non-"good" OCSP answer turns a genuine purchase into a 400 logged as a refusal
+- Trigger: a user buys on iOS while Apple's OCSP responder answers tryLater/unauthorized or a malformed 200 → 400 "Invalid transaction", WARNING "refused"; the purchase lands only on the next app launch
+- Scores: trigger=plausible, impact=degraded-ux, detect=logged, later=cheap, fix=M/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a "refused (verification_failure)" WARNING appears for an account whose purchase is later accepted; a user reports an error on a charged iOS purchase; the notification route logs verification_failure refusals that Apple then redelivers successfully
+- Guard: —
+- Override: —
+- Outcome: open
