@@ -95,13 +95,13 @@ def test_upgrade_copies_the_state_of_each_named_subscription(cfg):
         rows = conn.execute(
             "SELECT user_info_id, store, external_id, customer_id, product_id, "
             "plan, status, current_period_end, cancel_at_period_end, pending_plan, "
-            "pending_plan_at, last_event_id, last_event_at, environment "
-            "FROM store_subscription ORDER BY user_info_id").fetchall()
+            "pending_plan_at, pending_schedule_id, last_event_id, last_event_at, "
+            "environment FROM store_subscription ORDER BY user_info_id").fetchall()
     assert rows == [
         (1, "stripe", "sub_a", "cus_1", "traxjourney_tier_2_monthly_eur", "tier_2",
-         "active", 9e9, 1, "tier_1", 50.0, "evt_1", 40.0, ""),
+         "active", 9e9, 1, "tier_1", 50.0, "", "evt_1", 40.0, ""),
         (2, "stripe", "sub_c", "cus_2", "", "free", "canceled", 100.0, 1, "",
-         50.0, "evt_2", 40.0, ""),
+         50.0, "", "evt_2", 40.0, ""),
     ]
 
 

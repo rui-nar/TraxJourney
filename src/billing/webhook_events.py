@@ -85,6 +85,9 @@ class ScheduleUpdate:
     subscription_id: str
     plan: str
     effective_at: float
+    #: The schedule itself: an event acts only on the pending change of its
+    #: own schedule, so a late event of an older one changes nothing (U1R2-1).
+    schedule_id: str = ""
 
 
 def price_id_for_plan(plan: str) -> str:
@@ -320,6 +323,7 @@ def schedule_update_from_event(
                          or str(obj.get("released_subscription") or "")),
         plan=plan,
         effective_at=_as_float(phase.get("start_date")) if phase else 0.0,
+        schedule_id=str(obj.get("id") or ""),
     )
 
 

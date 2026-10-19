@@ -197,6 +197,7 @@ class StoreState:
     cancel_at_period_end: bool | None = None
     pending_plan: str | None = None
     pending_plan_at: float | None = None
+    pending_schedule_id: str | None = None
     customer_id: str | None = None
     product_id: str | None = None
     environment: str | None = None
@@ -249,6 +250,7 @@ def apply_store_state(sess, user_info_id: int, state: StoreState) -> bool:
     if state.pending_plan is not None:
         row.pending_plan = state.pending_plan
         row.pending_plan_at = state.pending_plan_at or 0.0
+        row.pending_schedule_id = state.pending_schedule_id or ""
     elif state.plan is not None and state.plan != row.plan:
         # A pending change that has now happened is no longer pending. Clearing
         # it on *any* plan move, not just the one that was scheduled, is
@@ -257,6 +259,7 @@ def apply_store_state(sess, user_info_id: int, state: StoreState) -> bool:
         # none.
         row.pending_plan = ""
         row.pending_plan_at = 0.0
+        row.pending_schedule_id = ""
     if state.plan is not None:
         row.plan = state.plan
     if state.status is not None:
@@ -425,13 +428,29 @@ def apply_schedule(sess, update: ScheduleUpdate) -> bool:
         )
         return False
 
-    if row.pending_plan == update.plan and row.pending_plan_at == update.effective_at:
+    # Only the schedule that set the pending change may change or clear it
+    # (U1R2-1): Stripe delivers late and retries, and a released or updated
+    # event of an older schedule must not undo the newer one's. A row with
+    # nothing pending, or no schedule on record, takes any schedule's.
+    if (row.pending_plan and row.pending_schedule_id
+            and update.schedule_id != row.pending_schedule_id):
+        _log.info(
+            "Schedule webhook %s: schedule %s is not %s, which set the pending "
+            "change of %s — ignoring", update.event_id, update.schedule_id or "(none)",
+            row.pending_schedule_id, update.subscription_id,
+        )
+        return False
+
+    schedule_id = update.schedule_id if update.plan else ""
+    if (row.pending_plan == update.plan and row.pending_plan_at == update.effective_at
+            and row.pending_schedule_id == schedule_id):
         return False
 
     changed = apply_store_state(sess, row.user_info_id, StoreState(
         store=STRIPE, external_id=update.subscription_id,
         pending_plan=update.plan,
         pending_plan_at=update.effective_at if update.plan else 0.0,
+        pending_schedule_id=schedule_id,
     ))
     sess.commit()
     return changed

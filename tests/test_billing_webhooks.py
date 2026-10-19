@@ -887,3 +887,63 @@ class TestReleasedSchedule:
         assert apply_schedule(sess, update) is True
         row = _sub(sess)
         assert (row.pending_plan, row.pending_plan_at) == ("", 0.0)
+
+
+class TestScheduleIdentity:
+    """U1R2-1: a schedule event acts only on the pending change of its own
+    schedule. Stripe delivers late and retries, so an event of an old
+    schedule (A) can arrive after a newer one (B) was applied."""
+
+    def _event(self, etype, schedule_id, *, event_id, phases=None):
+        event = _schedule_event(etype, event_id=event_id, phases=phases)
+        event["data"]["object"]["id"] = schedule_id
+        if etype == "subscription_schedule.released":
+            event["data"]["object"]["subscription"] = None
+            event["data"]["object"]["released_subscription"] = "sub_1"
+        return schedule_update_from_event(event, now=2000)
+
+    def _b_pending(self, sess):
+        apply_update(sess, _update(plan=TIER_3))
+        assert apply_schedule(sess, self._event(
+            "subscription_schedule.updated", "sched_A", event_id="evt_a1"))
+        assert apply_schedule(sess, self._event(
+            "subscription_schedule.released", "sched_A", event_id="evt_a2"))
+        b_phases = [{"start_date": 1000, "end_date": 7000,
+                     "items": [{"price": "price_t3"}]},
+                    {"start_date": 7000, "items": [{"price": "price_t2"}]}]
+        assert apply_schedule(sess, self._event(
+            "subscription_schedule.created", "sched_B", event_id="evt_b1",
+            phases=b_phases))
+        row = _sub(sess)
+        assert (row.pending_plan, row.pending_plan_at,
+                row.pending_schedule_id) == (TIER_2, 7000.0, "sched_B")
+
+    def test_the_schedule_id_is_read_off_the_event(self):
+        assert self._event("subscription_schedule.updated", "sched_A",
+                           event_id="e").schedule_id == "sched_A"
+
+    def test_a_late_release_of_an_old_schedule_leaves_the_new_one(self, sess):
+        self._b_pending(sess)
+        assert apply_schedule(sess, self._event(
+            "subscription_schedule.released", "sched_A", event_id="evt_a2")) is False
+        assert _sub(sess).pending_plan == TIER_2
+
+    def test_a_late_update_of_an_old_schedule_does_not_overwrite(self, sess):
+        self._b_pending(sess)
+        assert apply_schedule(sess, self._event(
+            "subscription_schedule.updated", "sched_A", event_id="evt_a1")) is False
+        row = _sub(sess)
+        assert (row.pending_plan, row.pending_plan_at) == (TIER_2, 7000.0)
+
+    def test_releasing_the_current_schedule_clears_it(self, sess):
+        self._b_pending(sess)
+        assert apply_schedule(sess, self._event(
+            "subscription_schedule.released", "sched_B", event_id="evt_b2")) is True
+        row = _sub(sess)
+        assert (row.pending_plan, row.pending_schedule_id) == ("", "")
+
+    def test_the_plan_moving_forgets_the_schedule(self, sess):
+        self._b_pending(sess)
+        apply_update(sess, _update(event_id="evt_2", event_at=8000.0, plan=TIER_2))
+        row = _sub(sess)
+        assert (row.pending_plan, row.pending_schedule_id) == ("", "")

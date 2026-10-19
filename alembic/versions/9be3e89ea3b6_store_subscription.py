@@ -7,7 +7,10 @@ and the first one's state was lost (#482). From here:
 * ``store_subscription`` holds one row per (store, subscription) — Stripe now,
   the App Store and Google Play later — with the state that used to sit on
   the account row: plan, status, period, pending change, and the ordering
-  guard (``last_event_*``), now per subscription.
+  guard (``last_event_*``), now per subscription — plus
+  ``pending_schedule_id``, the Stripe schedule behind a pending change, which
+  starts empty (any schedule may then replace it) and goes with the table on
+  downgrade.
 * ``subscription`` keeps only what belongs to the account (customer, admin
   comp, the #441 contract and consent) and gains ``store_account_token``, a
   random UUID that ties an in-app purchase to the account (#581, D7).
@@ -83,6 +86,7 @@ def upgrade() -> None:
         sa.Column('cancel_at_period_end', sa.Boolean(), nullable=False),
         sa.Column('pending_plan', text, nullable=False),
         sa.Column('pending_plan_at', sa.Float(), nullable=False),
+        sa.Column('pending_schedule_id', text, nullable=False, server_default=''),
         sa.Column('last_event_id', text, nullable=False),
         sa.Column('last_event_at', sa.Float(), nullable=False),
         sa.Column('environment', text, nullable=False),
