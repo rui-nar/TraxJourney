@@ -242,10 +242,14 @@ that would have allowed it, rather than always pushing the most expensive.
 - `src/billing/subscriptions.py` — applies those updates idempotently. Stripe
   delivers at least once and out of order; a repeated event id is dropped, and
   an event older than the last applied one cannot move state backwards.
-  `apply_schedule` is deliberately separate from `apply_update`: schedule events
-  and subscription events are two streams about one account, arriving
-  independently, and sharing the ordering guards would make each look like a
-  stale redelivery of the other and drop it.
+  Schedule events are only a signal: the webhook re-reads the subscription's
+  current schedule from Stripe (`gateway.pending_change`) outside the account
+  lock, noting when the read started, and `apply_pending_change` keeps the
+  read that started later — an earlier read landing late changes nothing.
+  That read is the only writer of the pending change: a plan move leaves it
+  alone, and `entitlements.pending_to_show` hides it when it is reported once
+  its date has passed or the plan already matches. Neither shares the
+  subscription events' ordering guards.
 - `src/billing/stripe_gateway.py` — the only module that imports the Stripe SDK,
   lazily, so a self-hosted instance never loads it. `resolve_price_id` turns a
   plan into a price id by lookup key, cached for ten minutes — long enough to
@@ -292,9 +296,9 @@ the account the moment they asked, which is the opposite of what they were
 promised. `/api/billing/me` reports both, and the app says "Switching to Tier 1
 on 3 September" instead of looking untouched.
 
-The promise is cleared as soon as the plan actually moves, including when a
-different tier is bought outright: a queued change the account can no longer
-keep is worse than none.
+The promise is hidden once the plan matches it or its date has passed, and is
+re-read from Stripe on the next schedule event — buying a different tier
+outright releases the schedule, and that read then clears it.
 
 ### Grace and cancellation
 
@@ -381,19 +385,22 @@ refusal and a server-log warning point here.
 
    ```sql
    SELECT id, email FROM userinfo WHERE email = 'user@example.com';
-   SELECT provider_customer_id, provider_subscription_id, status
-     FROM subscription WHERE user_info_id = <id>;
+   SELECT provider_customer_id FROM subscription WHERE user_info_id = <id>;
+   SELECT store, external_id, customer_id, status
+     FROM store_subscription WHERE user_info_id = <id>;
    ```
 
-2. In the Stripe dashboard of the account this deployment used, open the
-   customer `provider_customer_id` (or search for `provider_subscription_id`)
-   and make sure **every** subscription is canceled. Cancel any that is not,
+2. In the Stripe dashboard of the account this deployment used, open each
+   customer listed (`provider_customer_id`, and the `customer_id` of every
+   `stripe` row), or search for each `external_id` of a `stripe` row, and
+   make sure **every** subscription is canceled. Cancel any that is not,
    and expire any open checkout session.
 
 3. Only then, record it (back up the database first):
 
    ```sql
-   UPDATE subscription SET status = 'canceled' WHERE user_info_id = <id>;
+   UPDATE store_subscription SET status = 'canceled'
+    WHERE user_info_id = <id> AND store = 'stripe';
    ```
 
 4. Delete the account again. With a customer on record and a status that

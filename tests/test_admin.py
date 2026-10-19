@@ -20,7 +20,7 @@ import src.admin.storage as storage_mod
 import src.utils.logging as logging_mod
 from api.admin import router as admin_router
 from api.deps import get_current_user
-from models.billing import Subscription
+from models.billing import StoreSubscription, Subscription
 from models.project_db import (
     DBActivity, DBDeviceKey, DBMemory, DBProject, DBRecoveryWrap,
 )
@@ -663,13 +663,15 @@ class TestBillingFields:
 
             # Comped: an override plan, never actually checked out.
             sess.add(Subscription(
-                user_info_id=cid, plan="free", status="none",
-                admin_override_plan="tier_2",
+                user_info_id=cid, admin_override_plan="tier_2",
             ))
             # Real paying subscriber with a Stripe customer id.
             sess.add(Subscription(
-                user_info_id=pid, plan="tier_1", status="active",
-                provider_customer_id="cus_123",
+                user_info_id=pid, provider_customer_id="cus_123",
+            ))
+            sess.add(StoreSubscription(
+                user_info_id=pid, store="stripe", external_id="sub_123",
+                customer_id="cus_123", plan="tier_1", status="active",
             ))
             sess.commit()
         payload = {"sub": str(aid), "email": "admin@x.io", "auth_provider": "local"}

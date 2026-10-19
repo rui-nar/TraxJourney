@@ -19,6 +19,10 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from src.utils.logging import get_logger
+
+_log = get_logger(__name__)
+
 FREE = "free"
 TIER_1 = "tier_1"
 TIER_2 = "tier_2"
@@ -60,6 +64,50 @@ def plan_for_lookup_key(key: str) -> str | None:
         if key == price_lookup_key(plan):
             return plan
     return None
+
+
+#: The stores a subscription can be sold in (#482, #581).
+STRIPE = "stripe"
+APP_STORE = "app_store"
+PLAY = "play"
+STORES = (STRIPE, APP_STORE, PLAY)
+
+
+def store_product_id(store: str, plan: str) -> str:
+    """Our fixed product id for a paid plan in one store (D5); "" otherwise.
+
+    Like the Stripe lookup keys (#154), the ids are ours and identical in every
+    environment, so none is copied into configuration. App Store products sit
+    in one subscription group; each Play subscription has one base plan,
+    ``monthly``. Renaming one is a new product in each console and a migration
+    of every stored ``product_id``.
+    """
+    if plan not in PAID_PLANS:
+        return ""
+    if store == STRIPE:
+        return price_lookup_key(plan)
+    if store == APP_STORE:
+        return f"{_LOOKUP_PREFIX}.{plan}.monthly"
+    if store == PLAY:
+        return f"{_LOOKUP_PREFIX}.{plan}"
+    return ""
+
+
+def plan_for_store_product(store: str, product_id: str) -> str:
+    """The plan a store product grants (D5).
+
+    No product is ``free``. An unknown one grants the entry tier and logs a
+    WARNING, the rule an unknown Stripe price follows: the customer is paying
+    for *something*, and an operator can lift them with the admin override.
+    """
+    if not product_id:
+        return FREE
+    for plan in PAID_PLANS:
+        if product_id == store_product_id(store, plan):
+            return plan
+    _log.warning("Unknown %s product %s — granting %s", store, product_id, TIER_1)
+    return TIER_1
+
 
 _MB = 1024 * 1024
 

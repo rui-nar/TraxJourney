@@ -29,22 +29,35 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from api.deps import get_current_user
-from models.billing import Subscription, SubscriptionRefund
+from models.billing import StoreSubscription, Subscription, SubscriptionRefund
 from models.db import get_session
 from models.user import UserInfo
 from src.billing import subscriptions as subs
 from src.billing.entitlements import (
     billing_enabled,
+    duplicate,
+    governing_row,
     limits_for_user,
+    pending_to_show,
     plan_display_name,
     plan_for,
+    plan_from_subscription,
     project_count,
     quotas_enforced,
     storage_used,
+    store_rows,
     subscription_is_live,
 )
 from src.billing.gateway import GatewayError, get_gateway
-from src.billing.plans import FREE, PAID_PLANS, catalogue
+from src.billing.plans import (
+    APP_STORE,
+    FREE,
+    PAID_PLANS,
+    PLAY,
+    STRIPE,
+    catalogue,
+    store_product_id,
+)
 from src.billing.refunds import (
     withdrawal_window_closes_at,
     withdrawal_window_open,
@@ -97,11 +110,30 @@ class PlanOut(BaseModel):
                     "plan on a deployment with billing on. The landing page only "
                     "quotes a price from a plan that is purchasable",
     )
+    store_products: dict = Field(
+        default_factory=dict,
+        description='Its product id in each app store, {"app_store": id, '
+                    '"play": id}; empty for the free plan',
+    )
 
 
 class UsageOut(BaseModel):
     projects: int = Field(description="Trips the user owns")
     storage_bytes: int = Field(description="Bytes stored, as last accounted")
+
+
+class SubscriptionOut(BaseModel):
+    """One subscription of the account, in any store (#482)."""
+
+    store: str = Field(description='"stripe", "app_store" or "play"')
+    plan: str
+    plan_name: str
+    status: str = Field(description="Status in Stripe's vocabulary")
+    current_period_end: float = Field(description="Unix seconds")
+    cancel_at_period_end: bool
+    pending_plan: str = Field(description="Tier it switches to later, or empty")
+    pending_plan_at: float = Field(description="When; unix seconds, 0 if none")
+    product_id: str = Field(description="Stripe lookup key, or the store's product id")
 
 
 class BillingMeOut(BaseModel):
@@ -144,6 +176,37 @@ class BillingMeOut(BaseModel):
     )
     limits: dict
     usage: UsageOut
+    store: str = Field(
+        default="",
+        description='Store of the subscription that decides the plan: "stripe", '
+                    '"app_store", "play", or empty when there is none',
+    )
+    subscriptions: list[SubscriptionOut] = Field(
+        default_factory=list,
+        description="Every subscription that is live or still grants a plan, "
+                    "the one deciding the plan first",
+    )
+    duplicate: bool = Field(
+        default=False,
+        description="True when more than one subscription will renew: the user "
+                    "is paying twice, and each is managed where it was bought",
+    )
+    purchase_channels: list[str] = Field(
+        default_factory=list,
+        description='Stores this server can sell through right now, among '
+                    '"stripe", "app_store" and "play"',
+    )
+    store_account_token: str = Field(
+        default="",
+        description="Ties an in-app purchase to this account; empty when "
+                    "billing is off",
+    )
+    portal_available: bool = Field(
+        default=False,
+        description="True when the billing portal has something to show: a "
+                    "Stripe customer and at least one Stripe subscription, live "
+                    "or ended",
+    )
 
 
 class CheckoutOut(BaseModel):
@@ -180,47 +243,123 @@ def list_plans():
     """
     selling = billing_enabled()
     return [
-        {**entry, "purchasable": selling and entry["id"] in PAID_PLANS}
+        {**entry, "purchasable": selling and entry["id"] in PAID_PLANS,
+         "store_products": _store_products(entry["id"])}
         for entry in catalogue()
     ]
+
+
+def _store_products(plan: str) -> dict:
+    """A paid plan's fixed product id in each app store (D5); {} for free."""
+    if plan not in PAID_PLANS:
+        return {}
+    return {APP_STORE: store_product_id(APP_STORE, plan),
+            PLAY: store_product_id(PLAY, plan)}
 
 
 @router.get("/me", response_model=BillingMeOut, summary="Current plan and usage")
 def billing_me(current_user: Annotated[dict, Depends(get_current_user)]):
     user_info_id = int(current_user["sub"])
+    now = time.time()
+    selling = billing_enabled()
+    if selling:
+        _ensure_account_row(user_info_id)
     with get_session() as sess:
         row = subs.get_subscription(sess, user_info_id)
-        plan = plan_for(sess, user_info_id)
-        limits = limits_for_user(sess, user_info_id)
+        rows = store_rows(sess, user_info_id)
+        governing = governing_row(rows, now)
+        plan = plan_for(sess, user_info_id, now)
+        limits = limits_for_user(sess, user_info_id, now)
         usage = UsageOut(
             projects=project_count(sess, user_info_id),
             storage_bytes=storage_used(sess, user_info_id),
         )
         ledger = ledger_state(sess, row.contract_subscription_id if row else "")
-    # A scheduled change to the plan already in force says nothing worth
-    # showing — it would read as "switching to the tier you are on".
-    pending = (row.pending_plan if row else "") or ""
+    # Every field that described "the" subscription now describes the one
+    # deciding the plan (#482, D2). A scheduled change to the plan already in
+    # force says nothing worth showing — it would read as "switching to the
+    # tier you are on".
+    pending, pending_at = pending_to_show(governing, now)
     if pending == plan:
-        pending = ""
+        pending, pending_at = "", 0.0
     return BillingMeOut(
-        billing_enabled=billing_enabled(),
+        billing_enabled=selling,
         quotas_enforced=quotas_enforced(),
         plan=plan,
         plan_name=plan_display_name(plan),
-        status=(row.status if row else "none"),
-        cancel_at_period_end=bool(row.cancel_at_period_end) if row else False,
-        current_period_end=(row.current_period_end if row else 0.0),
+        status=(governing.status if governing else "none"),
+        cancel_at_period_end=bool(governing.cancel_at_period_end) if governing else False,
+        current_period_end=(governing.current_period_end if governing else 0.0),
         admin_override=bool(row.admin_override_plan) if row else False,
         pending_plan=pending,
         pending_plan_name=plan_display_name(pending) if pending else "",
-        pending_plan_at=(row.pending_plan_at if row and pending else 0.0),
-        withdrawal_open=_withdrawal_offered(row, ledger, time.time()),
+        pending_plan_at=pending_at,
+        withdrawal_open=_withdrawal_offered(row, ledger, now),
         withdrawal_closes_at=(
             withdrawal_window_closes_at(row.contract_started_at) if row else 0.0
         ),
         limits=limits.as_dict(),
         usage=usage,
+        store=(governing.store if governing else ""),
+        subscriptions=_subscriptions_out(rows, governing, now),
+        duplicate=duplicate(rows),
+        # Stripe only until the app stores are wired in (#581).
+        purchase_channels=[STRIPE] if selling else [],
+        store_account_token=(row.store_account_token if selling and row else ""),
+        # A customer alone is not enough: one is created before the first
+        # checkout (D8), and an abandoned checkout leaves nothing behind it.
+        portal_available=bool(
+            selling and row is not None and row.provider_customer_id
+            and any(r.store == STRIPE for r in rows)),
     )
+
+
+def _subscriptions_out(rows: list[StoreSubscription], governing, now: float
+                       ) -> list[SubscriptionOut]:
+    """The subscriptions worth showing: live, or still granting a plan.
+
+    The one deciding the plan first, then the most recently updated.
+    """
+    shown = [r for r in rows
+             if subscription_is_live(r.status or "")
+             or plan_from_subscription(r.plan, r.status, r.current_period_end,
+                                       now) != FREE]
+    shown.sort(key=lambda r: (r is not governing, -(r.updated_at or 0.0)))
+    out = []
+    for r in shown:
+        pending, pending_at = pending_to_show(r, now)
+        out.append(SubscriptionOut(
+            store=r.store, plan=r.plan, plan_name=plan_display_name(r.plan),
+            status=r.status, current_period_end=r.current_period_end,
+            cancel_at_period_end=bool(r.cancel_at_period_end),
+            pending_plan=pending, pending_plan_at=pending_at,
+            product_id=r.product_id,
+        ))
+    return out
+
+
+def _ensure_account_row(user_info_id: int) -> None:
+    """Give the account its billing row, and so its store token, now (D10).
+
+    Every account then has a token before its first in-app purchase. Under the
+    account's lock: an account deleted meanwhile gets no row — that would be
+    billing state for an account that no longer exists (#429).
+    """
+    with get_session() as sess:
+        if subs.get_subscription(sess, user_info_id) is not None:
+            return
+    with get_session() as sess:
+        subs.lock_account(sess, user_info_id)
+        if sess.get(UserInfo, user_info_id) is None:
+            sess.rollback()
+            _log.warning("Billing: account %s is gone — no billing row created",
+                         user_info_id)
+            return
+        if subs.get_subscription(sess, user_info_id) is None:
+            sess.add(Subscription(user_info_id=user_info_id))
+            sess.commit()
+        else:
+            sess.rollback()
 
 
 class CheckoutBody(BaseModel):
@@ -256,11 +395,27 @@ def _return_url(return_path: Optional[str], suffix: str) -> str:
     return f"{_FRONTEND_ORIGIN}{path}{suffix}"
 
 
+#: Told to the client when a subscription bought in another store is live: it
+#: is changed where it was bought (#581, D8).
+SUBSCRIBED_ELSEWHERE = "subscribed_elsewhere"
+
+
 @router.post("/checkout", response_model=CheckoutOut, summary="Start a subscription")
 def create_checkout(
     body: CheckoutBody,
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
+    """Open a Stripe checkout page (#121; #482, D8).
+
+    1. Refuse while any subscription of the account is live, in any store.
+    2. Make sure the account has its Stripe customer: created at Stripe if not,
+       then stored under the account's lock, keeping one stored meanwhile.
+    3. Expire that customer's open checkout pages, so a second tab dies
+       instead of becoming a second subscription.
+    4. Open the session for that customer.
+
+    Stripe is never called while the lock is held (issue #429).
+    """
     gateway = _require_gateway()
     user_info_id = int(current_user["sub"])
     # Default to the entry tier so a client that predates multiple plans (or an
@@ -276,8 +431,8 @@ def create_checkout(
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
         email = user.email
-        row = subs.get_or_create(sess, user_info_id)
-        customer_id = row.provider_customer_id
+        row = subs.get_subscription(sess, user_info_id)
+        customer_id = row.provider_customer_id if row else ""
         # Checkout in subscription mode always creates a *new* subscription — it
         # never replaces one. Without this a subscriber tapping a different tier
         # in the plan picker ends up paying for two (issue #163). Changing tier
@@ -285,17 +440,33 @@ def create_checkout(
         #
         # Only a live subscription blocks: one that is cancelled but still inside
         # its paid period is someone choosing their next plan, not double-buying,
-        # and refusing them would mean waiting for the period to end.
-        already_subscribed = subscription_is_live(row.status or "")
+        # and refusing them would mean waiting for the period to end. Every
+        # subscription counts, not just the one deciding the plan (#482).
+        live = sorted({r.store for r in store_rows(sess, user_info_id)
+                       if subscription_is_live(r.status or "")})
 
-    if already_subscribed:
+    if STRIPE in live:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="You already have an active subscription — change your plan "
                    "from the billing portal.",
         )
+    if live:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": "You already have an active subscription, bought in "
+                          "the app. Change or cancel it where you bought it.",
+                "code": SUBSCRIBED_ELSEWHERE,
+                "store": live[0],
+            },
+        )
 
     try:
+        if not customer_id:
+            customer_id = _store_customer(
+                user_info_id, gateway.ensure_customer(user_info_id, email))
+        gateway.expire_open_checkouts(customer_id)
         result = gateway.create_checkout_session(
             user_info_id=user_info_id,
             plan=plan,
@@ -309,33 +480,47 @@ def create_checkout(
         _log.warning("Checkout failed for user %s: %s", user_info_id, exc)
         raise HTTPException(status_code=502, detail="Could not start checkout")
 
-    # Remember the customer id now: the user may abandon checkout, and next time
-    # we want to reuse the same provider customer rather than create a second.
-    #
-    # Under the account's lock, and only if the account survived the Stripe
-    # call (issue #429): a deletion can commit meanwhile, and writing the row
-    # then re-creates billing state for an account that no longer exists —
-    # which the webhook safety net would take for a live account's purchase
-    # and apply instead of cancelling.
-    new_customer = result.get("customer_id") or ""
+    # The page is handed out only if the account survived the Stripe calls
+    # (issue #429): a deletion can commit meanwhile, and a page left payable
+    # for it starts a subscription nobody can cancel from the app. Under the
+    # account's lock, so a deletion still committing is waited for.
     with get_session() as sess:
         subs.lock_account(sess, user_info_id)
         still_there = sess.get(UserInfo, user_info_id) is not None
-        if still_there and new_customer and new_customer != customer_id:
-            # Not get_or_create: it commits a new row on its own, which would
-            # let go of the lock before the customer is written.
-            row = (subs.get_subscription(sess, user_info_id)
-                   or Subscription(user_info_id=user_info_id))
-            row.provider_customer_id = new_customer
-            sess.add(row)
-            sess.commit()
-        else:
-            sess.rollback()
+        sess.rollback()
     if not still_there:
         _abandon_checkout(gateway, result.get("session_id") or "", user_info_id)
         raise HTTPException(status_code=404, detail="User not found")
 
     return CheckoutOut(url=result.get("url") or "")
+
+
+def _store_customer(user_info_id: int, created: str) -> str:
+    """Record the customer just created at Stripe; return the account's one.
+
+    Under the account's lock, and only if the account survived the Stripe call
+    (issue #429): writing the row of a deleted account re-creates billing
+    state, which the webhook safety net would then take for a live account's
+    purchase. A customer stored meanwhile (another tab) is kept: by the
+    idempotency key it is the same one.
+    """
+    with get_session() as sess:
+        subs.lock_account(sess, user_info_id)
+        if sess.get(UserInfo, user_info_id) is None:
+            sess.rollback()
+            raise HTTPException(status_code=404, detail="User not found")
+        # Not get_or_create: it commits a new row on its own, which would let
+        # go of the lock before the customer is written.
+        row = (subs.get_subscription(sess, user_info_id)
+               or Subscription(user_info_id=user_info_id))
+        if row.provider_customer_id:
+            kept = row.provider_customer_id
+            sess.rollback()
+            return kept
+        row.provider_customer_id = created
+        sess.add(row)
+        sess.commit()
+    return created
 
 
 def _abandon_checkout(gateway, session_id: str, user_info_id: int) -> None:
@@ -369,6 +554,9 @@ class ChangePlanBody(BaseModel):
 #: than showing a dead end. There is nothing to *change* when nothing is running.
 NOT_SUBSCRIBED = "not_subscribed"
 
+#: The running subscription was bought in an app store, where it is changed.
+MANAGED_IN_STORE = "managed_in_store"
+
 
 @router.post("/change-plan", response_model=CheckoutOut,
              summary="Move an existing subscription to another plan")
@@ -396,10 +584,32 @@ def change_plan(
 
     with get_session() as sess:
         row = subs.get_subscription(sess, user_info_id)
-        customer_id = row.provider_customer_id if row else ""
-        subscription_id = row.provider_subscription_id if row else ""
-        live = subscription_is_live(row.status or "") if row else False
-        current_plan = plan_for(sess, user_info_id)
+        # The subscription to move: the one deciding the plan among those
+        # still running (#482). A cancelled one still inside its period may
+        # rank higher, but there is nothing left in it to change.
+        target = governing_row([r for r in store_rows(sess, user_info_id)
+                                if subscription_is_live(r.status or "")])
+        store = target.store if target else ""
+        customer_id = ((target.customer_id if target else "")
+                       or (row.provider_customer_id if row else ""))
+        subscription_id = target.external_id if target else ""
+        live = target is not None
+        # Compared with the subscription being changed, not the plan in force
+        # (U1R1-2): an unpaid higher tier still in its period, or an admin
+        # comp, can decide the plan while this one is a different tier.
+        current_plan = target.plan if target else ""
+
+    # A plan bought in an app store is changed in that store (#581, D9).
+    if store and store != STRIPE:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": "Your plan was bought in the app. Change it where "
+                          "you bought it.",
+                "code": MANAGED_IN_STORE,
+                "store": store,
+            },
+        )
 
     # Only a *live* subscription can be moved. Someone who cancelled but is still
     # inside their paid period has nothing running to change; buying again is the
@@ -563,7 +773,8 @@ def _withdrawal_target(user_info_id: int, now: float):
     """
     with get_session() as sess:
         row = subs.get_subscription(sess, user_info_id)
-        if row is None or not (row.contract_subscription_id or row.provider_subscription_id):
+        if row is None or not (row.contract_subscription_id
+                               or subs.stripe_rows(sess, user_info_id)):
             return _no_subscription()
         subscription_id = row.contract_subscription_id
         ledger = ledger_state(sess, subscription_id)
@@ -620,7 +831,7 @@ def withdraw(current_user: Annotated[dict, Depends(get_current_user)]):
        failed or timed out near the deadline is completed later, as the
        same withdrawal.
     3. Refund through the ledger (:func:`src.billing.withdrawal.settle`).
-    4. Record the ended subscription on the row, under the account's lock.
+    4. Record the ended subscription on its own row, under the account's lock.
 
     Stripe is never called while the lock is held (issue #429's discipline).
     """
@@ -699,21 +910,19 @@ def withdraw(current_user: Annotated[dict, Depends(get_current_user)]):
     if target.subscription_id:
         with get_session() as sess:
             subs.lock_account(sess, user_info_id)
-            row = subs.get_subscription(sess, user_info_id)
-            if row is not None and row.provider_subscription_id == target.subscription_id:
-                # What customer.subscription.deleted will say, recorded now:
-                # the cancellation has landed. Waiting for the webhook would
-                # show the paid plan on the page the app reloads straight away.
-                row.status = "canceled"
-                row.plan = FREE
-                row.cancel_at_period_end = False
-                row.pending_plan = ""
-                row.pending_plan_at = 0.0
-                row.updated_at = time.time()
-                sess.add(row)
+            # What customer.subscription.deleted will say, recorded now on the
+            # contract's own row: the cancellation has landed. Waiting for the
+            # webhook would show the paid plan on the page the app reloads
+            # straight away. No event: it leaves the ordering guard alone.
+            if sess.get(UserInfo, user_info_id) is not None and subs.get_store_row(
+                    sess, STRIPE, target.subscription_id) is not None and subs.apply_store_state(
+                    sess, user_info_id, subs.StoreState(
+                        store=STRIPE, external_id=target.subscription_id,
+                        plan=FREE, status="canceled", cancel_at_period_end=False,
+                        pending_plan="", pending_plan_at=0.0)):
                 sess.commit()
             else:
-                sess.rollback()  # deleted meanwhile, or a new contract since
+                sess.rollback()  # deleted meanwhile, or no row for it
     refunded = sum(r.amount_cents for r in refunds)
     owed = sum(r.owed_cents for r in refunds)
     currency = next((r.currency for r in refunds if r.currency), "")
@@ -851,6 +1060,45 @@ def _record_refund_failure(event: dict) -> bool:
     return True
 
 
+def _refresh_pending_change(gateway, schedule) -> WebhookAck:
+    """A schedule event: read the subscription's schedule now, and store it.
+
+    The event is only a signal (U1R3). Stripe delivers schedule events late,
+    retried and in any order, so what one says can be older than what is
+    stored; the subscription's current schedule cannot. The read time is taken
+    before Stripe is asked, and an answer read earlier never replaces one read
+    later (:func:`src.billing.subscriptions.apply_pending_change`). Stripe is
+    asked outside the account's lock; a failure answers 502 so Stripe
+    delivers the event again.
+    """
+    subscription_id = schedule.subscription_id
+    with get_session() as sess:
+        row = subs.get_store_row(sess, STRIPE, subscription_id)
+        owner = row.user_info_id if row is not None else 0
+    if not owner:
+        _log.info("Schedule webhook %s: no subscription %s on record — ignoring",
+                  schedule.event_id, subscription_id or "(none)")
+        return WebhookAck(received=True, applied=False)
+
+    checked_at = time.time()
+    try:
+        change = gateway.pending_change(subscription_id)
+    except GatewayError as exc:
+        _log.warning("Schedule webhook %s: could not read the schedule of %s: %s",
+                     schedule.event_id, subscription_id, exc)
+        raise HTTPException(status_code=502, detail="Could not reach the billing service")
+
+    with get_session() as sess:
+        subs.lock_account(sess, owner)
+        applied = subs.apply_pending_change(sess, subscription_id, change, checked_at)
+        sess.rollback()  # release the lock when nothing was written
+    if applied:
+        _log.info("Billing: %s → pending plan=%s at %s (event %s)",
+                  subscription_id, change[0] if change else "none",
+                  change[1] if change else 0, schedule.event_id)
+    return WebhookAck(received=True, applied=applied)
+
+
 def _handle_webhook(gateway, payload: bytes, signature: str) -> WebhookAck:
     """The blocking part of :func:`webhook`: verify, then apply."""
     try:
@@ -867,15 +1115,7 @@ def _handle_webhook(gateway, payload: bytes, signature: str) -> WebhookAck:
 
     schedule = schedule_update_from_event(event)
     if schedule is not None:
-        with get_session() as sess:
-            applied = subs.apply_schedule(sess, schedule)
-        if applied:
-            _log.info(
-                "Billing: %s → pending plan=%s at %s (event %s)",
-                schedule.customer_id, schedule.plan or "none",
-                schedule.effective_at, schedule.event_id,
-            )
-        return WebhookAck(received=True, applied=applied)
+        return _refresh_pending_change(gateway, schedule)
 
     update = subscription_update_from_event(event)
     if update is None:
