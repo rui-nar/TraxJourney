@@ -222,3 +222,14 @@ U1R3-1 and U1R3-2 confirmed closed (the reviewer traced both sequences and all 7
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Unit U1 review, round 5 (asked for by the user) — 2026-10-19, reviewed at feat/bs-u1 2d1c4981 (diff from 12a2d229)
+
+### U1R5-1 — The plan-move stamp uses arrival time, so a late plan-move event wipes a newer schedule's pending change
+- Trigger: a subscriber upgrades while the API restarts (the update is queued), then schedules a downgrade; the read records it; the retried upgrade lands as a plan move → pending cleared and stamped → the correct read is refused → /me shows nothing pending while Stripe downgrades at period end
+- Scores: trigger=plausible, impact=silent-wrong, detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
