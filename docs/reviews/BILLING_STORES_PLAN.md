@@ -212,7 +212,7 @@ U1R3-1 and U1R3-2 confirmed closed (the reviewer traced both sequences and all 7
 - Revisit when: —
 - Guard: —
 - Override: user: Fix now — stamp schedule_checked_at on a plan move
-- Outcome: open
+- Outcome: fixed (44008245, by decoupling)
 
 ### U1R4-2 — docs/BILLING.md still documents the removed apply_schedule
 - Trigger: a maintainer reads "How it holds together" and finds a function that no longer exists, and no word that schedule events are re-read from Stripe
@@ -221,7 +221,7 @@ U1R3-1 and U1R3-2 confirmed closed (the reviewer traced both sequences and all 7
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (2d1c4981)
 
 ## Unit U1 review, round 5 (asked for by the user) — 2026-10-19, reviewed at feat/bs-u1 2d1c4981 (diff from 12a2d229)
 
@@ -232,6 +232,10 @@ U1R3-1 and U1R3-2 confirmed closed (the reviewer traced both sequences and all 7
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (44008245)
 
 User, 2026-10-19: decouple — pending is written only by the Stripe schedule read; subscription events never clear it; the U1R4-1 stamp is removed; /me shows a pending change only while its date is in the future and its tier differs from the current plan. One short review round after.
+
+## Unit U1 review, round 6 (asked for by the user) — 2026-10-19, reviewed at feat/bs-u1 44008245 (diff from 2d1c4981)
+
+No findings. U1R5-1 and U1R4-1 confirmed closed; no other reader shows or acts on a stored pending change unfiltered. Unit review closed.
