@@ -241,7 +241,8 @@ def apply_store_state(sess, user_info_id: int, state: StoreState) -> bool:
         return False
     if _is_stale(row, state.event_id, state.event_at):
         return False
-    if row is None:
+    is_new = row is None
+    if is_new:
         if state.plan is None or state.status is None:
             return False  # nothing to say about a subscription never seen
         row = StoreSubscription(user_info_id=user_info_id, store=state.store,
@@ -258,6 +259,11 @@ def apply_store_state(sess, user_info_id: int, state: StoreState) -> bool:
         # none.
         row.pending_plan = ""
         row.pending_plan_at = 0.0
+        # A schedule read that started before this move saw the phase that
+        # has now run; landing later, it must not bring it back (U1R4-1). A
+        # new row has no read to outdate: none is made before the row exists.
+        if not is_new:
+            row.schedule_checked_at = time.time()
     if state.plan is not None:
         row.plan = state.plan
     if state.status is not None:

@@ -10,6 +10,8 @@ Two layers, both without a network:
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -562,6 +564,22 @@ class TestApplyPendingChange:
             TIER_2, 7000.0, 200.0)
         assert _pending(sess, None, checked_at=200.0) is True
         assert _sub(sess).pending_plan == ""
+
+    def test_a_read_started_before_a_plan_move_changes_nothing(self, sess):
+        """U1R4-1: the schedule ran and the plan moved. A read that started
+        before the move still saw the schedule's future phase; landing after
+        it, it must not bring back a change that has already happened. A read
+        started after the move still applies."""
+        apply_update(sess, _update(plan=TIER_3))
+        before_move = time.time()
+        while time.time() == before_move:  # a coarse clock must tick first
+            pass
+        apply_update(sess, _update(event_id="evt_2", event_at=6000.0, plan=TIER_1))
+
+        assert _pending(sess, (TIER_1, 5000.0), checked_at=before_move) is False
+        assert _sub(sess).pending_plan == ""
+        assert _pending(sess, (TIER_2, 9000.0), checked_at=time.time()) is True
+        assert _sub(sess).pending_plan == TIER_2
 
     def test_it_shares_no_ordering_guard_with_subscription_events(self, sess):
         apply_update(sess, _update(plan=TIER_3))

@@ -242,10 +242,12 @@ that would have allowed it, rather than always pushing the most expensive.
 - `src/billing/subscriptions.py` — applies those updates idempotently. Stripe
   delivers at least once and out of order; a repeated event id is dropped, and
   an event older than the last applied one cannot move state backwards.
-  `apply_schedule` is deliberately separate from `apply_update`: schedule events
-  and subscription events are two streams about one account, arriving
-  independently, and sharing the ordering guards would make each look like a
-  stale redelivery of the other and drop it.
+  Schedule events are only a signal: the webhook re-reads the subscription's
+  current schedule from Stripe (`gateway.pending_change`) outside the account
+  lock, noting when the read started, and `apply_pending_change` keeps the
+  read that started later — an earlier read landing late changes nothing. A
+  plan move clears the pending change and makes every read started before it
+  stale. Neither shares the subscription events' ordering guards.
 - `src/billing/stripe_gateway.py` — the only module that imports the Stripe SDK,
   lazily, so a self-hosted instance never loads it. `resolve_price_id` turns a
   plan into a price id by lookup key, cached for ten minutes — long enough to
