@@ -175,4 +175,26 @@ No findings. The review stops here (REVIEW.md §6).
 - Revisit when: —
 - Guard: —
 - Override: — (user approved Fix now, 2026-10-19)
+- Outcome: fixed (714fe47d), reopened by U1R3-1/U1R3-2
+
+## Unit U1 review, round 3 — 2026-10-19, reviewed at feat/bs-u1 714fe47d (diff from 56d0efb8)
+
+### U1R3-1 — The schedule-id guard refuses the newer schedule while the stale one is on record
+- Trigger: downgrade A pending; user cancels during an API restart (released(A) queued) → schedules B → B's events are refused → the released(A) retry clears pending → /me shows nothing while Stripe downgrades to B
+- Scores: trigger=plausible, impact=silent-wrong, detect=logged, later=cheap, fix=M/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
 - Outcome: open
+
+### U1R3-2 — A stale schedule revived after its release blocks every later schedule
+- Trigger: created(A) fails during a restart and is queued → user cancels A → the created(A) retry sets A's pending change → every later schedule B is refused until the plan moves
+- Scores: trigger=plausible, impact=silent-wrong, detect=logged, later=cheap, fix=M/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+Same root cause as each other: the row cannot tell which schedule Stripe has attached now. Round 3 is the cap (REVIEW.md §6).
