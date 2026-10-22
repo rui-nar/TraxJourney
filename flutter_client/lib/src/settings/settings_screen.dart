@@ -48,7 +48,10 @@ String deleteAccountWarning(BillingStatus? billing) {
   // The server cannot cancel an App Store subscription (D12): it keeps
   // renewing until the user cancels it in the App Store. The plan it grants is
   // not cancelled by deleting, so none of the sentences below applies to it.
-  var text = billing != null && billing.store == kAppStore
+  // The same holds for Google Play: cancelling there stops the renewal and the
+  // paid period runs out, so "cancelled immediately" would be wrong.
+  var text = billing != null &&
+          (billing.store == kAppStore || billing.store == kPlay)
       ? base
       : _planDeletionWarning(billing);
   if (appStoreRenews(billing)) text = '$text\n\n$kAppStoreRenewsWarning';

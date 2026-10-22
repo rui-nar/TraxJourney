@@ -174,6 +174,27 @@ void main() {
       expect(text, contains('cannot be undone'));
     });
 
+    test('a Google Play plan is not said to be cancelled immediately', () {
+      final text = deleteAccountWarning(playOnly());
+      expect(text, isNot(contains('immediately')));
+      expect(text, isNot(contains('will be cancelled immediately')));
+      expect(text, contains(kPlayRenewsWarning));
+    });
+
+    test('a Stripe plan beside a renewing Play one gets both sentences', () {
+      final both = BillingStatus.fromJson({
+        ..._billingMe(status: 'active'),
+        'store': 'stripe',
+        'subscriptions': [
+          {'store': 'stripe', 'plan': 'tier_2', 'status': 'active'},
+          {'store': 'play', 'plan': 'tier_1', 'status': 'active'},
+        ],
+      });
+      final text = deleteAccountWarning(both);
+      expect(text, contains('Your Explorer plan will be cancelled immediately'));
+      expect(text, contains(kPlayRenewsWarning));
+    });
+
     test('a Google Play subscription already ending needs no Play sentence', () {
       expect(deleteAccountWarning(playOnly(renews: false)),
           isNot(contains('Google Play')));
