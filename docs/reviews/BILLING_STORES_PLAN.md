@@ -291,10 +291,14 @@ U4R1-1 and U4R1-2 confirmed closed (timeout reaches the certificate fetch; a ref
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (44184a46, ef3af320)
 
 Noted outside this subject: the Stripe webhook (api/billing.py) reads its body the same way. User, 2026-10-22: fix it in this delivery — added to U6.
 
 ## Unit U3 review, round 2 — 2026-10-22, reviewed at feat/bs-u3 1eac8799 (diff from 921e76f3)
 
 No findings. U3R1-1 confirmed closed; the offline re-check can only refuse or answer 502, never verify. A revoked or since-expired Apple signing certificate now answers 502 instead of 400: judged theoretical (needs an Apple key compromise or a stale cached JWS) and only a retry, never a write. Unit review closed.
+
+## Unit U4 review, round 3 — 2026-10-22, reviewed at feat/bs-u4 ef3af320 (diff from 7a3570d8)
+
+No findings. U4R2-1 confirmed closed. Unit review closed.
