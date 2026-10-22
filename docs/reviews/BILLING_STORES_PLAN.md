@@ -251,7 +251,7 @@ The re-read-on-notification deviation (notifications are a signal; status is rea
 - Revisit when: —
 - Guard: —
 - Override: user: Fix now — an odd OCSP answer becomes a retry (502), not a refusal
-- Outcome: open
+- Outcome: fixed (1eac8799)
 
 ### U4R1-1 — The push's OIDC check fetches Google's certificates on the event loop
 - Trigger: every Pub/Sub push → the certificate fetch runs on the event loop before the threadpool → every async route waits one HTTPS round trip (up to 120 s if Google is slow)
@@ -293,4 +293,8 @@ U4R1-1 and U4R1-2 confirmed closed (timeout reaches the certificate fetch; a ref
 - Override: —
 - Outcome: open
 
-Noted outside this subject: the Stripe webhook (api/billing.py) reads its body the same way. Raised to the owner separately.
+Noted outside this subject: the Stripe webhook (api/billing.py) reads its body the same way. User, 2026-10-22: fix it in this delivery — added to U6.
+
+## Unit U3 review, round 2 — 2026-10-22, reviewed at feat/bs-u3 1eac8799 (diff from 921e76f3)
+
+No findings. U3R1-1 confirmed closed; the offline re-check can only refuse or answer 502, never verify. A revoked or since-expired Apple signing certificate now answers 502 instead of 400: judged theoretical (needs an Apple key compromise or a stale cached JWS) and only a retry, never a write. Unit review closed.
