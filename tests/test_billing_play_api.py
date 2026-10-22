@@ -523,3 +523,65 @@ def test_acknowledge_refused_and_still_pending_is_502(engine, play):
     assert _buy().status_code == 502
     assert _row(engine).status == "active"
     assert [c[0] for c in play.log] == ["get", "acknowledge", "get"]
+
+
+# ── U4R2 ──────────────────────────────────────────────────────────────────────
+
+def _asgi_push(headers: list[tuple[bytes, bytes]], chunks, max_reads: int) -> tuple[int, int]:
+    """POST to the push route through ASGI, the body fed chunk by chunk.
+
+    Fails the request if the route asks for more than ``max_reads`` chunks:
+    an endless body must be refused, not buffered. Returns (status, reads).
+    """
+    reads = 0
+    sent = []
+
+    async def receive():
+        nonlocal reads
+        reads += 1
+        if reads > max_reads:
+            raise AssertionError("the body was read past the cap")
+        return {"type": "http.request", "body": next(chunks), "more_body": True}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": "/api/billing/play/notifications",
+             "raw_path": b"/api/billing/play/notifications", "root_path": "",
+             "query_string": b"", "headers": headers, "client": ("1.2.3.4", 1),
+             "server": ("test", 80)}
+    asyncio.run(_app()(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    return start["status"], reads
+
+
+def test_endless_body_is_413_without_reading_it_all(engine, play, monkeypatch):
+    # Anonymous, not JSON, and endless: refused once past the cap, before the
+    # token is checked or Google is asked (U4R2-1).
+    checked = []
+    monkeypatch.setattr(play_store, "verify_push", lambda h: checked.append(h))
+    chunk = b"x" * 16 * 1024
+    cap_reads = billing_play._PUSH_BODY_MAX // len(chunk) + 1
+    status_, reads = _asgi_push([(b"content-type", b"text/plain")],
+                                iter(lambda: chunk, None), max_reads=cap_reads)
+    assert status_ == 413
+    assert reads == cap_reads
+    assert checked == [] and play.log == []
+
+
+def test_content_length_over_the_cap_is_413_before_reading(engine, play, monkeypatch):
+    checked = []
+    monkeypatch.setattr(play_store, "verify_push", lambda h: checked.append(h))
+    status_, reads = _asgi_push(
+        [(b"content-type", b"text/plain"), (b"content-length", b"1000000000")],
+        iter(lambda: b"x", None), max_reads=0)
+    assert (status_, reads) == (413, 0)
+    assert checked == [] and play.log == []
+
+
+def test_small_push_still_applies_after_the_cap(engine, play, signer):
+    play.resources[PURCHASE] = _resource("active_ack_pending")
+    response = _push(signer)
+    assert response.status_code == 200
+    assert response.json() == {"received": True, "applied": True}

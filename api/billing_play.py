@@ -210,17 +210,39 @@ async def play_notification(request: Request):
     """Apply a Real-time Developer Notification, pushed by Pub/Sub.
 
     Trusted only after the push's OIDC token checks out (401 otherwise),
-    before the body is parsed. Only the body is read here, on the event loop;
-    everything after it runs in the threadpool, like the Stripe webhook: the
-    token check fetches Google's certificates, and the rest calls Google and
-    can wait for an account's lock (U4R1-1). Anything not acted on is
-    answered 200, or Pub/Sub would deliver it again and again.
+    before the body is parsed. Only the body is read here, on the event loop,
+    and no further than :data:`_PUSH_BODY_MAX` (413 beyond it), since nobody
+    is authenticated yet (U4R2-1). Everything after it runs in the threadpool,
+    like the Stripe webhook: the token check fetches Google's certificates,
+    and the rest calls Google and can wait for an account's lock (U4R1-1).
+    Anything not acted on is answered 200, or Pub/Sub would deliver it again
+    and again.
     """
     client = _require_play()
     authorization = request.headers.get("authorization", "")
-    payload = await request.body()
+    payload = await _read_capped(request)
     return await run_in_threadpool(_handle_notification, client, authorization,
                                    payload)
+
+
+async def _read_capped(request: Request) -> bytes:
+    """The body, or 413 as soon as it passes :data:`_PUSH_BODY_MAX`.
+
+    A declared length over the cap is refused before anything is read; an
+    undeclared one is read as a stream and refused once past it, as
+    ``api.auth.apple_callback`` does.
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > _PUSH_BODY_MAX:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                            detail="Request too large")
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > _PUSH_BODY_MAX:
+            raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                                detail="Request too large")
+    return bytes(raw)
 
 
 def _handle_notification(client, authorization: str, payload: bytes) -> WebhookAck:
@@ -231,9 +253,6 @@ def _handle_notification(client, authorization: str, payload: bytes) -> WebhookA
         _log.warning("Play push refused: %s", exc)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Invalid push token")
-    if len(payload) > _PUSH_BODY_MAX:
-        _log.warning("Play push of %s bytes — ignored", len(payload))
-        return WebhookAck(received=True, applied=False)
     try:
         envelope = json.loads(payload or b"{}")
     except ValueError:
