@@ -260,7 +260,7 @@ The re-read-on-notification deviation (notifications are a signal; status is rea
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (7a3570d8)
 
 ### U4R1-2 — A second acknowledge refused by Google becomes a 502 on a successful purchase
 - Trigger: the client route and the purchase push both read PENDING and both acknowledge; the second is refused → the app gets 502 for a recorded, charged purchase; the plan shows after the next launch
@@ -269,7 +269,7 @@ The re-read-on-notification deviation (notifications are a signal; status is rea
 - Revisit when: —
 - Guard: —
 - Override: user: Fix now — a refused second acknowledge re-reads the purchase; already acknowledged counts as success
-- Outcome: open
+- Outcome: fixed (7a3570d8)
 
 ### U4R1-3 — Nothing sets the Pub/Sub push ack deadline above the handler's worst case
 - Trigger: the push subscription keeps the 10 s default; a slow Google read exceeds it → Pub/Sub redelivers while the first handler runs → redundant reads and acknowledges
@@ -279,3 +279,18 @@ The re-read-on-notification deviation (notifications are a signal; status is rea
 - Guard: —
 - Override: user: Fix now — documentation only: U7 adds "set the push subscription ack deadline to 60 s" to the Play owner steps
 - Outcome: open
+
+## Unit U4 review, round 2 — 2026-10-22, reviewed at feat/bs-u4 7a3570d8 (diff from 7160f645)
+
+U4R1-1 and U4R1-2 confirmed closed (timeout reaches the certificate fetch; a refused acknowledge on a still-pending purchase stays 502).
+
+### U4R2-1 — The push body is read before authentication with no size bound for non-JSON content types
+- Trigger: an anonymous POST to /api/billing/play/notifications with Content-Type text/plain and an endless body → the single API process buffers it until out of memory → every user's request fails while it restarts
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+Noted outside this subject: the Stripe webhook (api/billing.py) reads its body the same way. Raised to the owner separately.
