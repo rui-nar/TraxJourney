@@ -310,19 +310,19 @@ The `stops` field added to billing_changed (a Play row that will not renew never
 ### U6R1-1 — A Play subscription restored mid-deletion is invisible to billing_changed
 - Trigger: the user taps Resubscribe in the Play Store between the deletion's cancel and its lock → the row's state equals the settled one → the account is deleted while Play renews; later pushes are logged at INFO "matches no account"
 - Scores: trigger=plausible (triager; reviewer said theoretical), impact=wrong-visible, detect=user-visible, later=cheap, fix=M/local, confidence=inferred
-- Decision: Defer (D10)
-- Revisit when: a user reports a Play renewal after deleting the account, or a Play push that "matches no account" is for a purchase in force and not cancelling
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — after the deletion commits, re-read each Play purchase it cancelled (outside the lock) and cancel again any that renews, WARNING; a Play push matching no account that is in force and renewing logs WARNING
 - Outcome: open
 
 ### U6R1-2 — Stripe refusals say "nothing was cancelled" after Play was already cancelled
 - Trigger: an account with a Play subscription and a Stripe contract in its window is deleted while Stripe is unreachable → Play renewal already stopped, then 502 "nothing was cancelled"
 - Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
-- Decision: Defer (D10)
-- Revisit when: refund_failed deletion refusals appear for accounts holding a Play subscription, or a user reports a Play plan cancelled after a deletion that said nothing was cancelled
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — when Play subscriptions were cancelled, the Stripe refusals say so
 - Outcome: open
 
-Envelope question raised to the owner: should the Android delete dialog also warn that the Play subscription is cancelled at Google and must not be restored?
+Envelope question raised to the owner: should the Android delete dialog also warn that the Play subscription is cancelled at Google and must not be restored? User, 2026-10-22: yes — fix unit F1 (client) in wave 4.
