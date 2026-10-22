@@ -27,7 +27,8 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509 import ocsp
+from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, select
@@ -57,6 +58,8 @@ _WWDR_MARKER = x509.ObjectIdentifier("1.2.840.113635.100.6.2.1")
 _SIGNING_MARKER = x509.ObjectIdentifier("1.2.840.113635.100.6.11.1")
 _NOT_BEFORE = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
 _NOT_AFTER = datetime.datetime(2100, 1, 1, tzinfo=datetime.timezone.utc)
+# Where the online check asks about revocation, as Apple's certificates say.
+_OCSP_URL = "http://ocsp.test.invalid/ocsp"
 
 
 def _cert(name, key, issuer_name, issuer_key, *, ca, marker=None):
@@ -82,6 +85,10 @@ def _cert(name, key, issuer_name, issuer_key, *, ca, marker=None):
     if marker is not None:
         builder = builder.add_extension(
             x509.UnrecognizedExtension(marker, b"\x05\x00"), critical=False)
+        builder = builder.add_extension(x509.AuthorityInformationAccess([
+            x509.AccessDescription(AuthorityInformationAccessOID.OCSP,
+                                   x509.UniformResourceIdentifier(_OCSP_URL))]),
+            critical=False)
     return builder.sign(issuer_key, hashes.SHA256())
 
 
@@ -231,6 +238,33 @@ def apple(engine):
     set_app_store(None)
 
 
+@pytest.fixture
+def apple_online(engine, monkeypatch):
+    """The App Store as production runs it: revocation checked online. The
+    OCSP responder answers what ``answer["body"]`` says."""
+    import appstoreserverlibrary.signed_data_verifier as verifier_mod
+
+    answer = {"body": b""}
+
+    class _Response:
+        status_code = 200
+
+        @property
+        def content(self):
+            return answer["body"]
+
+    monkeypatch.setattr(verifier_mod.requests, "post",
+                        lambda *a, **kw: _Response())
+    api = FakeServerAPI()
+    config = AppStoreConfig(issuer_id="issuer", key_id="KEY123",
+                            private_key="unused", app_apple_id=APP_ID,
+                            bundle_id=BUNDLE)
+    set_app_store(AppStore(config, root_certificates=[CHAIN.root_der],
+                           online_checks=True, api_client_factory=api.client))
+    yield api, answer
+    set_app_store(None)
+
+
 _app = FastAPI()
 _app.include_router(router)
 
@@ -280,6 +314,51 @@ def test_forged_payload_is_400_and_writes_nothing(engine, apple):
 
     assert _rows(engine) == []
     assert apple.calls == []
+
+
+_TRY_LATER = ocsp.OCSPResponseBuilder.build_unsuccessful(
+    ocsp.OCSPResponseStatus.TRY_LATER).public_bytes(serialization.Encoding.DER)
+_UNAUTHORIZED = ocsp.OCSPResponseBuilder.build_unsuccessful(
+    ocsp.OCSPResponseStatus.UNAUTHORIZED).public_bytes(serialization.Encoding.DER)
+
+
+@pytest.mark.parametrize("ocsp_body", [_TRY_LATER, _UNAUTHORIZED,
+                                       b"<html>captive portal</html>"],
+                         ids=["try_later", "unauthorized", "not_ocsp"])
+def test_revocation_not_checked_is_502_and_writes_nothing(engine, apple_online,
+                                                          ocsp_body, caplog):
+    """U3R1-1: an OCSP answer that is not "good" is Apple's trouble, not a
+    forgery — 502, which the app and Apple retry, and nothing is written."""
+    api, answer = apple_online
+    answer["body"] = ocsp_body
+    case = _case(token=TOKEN_1)
+    api.held[OTID] = case
+
+    with caplog.at_level(logging.WARNING):
+        assert _post_transaction(case).status_code == 502
+        assert _post_notification(_notification(case)).status_code == 502
+
+    assert _rows(engine) == []
+    assert api.calls == []
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("could not check revocation" in m for m in messages)
+    assert not any("refused" in m for m in messages)
+
+
+def test_forgery_is_still_400_when_revocation_is_not_checked(engine, apple_online):
+    """The offline check that tells the two apart still refuses a forged
+    chain and another app's payload."""
+    api, answer = apple_online
+    answer["body"] = _TRY_LATER
+    case = _case(token=TOKEN_1)
+    api.held[OTID] = case
+
+    assert _post_transaction(case, signer=FORGER).status_code == 400
+    assert _post_notification(_notification(case, signer=FORGER)).status_code == 400
+    other = _case(token=TOKEN_1, bundleId="com.example.other")
+    assert _post_transaction(other).status_code == 400
+    assert _rows(engine) == []
+    assert api.calls == []
 
 
 def test_wrong_bundle_id_is_refused(engine, apple, caplog):

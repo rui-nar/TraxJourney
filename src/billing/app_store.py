@@ -42,6 +42,14 @@ CERTS_DIR = Path(__file__).with_name("certs")
 PRODUCTION = "production"
 SANDBOX = "sandbox"
 
+# The runtime configuration, named here so tests/test_env_example.py sees each
+# one. The bundle id is Sign in with Apple's (src/auth/apple.py).
+_ISSUER_ID_ENV = "APPLE_IAP_ISSUER_ID"
+_KEY_ID_ENV = "APPLE_IAP_KEY_ID"
+_PRIVATE_KEY_ENV = "APPLE_IAP_PRIVATE_KEY"
+_APP_APPLE_ID_ENV = "APPLE_APP_APPLE_ID"
+_BUNDLE_ID_ENV = "APPLE_BUNDLE_ID"
+
 
 class AppStoreInvalid(Exception):
     """The payload is not one the App Store signed for this app. ``reason`` is
@@ -80,7 +88,7 @@ def load_app_store_config(environ: Mapping[str, str] | None = None) -> AppStoreC
     with Apple already uses. The private key (the ``.p8`` contents) may be
     given on one line with literal ``\\n`` sequences, as env files require."""
     env = os.environ if environ is None else environ
-    raw_app_id = env.get("APPLE_APP_APPLE_ID", "").strip()
+    raw_app_id = env.get(_APP_APPLE_ID_ENV, "").strip()
     try:
         app_apple_id = int(raw_app_id) if raw_app_id else None
     except ValueError:
@@ -88,11 +96,11 @@ def load_app_store_config(environ: Mapping[str, str] | None = None) -> AppStoreC
                      "not offered")
         app_apple_id = None
     return AppStoreConfig(
-        issuer_id=env.get("APPLE_IAP_ISSUER_ID", "").strip(),
-        key_id=env.get("APPLE_IAP_KEY_ID", "").strip(),
-        private_key=env.get("APPLE_IAP_PRIVATE_KEY", "").replace("\\n", "\n").strip(),
+        issuer_id=env.get(_ISSUER_ID_ENV, "").strip(),
+        key_id=env.get(_KEY_ID_ENV, "").strip(),
+        private_key=env.get(_PRIVATE_KEY_ENV, "").replace("\\n", "\n").strip(),
         app_apple_id=app_apple_id,
-        bundle_id=env.get("APPLE_BUNDLE_ID", "").strip() or DEFAULT_BUNDLE_ID,
+        bundle_id=env.get(_BUNDLE_ID_ENV, "").strip() or DEFAULT_BUNDLE_ID,
     )
 
 
@@ -170,6 +178,14 @@ class AppStore:
                                      config.bundle_id, config.app_apple_id)
             for name, env in self._environments.items()
         }
+        # The same checks without the revocation (OCSP) one, to tell a
+        # revocation check that could not be made from a payload that is bad
+        # (U3R1-1): the library reports both as VERIFICATION_FAILURE.
+        self._offline_verifiers = {
+            name: SignedDataVerifier(roots, False, env,
+                                     config.bundle_id, config.app_apple_id)
+            for name, env in self._environments.items()
+        } if online_checks else None
         self._api_client_factory = api_client_factory or self._make_api_client
         self._api_clients: dict[str, object] = {}
         self._lock = threading.Lock()
@@ -196,12 +212,41 @@ class AppStore:
             except VerificationException as exc:
                 if exc.status == VerificationStatus.RETRYABLE_VERIFICATION_FAILURE:
                     raise AppStoreUnavailable("ocsp_unreachable") from None
-                failures.append(exc.status)
+                failed = exc.status
             except Exception:  # noqa: BLE001 — anything else is a bad payload
-                failures.append(VerificationStatus.VERIFICATION_FAILURE)
+                failed = VerificationStatus.VERIFICATION_FAILURE
+            if (failed == VerificationStatus.VERIFICATION_FAILURE
+                    and self._offline_verifiers is not None):
+                failed = self._offline_status(method, signed, name)
+            failures.append(failed)
         # "Not this environment" says least: report the other failure, if any.
         telling = [s for s in failures if s != VerificationStatus.INVALID_ENVIRONMENT]
         raise AppStoreInvalid((telling or failures)[0].name.lower())
+
+    def _offline_status(self, method: str, signed: str, name: str):
+        """Why ``signed`` fails without the revocation check, after it failed
+        with it (U3R1-1).
+
+        Passing offline means only the revocation check failed: an OCSP
+        answer that is not "good" (tryLater, unauthorized, a body that is not
+        one), or a certificate revoked or expired since it signed. Nothing is
+        trusted or written either way; it is answered as unavailable (502,
+        retried by the app and by Apple) rather than as a forgery (400).
+        """
+        from appstoreserverlibrary.signed_data_verifier import (
+            VerificationException,
+            VerificationStatus,
+        )
+
+        try:
+            getattr(self._offline_verifiers[name], method)(signed)
+        except VerificationException as exc:
+            return exc.status
+        except Exception:  # noqa: BLE001 — anything else is a bad payload
+            return VerificationStatus.VERIFICATION_FAILURE
+        _log.warning("App Store: could not check revocation of the signing "
+                     "certificates (%s) — not trusted, to be retried", name)
+        raise AppStoreUnavailable("revocation_unchecked")
 
     def verify_transaction(self, signed_transaction: str) -> Verified:
         """A StoreKit 2 transaction as the device sent it."""
