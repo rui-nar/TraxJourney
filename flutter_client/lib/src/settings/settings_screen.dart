@@ -16,7 +16,7 @@ import '../auth/auth_service.dart';
 import '../billing/billing_section.dart';
 import '../billing/billing_service.dart';
 import '../billing/plan_widgets.dart';
-import '../billing/store_purchases.dart' show kAppStore;
+import '../billing/store_purchases.dart' show kAppStore, kPlay;
 import '../core/app_version.dart';
 import '../core/brand.dart';
 import '../core/legal_links.dart';
@@ -48,12 +48,26 @@ String deleteAccountWarning(BillingStatus? billing) {
   // The server cannot cancel an App Store subscription (D12): it keeps
   // renewing until the user cancels it in the App Store. The plan it grants is
   // not cancelled by deleting, so none of the sentences below applies to it.
-  if (billing != null && billing.store == kAppStore) {
-    return appStoreRenews(billing) ? '$base\n\n$kAppStoreRenewsWarning' : base;
-  }
-  final text = _planDeletionWarning(billing);
-  return appStoreRenews(billing) ? '$text\n\n$kAppStoreRenewsWarning' : text;
+  var text = billing != null && billing.store == kAppStore
+      ? base
+      : _planDeletionWarning(billing);
+  if (appStoreRenews(billing)) text = '$text\n\n$kAppStoreRenewsWarning';
+  if (playRenews(billing)) text = '$text\n\n$kPlayRenewsWarning';
+  return text;
 }
+
+/// A live Google Play subscription that will renew: the server cancels it at
+/// Google Play when the account is deleted.
+bool playRenews(BillingStatus? status) =>
+    status != null &&
+    liveSubscriptions(status)
+        .any((s) => s.store == kPlay && !s.cancelAtPeriodEnd);
+
+/// Said in the delete dialog while a Google Play subscription will renew.
+const kPlayRenewsWarning = 'Your Google Play subscription will be cancelled at '
+    'Google Play when your account is deleted, and the period you paid for '
+    'runs out. Do not restore it in the Play Store afterwards: it would renew '
+    'for an account that no longer exists.';
 
 /// D12: said in the delete dialog while an App Store subscription will renew.
 const kAppStoreRenewsWarning = 'Your App Store subscription is not cancelled '
@@ -295,6 +309,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
             if (appStoreRenews(billing) && PlanPlatform.current == PlanPlatform.ios)
               TextButton(
                 onPressed: () => launchUrl(Uri.parse(kAppStoreSubscriptionsUrl),
+                    mode: LaunchMode.externalApplication),
+                child: const Text('Manage subscription'),
+              ),
+            // Google Play's page of this subscription, on an Android device.
+            if (playRenews(billing) && PlanPlatform.current == PlanPlatform.android)
+              TextButton(
+                onPressed: () => launchUrl(
+                    Uri.parse(manageSubscriptionUrl(
+                        PlanPlatform.android, billing!)!),
                     mode: LaunchMode.externalApplication),
                 child: const Text('Manage subscription'),
               ),
