@@ -733,12 +733,18 @@ REVIEW.md defaults apply, with these additions:
   3. Store rows go with the account.
   4. Register `api/billing_app_store.py` and `api/billing_play.py`;
      `purchase_channels` reports each configured store.
+  5. The Stripe webhook (`POST /api/billing/webhook` in `api/billing.py`)
+     reads its body unbounded before the signature check. Read it as a
+     stream capped at a fixed limit (e.g. 256 KiB) and answer 413 past it,
+     as `apple_callback` in `api/auth.py` does (U4R2-1, owner 2026-10-22).
 - **Acceptance:** `test_play_subscription_cancelled_before_deletion`,
   `test_play_cancel_failure_refuses_deletion_and_keeps_everything`,
   `test_app_store_subscription_does_not_block_deletion`,
   `test_store_rows_removed_with_account`,
   `test_notification_after_deletion_is_200_and_writes_nothing`,
-  `test_purchase_channels_reports_configured_stores`. Whole suite passes.
+  `test_purchase_channels_reports_configured_stores`,
+  `test_stripe_webhook_refuses_an_oversized_body_with_413` (a non-JSON
+  body over the cap is refused without being read whole). Whole suite passes.
 - **Out of scope:** client; docs.
 - **Latitude:** local design.
 - **Escalate if:** `billing_changed` from U1 refuses a deletion because of
@@ -764,8 +770,8 @@ REVIEW.md defaults apply, with these additions:
      Family Sharing off, In-App Purchase key, Server Notifications v2 URL
      for production and sandbox); Play Console (three subscriptions with
      base plan `monthly`, service account with financial permissions, RTDN
-     topic and push subscription with OIDC auth to the D10 URL, license
-     testers); environment variables; a sandbox test script per store.
+     topic and push subscription with OIDC auth to the D10 URL and an
+     acknowledgement deadline of 60 s (U4R1-3), license testers); environment variables; a sandbox test script per store.
      `docs/IOS.md` states iOS 15 as the minimum and why (D13).
   3. Legal: a marked draft for Open decision 1, and the privacy policy's
      list of what Apple and Google send us.

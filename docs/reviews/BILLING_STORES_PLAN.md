@@ -239,3 +239,66 @@ User, 2026-10-19: decouple — pending is written only by the Stripe schedule re
 ## Unit U1 review, round 6 (asked for by the user) — 2026-10-19, reviewed at feat/bs-u1 44008245 (diff from 2d1c4981)
 
 No findings. U1R5-1 and U1R4-1 confirmed closed; no other reader shows or acts on a stored pending change unfiltered. Unit review closed.
+
+## Unit U3 review, round 1 — 2026-10-20, reviewed at feat/bs-u3 921e76f3 (diff from 122f7ec4)
+
+The re-read-on-notification deviation (notifications are a signal; status is read from the App Store Server API) raised no finding.
+
+### U3R1-1 — A non-"good" OCSP answer turns a genuine purchase into a 400 logged as a refusal
+- Trigger: a user buys on iOS while Apple's OCSP responder answers tryLater/unauthorized or a malformed 200 → 400 "Invalid transaction", WARNING "refused"; the purchase lands only on the next app launch
+- Scores: trigger=plausible, impact=degraded-ux, detect=logged, later=cheap, fix=M/local, confidence=verified
+- Decision: Fix now (override)
+- Revisit when: —
+- Guard: —
+- Override: user: Fix now — an odd OCSP answer becomes a retry (502), not a refusal
+- Outcome: fixed (1eac8799)
+
+### U4R1-1 — The push's OIDC check fetches Google's certificates on the event loop
+- Trigger: every Pub/Sub push → the certificate fetch runs on the event loop before the threadpool → every async route waits one HTTPS round trip (up to 120 s if Google is slow)
+- Scores: trigger=concrete (triager; reviewer said plausible), impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (7a3570d8)
+
+### U4R1-2 — A second acknowledge refused by Google becomes a 502 on a successful purchase
+- Trigger: the client route and the purchase push both read PENDING and both acknowledge; the second is refused → the app gets 502 for a recorded, charged purchase; the plan shows after the next launch
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (override)
+- Revisit when: —
+- Guard: —
+- Override: user: Fix now — a refused second acknowledge re-reads the purchase; already acknowledged counts as success
+- Outcome: fixed (7a3570d8)
+
+### U4R1-3 — Nothing sets the Pub/Sub push ack deadline above the handler's worst case
+- Trigger: the push subscription keeps the 10 s default; a slow Google read exceeds it → Pub/Sub redelivers while the first handler runs → redundant reads and acknowledges
+- Scores: trigger=plausible, impact=degraded-ux, detect=logged, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (override)
+- Revisit when: —
+- Guard: —
+- Override: user: Fix now — documentation only: U7 adds "set the push subscription ack deadline to 60 s" to the Play owner steps
+- Outcome: open
+
+## Unit U4 review, round 2 — 2026-10-22, reviewed at feat/bs-u4 7a3570d8 (diff from 7160f645)
+
+U4R1-1 and U4R1-2 confirmed closed (timeout reaches the certificate fetch; a refused acknowledge on a still-pending purchase stays 502).
+
+### U4R2-1 — The push body is read before authentication with no size bound for non-JSON content types
+- Trigger: an anonymous POST to /api/billing/play/notifications with Content-Type text/plain and an endless body → the single API process buffers it until out of memory → every user's request fails while it restarts
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (44184a46, ef3af320)
+
+Noted outside this subject: the Stripe webhook (api/billing.py) reads its body the same way. User, 2026-10-22: fix it in this delivery — added to U6.
+
+## Unit U3 review, round 2 — 2026-10-22, reviewed at feat/bs-u3 1eac8799 (diff from 921e76f3)
+
+No findings. U3R1-1 confirmed closed; the offline re-check can only refuse or answer 502, never verify. A revoked or since-expired Apple signing certificate now answers 502 instead of 400: judged theoretical (needs an Apple key compromise or a stale cached JWS) and only a retry, never a write. Unit review closed.
+
+## Unit U4 review, round 3 — 2026-10-22, reviewed at feat/bs-u4 ef3af320 (diff from 7a3570d8)
+
+No findings. U4R2-1 confirmed closed. Unit review closed.
