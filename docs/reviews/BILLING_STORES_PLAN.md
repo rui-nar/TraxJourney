@@ -302,3 +302,27 @@ No findings. U3R1-1 confirmed closed; the offline re-check can only refuse or an
 ## Unit U4 review, round 3 — 2026-10-22, reviewed at feat/bs-u4 ef3af320 (diff from 7a3570d8)
 
 No findings. U4R2-1 confirmed closed. Unit review closed.
+
+## Unit U6 review, round 1 — 2026-10-22, reviewed at feat/bs-u6 a9428720 (diff from bea5602c)
+
+The `stops` field added to billing_changed (a Play row that will not renew never refuses the deletion) raised no finding.
+
+### U6R1-1 — A Play subscription restored mid-deletion is invisible to billing_changed
+- Trigger: the user taps Resubscribe in the Play Store between the deletion's cancel and its lock → the row's state equals the settled one → the account is deleted while Play renews; later pushes are logged at INFO "matches no account"
+- Scores: trigger=plausible (triager; reviewer said theoretical), impact=wrong-visible, detect=user-visible, later=cheap, fix=M/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: a user reports a Play renewal after deleting the account, or a Play push that "matches no account" is for a purchase in force and not cancelling
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U6R1-2 — Stripe refusals say "nothing was cancelled" after Play was already cancelled
+- Trigger: an account with a Play subscription and a Stripe contract in its window is deleted while Stripe is unreachable → Play renewal already stopped, then 502 "nothing was cancelled"
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: refund_failed deletion refusals appear for accounts holding a Play subscription, or a user reports a Play plan cancelled after a deletion that said nothing was cancelled
+- Guard: —
+- Override: —
+- Outcome: open
+
+Envelope question raised to the owner: should the Android delete dialog also warn that the Play subscription is cancelled at Google and must not be restored?
