@@ -1,0 +1,30 @@
+{
+  "kind": "androidpublisher#subscriptionPurchaseV2",
+  "regionCode": "FR",
+  "startTime": "2026-12-15T08:00:00.456Z",
+  "subscriptionState": "SUBSCRIPTION_STATE_PENDING",
+  "latestOrderId": "GPA.3372-2441-8826-01234",
+  "acknowledgementState": "ACKNOWLEDGEMENT_STATE_PENDING",
+  "externalAccountIdentifiers": {
+    "obfuscatedExternalAccountId": "6f1c2b9e-4d3a-4c55-9e1f-0a2b3c4d5e6f"
+  },
+  "lineItems": [
+    {
+      "productId": "traxjourney.tier_2",
+      "expiryTime": "2027-02-15T08:00:00.123Z",
+      "autoRenewingPlan": {
+        "autoRenewEnabled": true,
+        "recurringPrice": {
+          "currencyCode": "EUR",
+          "units": "3",
+          "nanos": 990000000
+        }
+      },
+      "offerDetails": {
+        "basePlanId": "monthly",
+        "offerTags": []
+      },
+      "latestSuccessfulOrderId": "GPA.3372-2441-8826-01234"
+    }
+  ]
+}

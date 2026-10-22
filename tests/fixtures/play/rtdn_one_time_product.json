@@ -1,0 +1,11 @@
+{
+  "version": "1.0",
+  "packageName": "com.traxjourney.app",
+  "eventTimeMillis": "1800000000000",
+  "oneTimeProductNotification": {
+    "version": "1.0",
+    "notificationType": 1,
+    "purchaseToken": "token-otp-12345678",
+    "sku": "something"
+  }
+}
