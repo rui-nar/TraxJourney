@@ -247,13 +247,11 @@ The re-read-on-notification deviation (notifications are a signal; status is rea
 ### U3R1-1 — A non-"good" OCSP answer turns a genuine purchase into a 400 logged as a refusal
 - Trigger: a user buys on iOS while Apple's OCSP responder answers tryLater/unauthorized or a malformed 200 → 400 "Invalid transaction", WARNING "refused"; the purchase lands only on the next app launch
 - Scores: trigger=plausible, impact=degraded-ux, detect=logged, later=cheap, fix=M/local, confidence=verified
-- Decision: Defer (D10)
-- Revisit when: a "refused (verification_failure)" WARNING appears for an account whose purchase is later accepted; a user reports an error on a charged iOS purchase; the notification route logs verification_failure refusals that Apple then redelivers successfully
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — an odd OCSP answer becomes a retry (502), not a refusal
 - Outcome: open
-
-## Unit U4 review, round 1 — 2026-10-20, reviewed at feat/bs-u4 7160f645 (diff from 122f7ec4)
 
 ### U4R1-1 — The push's OIDC check fetches Google's certificates on the event loop
 - Trigger: every Pub/Sub push → the certificate fetch runs on the event loop before the threadpool → every async route waits one HTTPS round trip (up to 120 s if Google is slow)
@@ -267,17 +265,17 @@ The re-read-on-notification deviation (notifications are a signal; status is rea
 ### U4R1-2 — A second acknowledge refused by Google becomes a 502 on a successful purchase
 - Trigger: the client route and the purchase push both read PENDING and both acknowledge; the second is refused → the app gets 502 for a recorded, charged purchase; the plan shows after the next launch
 - Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
-- Decision: Defer (D10)
-- Revisit when: a "could not acknowledge" WARNING with HTTP 400 for a token acknowledged by the other path seconds earlier; a user reports an error on an Android purchase that went through; Google's docs or a test show a second acknowledge is refused
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — a refused second acknowledge re-reads the purchase; already acknowledged counts as success
 - Outcome: open
 
 ### U4R1-3 — Nothing sets the Pub/Sub push ack deadline above the handler's worst case
 - Trigger: the push subscription keeps the 10 s default; a slow Google read exceeds it → Pub/Sub redelivers while the first handler runs → redundant reads and acknowledges
 - Scores: trigger=plausible, impact=degraded-ux, detect=logged, later=cheap, fix=S/local, confidence=inferred
-- Decision: Defer (D10)
-- Revisit when: the same Pub/Sub message id is logged by two concurrent handlers, or U4R1-2's duplicate-ack 502 appears
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — documentation only: U7 adds "set the push subscription ack deadline to 60 s" to the Play owner steps
 - Outcome: open
