@@ -314,7 +314,7 @@ The `stops` field added to billing_changed (a Play row that will not renew never
 - Revisit when: —
 - Guard: —
 - Override: user: Fix now — after the deletion commits, re-read each Play purchase it cancelled (outside the lock) and cancel again any that renews, WARNING; a Play push matching no account that is in force and renewing logs WARNING
-- Outcome: open
+- Outcome: fixed (d4a1b2d1)
 
 ### U6R1-2 — Stripe refusals say "nothing was cancelled" after Play was already cancelled
 - Trigger: an account with a Play subscription and a Stripe contract in its window is deleted while Stripe is unreachable → Play renewal already stopped, then 502 "nothing was cancelled"
@@ -323,6 +323,28 @@ The `stops` field added to billing_changed (a Play row that will not renew never
 - Revisit when: —
 - Guard: —
 - Override: user: Fix now — when Play subscriptions were cancelled, the Stripe refusals say so
-- Outcome: open
+- Outcome: fixed (d4a1b2d1)
 
 Envelope question raised to the owner: should the Android delete dialog also warn that the Play subscription is cancelled at Google and must not be restored? User, 2026-10-22: yes — fix unit F1 (client) in wave 4.
+
+## Unit U6 review, round 2 — 2026-10-22, reviewed at feat/bs-u6 d4a1b2d1 (diff from a9428720)
+
+### U6R2-1 — The post-commit Play re-check can push a slow deletion past the app's 30 s timeout
+- Trigger: Google's API is slow (10-15 s a call) → the re-check runs on the request thread after the commit → DELETE exceeds 30 s → the app shows the deletion failed although the account is gone; a retry answers 404
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports a deletion shown as failed while the account was gone; logs show the re-check taking more than a few seconds or a DELETE finishing after 30 s; the deletion moves to a background job or the client's DELETE timeout changes
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U6R2-2 — "Your Google Play subscription was cancelled" when nothing was cancelled
+- Trigger: a cached-active Play row whose purchase already ended, plus a Stripe contract, deleted while Stripe is unreachable → the 502 says Play was cancelled
+- Scores: trigger=plausible, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports the message for a subscription that had already ended; the "refused, but it will not renew" INFO line is followed by a Stripe refusal in the same deletion
+- Guard: —
+- Override: —
+- Outcome: open
+
+Envelope question raised to the owner: one Play app has one RTDN topic; if val and prod both subscribe, each logs WARNING for the other's renewing purchases, burying the U6R1-1 warning.
