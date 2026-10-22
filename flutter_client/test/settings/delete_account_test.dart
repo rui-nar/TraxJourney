@@ -151,6 +151,68 @@ void main() {
       expect(text, contains('Your Explorer plan will be cancelled immediately'));
       expect(text, contains(kAppStoreRenewsWarning));
     });
+
+    BillingStatus playOnly({bool renews = true}) => BillingStatus.fromJson({
+          ..._billingMe(status: 'active'),
+          'store': 'play',
+          'subscriptions': [
+            {
+              'store': 'play',
+              'plan': 'tier_2',
+              'status': 'active',
+              'cancel_at_period_end': !renews,
+              'product_id': 'traxjourney.tier_2.monthly',
+            },
+          ],
+        });
+
+    test('a Google Play subscription that will renew gets the Play sentence', () {
+      final text = deleteAccountWarning(playOnly());
+      expect(text, contains(kPlayRenewsWarning));
+      expect(text, contains('Do not restore it in the Play Store'));
+      expect(text, isNot(contains(kAppStoreRenewsWarning)));
+      expect(text, contains('cannot be undone'));
+    });
+
+    test('a Google Play plan is not said to be cancelled immediately', () {
+      final text = deleteAccountWarning(playOnly());
+      expect(text, isNot(contains('immediately')));
+      expect(text, isNot(contains('will be cancelled immediately')));
+      expect(text, contains(kPlayRenewsWarning));
+    });
+
+    test('a Stripe plan beside a renewing Play one gets both sentences', () {
+      final both = BillingStatus.fromJson({
+        ..._billingMe(status: 'active'),
+        'store': 'stripe',
+        'subscriptions': [
+          {'store': 'stripe', 'plan': 'tier_2', 'status': 'active'},
+          {'store': 'play', 'plan': 'tier_1', 'status': 'active'},
+        ],
+      });
+      final text = deleteAccountWarning(both);
+      expect(text, contains('Your Explorer plan will be cancelled immediately'));
+      expect(text, contains(kPlayRenewsWarning));
+    });
+
+    test('a Google Play subscription already ending needs no Play sentence', () {
+      expect(deleteAccountWarning(playOnly(renews: false)),
+          isNot(contains('Google Play')));
+    });
+
+    test('a Play and an App Store subscription get both sentences', () {
+      final both = BillingStatus.fromJson({
+        ..._billingMe(status: 'active'),
+        'store': 'play',
+        'subscriptions': [
+          {'store': 'play', 'plan': 'tier_2', 'status': 'active'},
+          {'store': 'app_store', 'plan': 'tier_1', 'status': 'active'},
+        ],
+      });
+      final text = deleteAccountWarning(both);
+      expect(text, contains(kPlayRenewsWarning));
+      expect(text, contains(kAppStoreRenewsWarning));
+    });
   });
 
   group('SettingsService.deleteAccount', () {
@@ -369,6 +431,51 @@ void main() {
       await tester.tap(find.text('Manage subscription'));
       await tester.pump();
       expect(launcher.launched, ['https://apps.apple.com/account/subscriptions']);
+    });
+
+    void playSubscription() {
+      billingMe = () => _json(200, {
+            ..._billingMe(status: 'active'),
+            'store': 'play',
+            'subscriptions': [
+              {
+                'store': 'play',
+                'plan': 'tier_2',
+                'status': 'active',
+                'cancel_at_period_end': false,
+                'product_id': 'traxjourney.tier_2.monthly',
+              },
+            ],
+          });
+    }
+
+    testWidgets('delete_dialog_warns_about_play_subscription', (tester) async {
+      playSubscription();
+      final previous = purchaseSync;
+      addTearDown(() => purchaseSync = previous);
+      final launcher = installFakeUrlLauncher();
+      purchaseSync = PurchaseSync(FakeStorePurchases(store: kPlay));
+      await pumpScreen(tester, _FakeSettingsService());
+      await openConfirmation(tester);
+      expect(find.textContaining(kPlayRenewsWarning), findsOneWidget);
+      await tester.tap(find.text('Manage subscription'));
+      await tester.pump();
+      expect(launcher.launched, [
+        'https://play.google.com/store/account/subscriptions'
+            '?sku=traxjourney.tier_2.monthly&package=com.traxjourney.app'
+      ]);
+    });
+
+    testWidgets('delete_dialog_play_warning_without_button_off_android',
+        (tester) async {
+      playSubscription();
+      final previous = purchaseSync;
+      addTearDown(() => purchaseSync = previous);
+      purchaseSync = null;
+      await pumpScreen(tester, _FakeSettingsService());
+      await openConfirmation(tester);
+      expect(find.textContaining(kPlayRenewsWarning), findsOneWidget);
+      expect(find.text('Manage subscription'), findsNothing);
     });
 
     testWidgets('a refused deletion shows the server message and stays put',
