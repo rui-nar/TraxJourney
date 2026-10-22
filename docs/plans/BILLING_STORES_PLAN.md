@@ -764,8 +764,8 @@ REVIEW.md defaults apply, with these additions:
      Family Sharing off, In-App Purchase key, Server Notifications v2 URL
      for production and sandbox); Play Console (three subscriptions with
      base plan `monthly`, service account with financial permissions, RTDN
-     topic and push subscription with OIDC auth to the D10 URL, license
-     testers); environment variables; a sandbox test script per store.
+     topic and push subscription with OIDC auth to the D10 URL and an
+     acknowledgement deadline of 60 s (U4R1-3), license testers); environment variables; a sandbox test script per store.
      `docs/IOS.md` states iOS 15 as the minimum and why (D13).
   3. Legal: a marked draft for Open decision 1, and the privacy policy's
      list of what Apple and Google send us.
