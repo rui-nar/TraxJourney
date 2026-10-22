@@ -179,14 +179,29 @@ def play_purchase(
 
 
 def _acknowledge(client, purchase: PlayPurchase, fallback_product: str = "") -> None:
+    """Acknowledge the purchase; 502 unless it ends up acknowledged.
+
+    The app's route and the purchase's push can both read it pending and both
+    acknowledge; Google may refuse the second. So a refusal is checked by
+    reading the purchase again: acknowledged by now is success (U4R1-2).
+    """
+    token = purchase.token
     product = purchase.product_id or fallback_product
     try:
-        client.acknowledge(product, purchase.token)
+        client.acknowledge(product, token)
     except play_store.PlayError as exc:
-        _log.warning("Play purchase %s: could not acknowledge: %s",
-                     purchase.token[-8:], exc)
+        try:
+            done = not purchase_from_resource(
+                client.get(token), token, time.time()).ack_pending
+        except play_store.PlayError:
+            done = False
+        if done:
+            _log.info("Play purchase %s: acknowledge refused (%s), but it is "
+                      "acknowledged already", token[-8:], exc)
+            return
+        _log.warning("Play purchase %s: could not acknowledge: %s", token[-8:], exc)
         raise HTTPException(status_code=502, detail="Could not reach Google Play")
-    _log.info("Billing: play %s acknowledged", purchase.token[-8:])
+    _log.info("Billing: play %s acknowledged", token[-8:])
 
 
 @router.post("/notifications", response_model=WebhookAck,
@@ -194,24 +209,28 @@ def _acknowledge(client, purchase: PlayPurchase, fallback_product: str = "") -> 
 async def play_notification(request: Request):
     """Apply a Real-time Developer Notification, pushed by Pub/Sub.
 
-    Trusted only after the push's OIDC token checks out (401 otherwise). The
-    rest runs in the threadpool, like the Stripe webhook: it calls Google and
-    can wait for an account's lock. Anything not acted on is answered 200, or
-    Pub/Sub would deliver it again and again.
+    Trusted only after the push's OIDC token checks out (401 otherwise),
+    before the body is parsed. Only the body is read here, on the event loop;
+    everything after it runs in the threadpool, like the Stripe webhook: the
+    token check fetches Google's certificates, and the rest calls Google and
+    can wait for an account's lock (U4R1-1). Anything not acted on is
+    answered 200, or Pub/Sub would deliver it again and again.
     """
     client = _require_play()
+    authorization = request.headers.get("authorization", "")
+    payload = await request.body()
+    return await run_in_threadpool(_handle_notification, client, authorization,
+                                   payload)
+
+
+def _handle_notification(client, authorization: str, payload: bytes) -> WebhookAck:
+    """The blocking part of :func:`play_notification`: check, then apply."""
     try:
-        play_store.verify_push(request.headers.get("authorization", ""))
+        play_store.verify_push(authorization)
     except play_store.PushRejected as exc:
         _log.warning("Play push refused: %s", exc)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Invalid push token")
-    payload = await request.body()
-    return await run_in_threadpool(_handle_notification, client, payload)
-
-
-def _handle_notification(client, payload: bytes) -> WebhookAck:
-    """The blocking part of :func:`play_notification`."""
     if len(payload) > _PUSH_BODY_MAX:
         _log.warning("Play push of %s bytes — ignored", len(payload))
         return WebhookAck(received=True, applied=False)

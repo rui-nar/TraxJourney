@@ -7,6 +7,7 @@ replaced.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import json
@@ -451,3 +452,74 @@ def test_routes_404_when_not_configured(engine, play, signer, monkeypatch, unset
     assert _push(signer).status_code == 404
     assert play.log == []
     assert _rows(engine) == []
+
+
+# ── U4R1 ──────────────────────────────────────────────────────────────────────
+
+def test_push_token_is_checked_off_the_event_loop(engine, play, signer, monkeypatch):
+    # Checking it fetches Google's certificates: on the loop, every push would
+    # stall every async route meanwhile (U4R1-1).
+    seen = []
+    real = play_store.verify_push
+
+    def recording(header):
+        try:
+            asyncio.get_running_loop()
+            seen.append("event loop")
+        except RuntimeError:
+            seen.append("worker thread")
+        return real(header)
+
+    monkeypatch.setattr(play_store, "verify_push", recording)
+    play.resources[PURCHASE] = _resource("active")
+    assert _push(signer).status_code == 200
+    assert seen == ["worker thread"]
+    # Still checked before anything is read from Google.
+    assert _push(signer, token=_jwt(signer, aud="https://x.test")).status_code == 401
+    assert len(play.calls("get")) == 1
+
+
+def test_certificate_fetch_has_a_bounded_timeout(monkeypatch):
+    seen = {}
+
+    class _Session:
+        def request(self, method, url, **kwargs):
+            seen["timeout"] = kwargs.get("timeout")
+            return types.SimpleNamespace(status_code=200, headers={}, content=b"{}")
+
+        def close(self):
+            pass
+
+    def fetch(request, url):
+        request(url, method="GET")
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(google_id_token, "_fetch_certs", fetch)
+    monkeypatch.setattr(play_store, "_certs_session", lambda: _Session())
+    monkeypatch.setenv("GOOGLE_PUBSUB_AUDIENCE", AUDIENCE)
+    with pytest.raises(play_store.PushRejected):
+        play_store.verify_push("Bearer a.b.c")
+    assert 0 < seen["timeout"] <= 15
+
+
+def test_acknowledge_refused_but_already_acknowledged_is_success(engine, play):
+    # The push acknowledged it first; Google refuses ours (U4R1-2).
+    play.resources[PURCHASE] = _resource("active_ack_pending")
+    play.fail_ack = play_store.InvalidPurchase("HTTP 400")
+
+    def the_push_acknowledges_meanwhile():
+        play.resources[PURCHASE] = _resource("active")
+
+    play.on_get = the_push_acknowledges_meanwhile
+    response = _buy()
+    assert response.status_code == 200, response.text
+    assert response.json()["plan"] == TIER_2
+    assert [c[0] for c in play.log] == ["get", "acknowledge", "get"]
+
+
+def test_acknowledge_refused_and_still_pending_is_502(engine, play):
+    play.resources[PURCHASE] = _resource("active_ack_pending")
+    play.fail_ack = play_store.InvalidPurchase("HTTP 400")
+    assert _buy().status_code == 502
+    assert _row(engine).status == "active"
+    assert [c[0] for c in play.log] == ["get", "acknowledge", "get"]

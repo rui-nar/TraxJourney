@@ -75,6 +75,27 @@ def configured() -> bool:
                 and _pubsub_audience() and _pubsub_service_account())
 
 
+def _certs_session():
+    """The HTTP session Google's certificates are fetched with (tests swap it)."""
+    import requests
+    return requests.Session()
+
+
+def _certs_request():
+    """A google-auth transport that gives up after :data:`_TIMEOUT` seconds.
+
+    ``verify_oauth2_token`` fetches Google's certificates with no timeout of
+    its own, so google-auth's default of 120 s would apply (U4R1-1).
+    """
+    from google.auth.transport import requests as google_requests
+
+    class _Bounded(google_requests.Request):
+        def __call__(self, *args, timeout=_TIMEOUT, **kwargs):
+            return super().__call__(*args, timeout=min(timeout, _TIMEOUT), **kwargs)
+
+    return _Bounded(session=_certs_session())
+
+
 def verify_push(authorization_header: str) -> dict:
     """Check a Pub/Sub push's OIDC token; return its claims (D6, E2).
 
@@ -83,8 +104,10 @@ def verify_push(authorization_header: str) -> dict:
     was set up with (email, verified). Anything else raises
     :class:`PushRejected`. Only a fixed reason is logged: google-auth's
     messages can quote the token.
+
+    Blocking: it fetches Google's certificates. Call it from the threadpool,
+    never on the event loop.
     """
-    from google.auth.transport import requests as google_requests
     from google.oauth2 import id_token
 
     scheme, _, token = (authorization_header or "").partition(" ")
@@ -95,7 +118,7 @@ def verify_push(authorization_header: str) -> dict:
         raise PushRejected("no audience configured")
     try:
         claims = id_token.verify_oauth2_token(
-            token.strip(), google_requests.Request(), audience,
+            token.strip(), _certs_request(), audience,
             clock_skew_in_seconds=_CLOCK_SKEW_SECONDS)
     except Exception as exc:
         raise PushRejected(f"token refused ({type(exc).__name__})") from None
