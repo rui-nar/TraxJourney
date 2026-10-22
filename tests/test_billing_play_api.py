@@ -549,7 +549,7 @@ def _asgi_push(headers: list[tuple[bytes, bytes]], chunks, max_reads: int) -> tu
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
              "method": "POST", "scheme": "http", "path": "/api/billing/play/notifications",
              "raw_path": b"/api/billing/play/notifications", "root_path": "",
-             "query_string": b"", "headers": headers, "client": ("1.2.3.4", 1),
+             "query_string": b"", "headers": headers, "client": ("127.0.0.1", 1),
              "server": ("test", 80)}
     asyncio.run(_app()(scope, receive, send))
     start = next(m for m in sent if m["type"] == "http.response.start")
