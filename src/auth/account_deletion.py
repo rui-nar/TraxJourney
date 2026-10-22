@@ -59,7 +59,10 @@ from src.auth.strava_deauth import deauthorize_strava
 from src.project.project_repo import ProjectRepo
 from src.project.repo_core import bump_lock_version
 from src.admin import storage as _storage_mod
+from src.billing import play_store
 from src.billing.gateway import GatewayError, get_gateway
+from src.billing.play_events import purchase_from_resource
+from src.billing.plans import APP_STORE, PLAY
 from src.billing.refunds import withdrawal_window_open
 from src.billing.subscriptions import lock_account
 from src.billing.withdrawal import (
@@ -190,6 +193,90 @@ def cancel_live_subscription(sess: Session, user_info_id: int) -> list[str]:
             "again in a few minutes.",
             status_code=502, code="subscription_cancel_failed",
         ) from exc
+
+
+def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[str]:
+    """Stop every Play subscription of the account that may still renew (#581, D12).
+
+    Like :func:`cancel_live_subscription`: before the account lock and before
+    any row is deleted, writes nothing, and raises
+    :class:`AccountDeletionRefused` — 502 ``subscription_cancel_failed`` when
+    Google could not cancel one, 409 ``billing_unavailable`` when this server
+    no longer sells through Play — so the account is left as it was and the
+    user can retry. Returns the purchase tokens it cancelled.
+
+    Google's cancel stops renewal; the period already paid for runs out. Our
+    cached status decides which rows are asked about: every one that is not
+    over, a cancelled one included, since the user may have restored it in
+    the Play Store since. A cancel Google refuses is checked by reading the
+    purchase again, as ``api.billing_play._acknowledge`` does: one that will
+    not renew by now (cancelled before, expired, or no longer kept by Google)
+    is success.
+    """
+    rows = sess.execute(
+        select(StoreSubscription.external_id, StoreSubscription.product_id,
+               StoreSubscription.status)
+        .where(StoreSubscription.user_info_id == user_info_id,
+               StoreSubscription.store == PLAY)
+    ).all()
+    live = [(r.external_id, r.product_id) for r in rows
+            if (r.status or "") not in _ENDED_SUBSCRIPTION_STATUSES]
+    if not live:
+        return []
+    if not play_store.configured():
+        # 409, as for Stripe without a gateway: retrying will not help.
+        _log.warning(
+            "Deletion of account %s refused: Play subscriptions %r may still "
+            "renew and Google Play billing is not configured",
+            user_info_id, [token[-8:] for token, _product in live],
+        )
+        raise AccountDeletionRefused(
+            "This account has a paid plan that this server cannot cancel, "
+            "because billing is not configured here. The account was not "
+            "deleted. Please contact the administrator.",
+            status_code=409, code=BILLING_UNAVAILABLE,
+        )
+    refused = AccountDeletionRefused(
+        "The paid plan on this account could not be cancelled, so the "
+        "account was not deleted and nothing was removed. Please try "
+        "again in a few minutes.",
+        status_code=502, code="subscription_cancel_failed",
+    )
+    try:
+        client = play_store.get_client()
+    except play_store.PlayError as exc:
+        _log.error("Deletion of account %s refused: %s", user_info_id, exc)
+        raise refused from exc
+    cancelled = []
+    for token, product_id in live:
+        try:
+            client.cancel(product_id, token)
+        except play_store.PlayError as exc:
+            if not _play_will_not_renew(client, token):
+                _log.warning("Deletion of account %s refused: Play subscription "
+                             "%s not cancelled: %s", user_info_id, token[-8:], exc)
+                raise refused from exc
+            _log.info("Deletion of account %s: cancel of Play subscription %s "
+                      "refused (%s), but it will not renew", user_info_id,
+                      token[-8:], exc)
+        else:
+            _log.info("Deletion of account %s: Play subscription %s cancelled",
+                      user_info_id, token[-8:])
+        cancelled.append(token)
+    return cancelled
+
+
+def _play_will_not_renew(client, token: str) -> bool:
+    """Whether Google says purchase *token* can no longer renew."""
+    try:
+        purchase = purchase_from_resource(client.get(token), token, time.time())
+    except play_store.InvalidPurchase:
+        return True  # Google no longer keeps it: nothing left to renew
+    except play_store.PlayError:
+        return False
+    state = purchase.state
+    return state is not None and (
+        state.status in _ENDED_SUBSCRIPTION_STATUSES or bool(state.cancel_at_period_end))
 
 
 def _window_state(sess: Session, user_info_id: int) -> tuple | None:
@@ -342,7 +429,13 @@ def refund_inside_window(sess: Session, user_info_id: int, now: float) -> None:
 
 def _billing_state(sess: Session, user_info_id: int) -> tuple | None:
     """What deletion settles billing from: the account's Stripe customers, and
-    its Stripe subscriptions as ``(store, id, status)``. None without any.
+    its subscriptions in every store as ``(store, id, status, stops)``. None
+    without any.
+
+    ``stops`` is a Play subscription that will not renew: what deletion's own
+    cancel leaves there (#581, D12), since Google's cancel stops renewal
+    rather than ending the subscription. Always False elsewhere, where the
+    status alone says whether a subscription can still bill.
 
     Read as columns, not as ORM rows: the session's identity map would hand
     back the objects loaded earlier, with their stale attributes.
@@ -353,16 +446,18 @@ def _billing_state(sess: Session, user_info_id: int) -> tuple | None:
     ).first()
     rows = sess.execute(
         select(StoreSubscription.store, StoreSubscription.external_id,
-               StoreSubscription.status, StoreSubscription.customer_id)
-        .where(StoreSubscription.user_info_id == user_info_id,
-               StoreSubscription.store == "stripe")
+               StoreSubscription.status, StoreSubscription.customer_id,
+               StoreSubscription.cancel_at_period_end)
+        .where(StoreSubscription.user_info_id == user_info_id)
     ).all()
     if account is None and not rows:
         return None
     customers = {c for c in [account[0] if account else ""]
                  + [r.customer_id for r in rows] if c}
     return (frozenset(customers),
-            frozenset((r.store, r.external_id, r.status or "") for r in rows))
+            frozenset((r.store, r.external_id, r.status or "",
+                       r.store == PLAY and bool(r.cancel_at_period_end))
+                      for r in rows))
 
 
 def _billing_moved(settled: tuple | None, current: tuple | None) -> bool:
@@ -372,9 +467,11 @@ def _billing_moved(settled: tuple | None, current: tuple | None) -> bool:
     ``customer.subscription.deleted``, which can land before the deletion takes
     the lock and record that subscription as ``canceled`` — on its own row,
     new or not. That is the cancellation succeeding, not a reason to refuse.
-    What must stop the deletion is a customer it never settled, or a
+    Its Play cancel likewise lands as a subscription that will not renew,
+    whatever its status (one in a grace period turns ``active`` until it runs
+    out). What must stop the deletion is a customer it never settled, or a
     subscription that appeared or moved to a state that can still bill
-    (#482, D12). Billing state that vanished is treated as moved: only a
+    (#482, #581, D12). Billing state that vanished is treated as moved: only a
     deletion removes it, and a deleted account is caught before this is asked.
     """
     if current == settled:
@@ -385,8 +482,8 @@ def _billing_moved(settled: tuple | None, current: tuple | None) -> bool:
     settled_customers, settled_rows = settled if settled else (frozenset(), frozenset())
     if customers - settled_customers:
         return True
-    return any(status not in _ENDED_SUBSCRIPTION_STATUSES
-               for _store, _id, status in rows - settled_rows)
+    return any(status not in _ENDED_SUBSCRIPTION_STATUSES and not stops
+               for _store, _id, status, stops in rows - settled_rows)
 
 
 def _unhook_split_pieces(sess: Session, head_id: int) -> None:
@@ -461,8 +558,8 @@ def _revoke_apple(user_info_id: int, refresh_token: str, client_id: str) -> None
 def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     """Delete a ``UserInfo`` and every row it owns, directly or via a project.
 
-    Cancels any subscription that may still bill first — and, inside the
-    withdrawal window, refunds its unused part — and raises
+    Cancels any Stripe or Play subscription that may still bill first — and,
+    inside the withdrawal window, refunds a Stripe one's unused part — and raises
     :class:`AccountDeletionRefused`, with nothing deleted, if either fails.
 
     Commits internally. Does not touch the filesystem — call
@@ -470,6 +567,9 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     """
     settled = _billing_state(sess, user_info_id)
     now = time.time()
+    # Play first: its cancel only stops renewal, so a Stripe step refusing
+    # afterwards leaves less undone than the other way round.
+    cancel_play_subscriptions(sess, user_info_id)
     record_deletion_withdrawal(sess, user_info_id, now)
     cancel_live_subscription(sess, user_info_id)
     refund_inside_window(sess, user_info_id, now)
@@ -517,6 +617,17 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
             "nothing was removed. Please try again.",
             status_code=409, code="billing_changed",
         )
+    # The server cannot cancel an App Store subscription (D12): it renews
+    # until the user cancels it in the App Store, as the delete dialog said.
+    for original_id, status in sess.execute(
+        select(StoreSubscription.external_id, StoreSubscription.status)
+        .where(StoreSubscription.user_info_id == user_info_id,
+               StoreSubscription.store == APP_STORE)
+    ).all():
+        if (status or "") not in _ENDED_SUBSCRIPTION_STATUSES:
+            _log.info("Deletion of account %s: App Store subscription %s is not "
+                      "cancelled; it renews until cancelled in the App Store",
+                      user_info_id, original_id[-8:])
     # A Strava refresh in flight may have rotated the tokens while Strava was
     # being called above (review R3-1): its callback commits the new ones,
     # and the row would go below still valid. Re-read under the lock — every
@@ -726,7 +837,8 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     _delete_all(DBRecoveryWrap, DBRecoveryWrap.user_info_id == user_info_id)
     _delete_all(ImmichToken, ImmichToken.user_info_id == user_info_id)
     # Billing rows (issue #121). Any subscription that could still bill was
-    # cancelled at the provider by cancel_live_subscription above (issue #429).
+    # cancelled at the provider by cancel_live_subscription above (issue #429),
+    # or at Google by cancel_play_subscriptions; App Store rows go too (D12).
     # The refund ledger (#441) is keyed by Stripe customer, not by account:
     # finished refunds (done, settled) go with the account; one recorded as
     # owed stays until the owner settles it, as the privacy policy says.

@@ -32,7 +32,9 @@ from api.deps import get_current_user
 from models.billing import StoreSubscription, Subscription, SubscriptionRefund
 from models.db import get_session
 from models.user import UserInfo
+from src.billing import play_store
 from src.billing import subscriptions as subs
+from src.billing.app_store import get_app_store
 from src.billing.entitlements import (
     billing_enabled,
     duplicate,
@@ -91,6 +93,11 @@ router = APIRouter(prefix="/api/billing", tags=["billing"])
 # Where the provider sends the browser back to. Same var as the Strava OAuth
 # callbacks and the invite links (api/strava.py, api/members.py).
 _FRONTEND_ORIGIN = os.environ.get("FRONTEND_ORIGIN", "http://localhost:5500")
+
+# Bounds the webhook body, read before its signature is checked (U4R2-1). The
+# events this server acts on carry one subscription or one checkout session,
+# a few KiB each; the cap leaves room for anything else Stripe sends.
+_WEBHOOK_BODY_MAX = 256 * 1024
 
 
 # ── Response schemas ──────────────────────────────────────────────────────────
@@ -303,8 +310,7 @@ def billing_me(current_user: Annotated[dict, Depends(get_current_user)]):
         store=(governing.store if governing else ""),
         subscriptions=_subscriptions_out(rows, governing, now),
         duplicate=duplicate(rows),
-        # Stripe only until the app stores are wired in (#581).
-        purchase_channels=[STRIPE] if selling else [],
+        purchase_channels=_purchase_channels(selling),
         store_account_token=(row.store_account_token if selling and row else ""),
         # A customer alone is not enough: one is created before the first
         # checkout (D8), and an abandoned checkout leaves nothing behind it.
@@ -312,6 +318,19 @@ def billing_me(current_user: Annotated[dict, Depends(get_current_user)]):
             selling and row is not None and row.provider_customer_id
             and any(r.store == STRIPE for r in rows)),
     )
+
+
+def _purchase_channels(selling: bool) -> list[str]:
+    """The stores whose purchase route answers here (#581, D10): Stripe while
+    billing is on, each app store once its configuration is complete too."""
+    if not selling:
+        return []
+    channels = [STRIPE]
+    if get_app_store() is not None:
+        channels.append(APP_STORE)
+    if play_store.configured():
+        channels.append(PLAY)
+    return channels
 
 
 def _subscriptions_out(rows: list[StoreSubscription], governing, now: float
@@ -975,15 +994,41 @@ async def webhook(request: Request):
     bytes the signature was computed over. Anything we do not act on is still
     answered 2xx: a non-2xx makes the provider retry an event forever.
 
-    Only the body is read here, on the event loop. Everything after it runs in
-    the threadpool: it can wait up to ``busy_timeout`` for an account's write
-    lock and call Stripe, and doing either on the loop would stall every other
-    async endpoint meanwhile (issue #429).
+    Only the body is read here, on the event loop, and no further than
+    :data:`_WEBHOOK_BODY_MAX` (413 beyond it), since nobody is authenticated
+    yet (U4R2-1). Everything after it runs in the threadpool: it can wait up
+    to ``busy_timeout`` for an account's write lock and call Stripe, and doing
+    either on the loop would stall every other async endpoint meanwhile
+    (issue #429).
     """
     gateway = _require_gateway()
-    payload = await request.body()
+    payload = await _read_capped(request)
     signature = request.headers.get("stripe-signature", "")
     return await run_in_threadpool(_handle_webhook, gateway, payload, signature)
+
+
+async def _read_capped(request: Request) -> bytes:
+    """The body, or 413 as soon as it passes :data:`_WEBHOOK_BODY_MAX`.
+
+    A declared length over the cap is refused before anything is read; an
+    undeclared one is read as a stream and refused once past it, as
+    ``api.auth.apple_callback`` does. Logged: Stripe retries a refused event,
+    and one of its own over the cap would otherwise go unnoticed.
+    """
+    declared = request.headers.get("content-length", "")
+    too_large = declared.isdigit() and int(declared) > _WEBHOOK_BODY_MAX
+    raw = bytearray()
+    if not too_large:
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > _WEBHOOK_BODY_MAX:
+                too_large = True
+                break
+    if too_large:
+        _log.warning("Webhook refused: body over %d bytes", _WEBHOOK_BODY_MAX)
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                            detail="Request too large")
+    return bytes(raw)
 
 
 def _others_in_force(gateway, update) -> bool | None:
