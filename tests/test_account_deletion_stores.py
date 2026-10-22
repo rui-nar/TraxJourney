@@ -19,6 +19,7 @@ import base64
 import copy
 import json
 import logging
+import time
 from pathlib import Path
 
 import pytest
@@ -37,7 +38,7 @@ from src.billing import app_store as app_store_mod
 from src.billing import play_store
 from src.billing.app_store import VerifiedNotification, set_app_store
 from src.billing.app_store_events import AUTO_RENEWABLE
-from src.billing.gateway import set_gateway
+from src.billing.gateway import GatewayError, set_gateway
 
 FIXTURES = Path(__file__).parent / "fixtures" / "play"
 PACKAGE = "com.traxjourney.app"
@@ -75,7 +76,8 @@ class FakePlay:
         self.log.append(("get", token))
         if self.fail_get is not None:
             raise self.fail_get
-        return copy.deepcopy(self.resources[token])
+        # Unless a test says otherwise, what Google holds once it is cancelled.
+        return copy.deepcopy(self.resources.get(token) or _resource("canceled_future"))
 
     def acknowledge(self, product_id, token):
         self.log.append(("acknowledge", product_id, token))
@@ -277,7 +279,9 @@ def test_a_refused_cancel_of_a_purchase_that_will_not_renew_lets_it_through(
     res = _delete_me(uid)
 
     assert res.status_code == 200, res.text
-    assert play.calls("get") == [(PLAY_TOKEN,)]
+    # Read back once when refused, once more after the commit (U6R1-1).
+    assert play.calls("get") == [(PLAY_TOKEN,), (PLAY_TOKEN,)]
+    assert play.calls("cancel") == [(PRODUCT, PLAY_TOKEN)]
     assert _store_rows(engine) == []
 
 
@@ -370,6 +374,138 @@ class TestOwnPlayCancellationDuringDeletion:
         assert res.status_code == 409, res.text
         assert res.json()["code"] == "billing_changed"
         assert _everything_present(engine, uid)
+
+
+class TestRestoredBeforeTheLock:
+    """U6R1-1: restored in the Play Store between the deletion's cancel and
+    its lock, the purchase reads as renewing — exactly what was settled — so
+    the re-check cannot see it. It is read again after the commit."""
+
+    def _restore_then_push(self, play, monkeypatch, pushed):
+        def restore():
+            play.resources[PLAY_TOKEN] = _resource("active")
+            pushed.append(_push_play(monkeypatch))
+            play.after_cancel = None
+        play.after_cancel = restore
+
+    def test_it_is_cancelled_again_after_the_commit(self, engine, monkeypatch, caplog):
+        uid = _seed(engine, [_play_row()])
+        play = _install_play(engine, uid)
+        pushed = []
+        self._restore_then_push(play, monkeypatch, pushed)
+
+        with caplog.at_level(logging.INFO, logger="src.auth.account_deletion"):
+            res = _delete_me(uid)
+
+        assert [r.status_code for r in pushed] == [200]
+        assert res.status_code == 200, res.text
+        assert play.calls("cancel") == [(PRODUCT, PLAY_TOKEN)] * 2
+        assert play.rows_at_cancel == [True, False], "the second after the commit"
+        warnings = [r.getMessage() for r in caplog.records
+                    if r.levelno == logging.WARNING and r.name == "src.auth.account_deletion"]
+        assert len(warnings) == 1, warnings
+        assert PLAY_TOKEN[-8:] in warnings[0] and str(uid) in warnings[0]
+        assert PLAY_TOKEN not in warnings[0]
+
+    @pytest.mark.parametrize("fails", ["cancel", "get"])
+    def test_a_failure_is_an_error_and_the_deletion_still_done(
+        self, engine, monkeypatch, caplog, fails,
+    ):
+        uid = _seed(engine, [_play_row()])
+        play = _install_play(engine, uid)
+        pushed = []
+        self._restore_then_push(play, monkeypatch, pushed)
+        real_cancel = play.cancel
+
+        def cancel(product_id, token):
+            real_cancel(product_id, token)
+            # The first cancel went through; Google fails from here on.
+            if fails == "cancel":
+                play.fail_cancel = play_store.PlayError("subscriptions.cancel: HTTP 503")
+            else:
+                play.fail_get = play_store.PlayError("subscriptionsv2.get: timeout")
+
+        play.cancel = cancel
+
+        with caplog.at_level(logging.INFO, logger="src.auth.account_deletion"):
+            res = _delete_me(uid)
+
+        assert res.status_code == 200, res.text
+        with Session(engine) as sess:
+            assert sess.get(UserInfo, uid) is None
+        errors = [r.getMessage() for r in caplog.records
+                  if r.levelno == logging.ERROR and r.name == "src.auth.account_deletion"]
+        assert len(errors) == 1, errors
+        assert PLAY_TOKEN[-8:] in errors[0] and str(uid) in errors[0]
+        assert PRODUCT in errors[0] and PLAY_TOKEN not in errors[0]
+        if fails == "cancel":
+            assert "GPA." in errors[0], "the order id finds it in the Play Console"
+
+    def test_one_that_stays_cancelled_is_left_alone(self, engine, caplog):
+        uid = _seed(engine, [_play_row()])
+        play = _install_play(engine, uid)
+
+        with caplog.at_level(logging.INFO, logger="src.auth.account_deletion"):
+            res = _delete_me(uid)
+
+        assert res.status_code == 200, res.text
+        assert play.calls("get") == [(PLAY_TOKEN,)]
+        assert play.calls("cancel") == [(PRODUCT, PLAY_TOKEN)]
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING
+                    and r.name == "src.auth.account_deletion"]
+
+
+class _StripeDown:
+    """Every Stripe call fails as when Stripe cannot be reached."""
+
+    def __getattr__(self, name):
+        def down(*args, **kwargs):
+            raise GatewayError("provider down")
+        return down
+
+
+@pytest.mark.parametrize("in_window", [True, False])
+def test_stripe_refusal_after_play_cancel_says_play_was_cancelled(engine, in_window):
+    """U6R1-2: inside the withdrawal window the refusal comes from recording
+    the withdrawal, outside it from the cancel; neither may claim that
+    nothing was cancelled."""
+    uid = _seed(engine, [_play_row(),
+                         {"store": "stripe", "external_id": "sub_1",
+                          "customer_id": "cus_1"}])
+    with Session(engine) as sess:
+        row = sess.exec(select(Subscription).where(
+            Subscription.user_info_id == uid)).one()
+        row.provider_customer_id = "cus_1"
+        if in_window:
+            row.contract_started_at = time.time() - 3600
+            row.contract_subscription_id = "sub_1"
+        sess.add(row)
+        sess.commit()
+    play = _install_play(engine, uid)
+    set_gateway(_StripeDown())
+
+    res = _delete_me(uid)
+
+    assert res.status_code == 502
+    body = res.json()
+    assert body["code"] == ("refund_failed" if in_window else "subscription_cancel_failed")
+    assert "Google Play subscription was cancelled" in body["detail"]
+    assert "not deleted" in body["detail"]
+    assert "nothing was" not in body["detail"]
+    assert play.calls("cancel") == [(PRODUCT, PLAY_TOKEN)]
+    assert _everything_present(engine, uid)
+
+
+def test_stripe_refusal_without_play_keeps_its_own_message(engine):
+    uid = _seed(engine, [{"store": "stripe", "external_id": "sub_1",
+                          "customer_id": "cus_1"}])
+    set_gateway(_StripeDown())
+
+    res = _delete_me(uid)
+
+    assert res.status_code == 502
+    assert "Google Play" not in res.json()["detail"]
+    assert "nothing was removed" in res.json()["detail"]
 
 
 # ── App Store ────────────────────────────────────────────────────────────────

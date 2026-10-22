@@ -64,7 +64,7 @@ from src.billing.gateway import GatewayError, get_gateway
 from src.billing.play_events import purchase_from_resource
 from src.billing.plans import APP_STORE, PLAY
 from src.billing.refunds import withdrawal_window_open
-from src.billing.subscriptions import lock_account
+from src.billing.subscriptions import IN_FORCE_STATUSES, lock_account
 from src.billing.withdrawal import (
     DONE,
     FINAL,
@@ -195,7 +195,7 @@ def cancel_live_subscription(sess: Session, user_info_id: int) -> list[str]:
         ) from exc
 
 
-def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[str]:
+def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[tuple[str, str]]:
     """Stop every Play subscription of the account that may still renew (#581, D12).
 
     Like :func:`cancel_live_subscription`: before the account lock and before
@@ -203,7 +203,8 @@ def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[str]:
     :class:`AccountDeletionRefused` — 502 ``subscription_cancel_failed`` when
     Google could not cancel one, 409 ``billing_unavailable`` when this server
     no longer sells through Play — so the account is left as it was and the
-    user can retry. Returns the purchase tokens it cancelled.
+    user can retry. Returns the ``(token, product id)`` of each purchase it
+    cancelled, for :func:`recheck_play_cancellations` once the account is gone.
 
     Google's cancel stops renewal; the period already paid for runs out. Our
     cached status decides which rows are asked about: every one that is not
@@ -262,8 +263,53 @@ def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[str]:
         else:
             _log.info("Deletion of account %s: Play subscription %s cancelled",
                       user_info_id, token[-8:])
-        cancelled.append(token)
+        cancelled.append((token, product_id))
     return cancelled
+
+
+def recheck_play_cancellations(user_info_id: int,
+                               cancelled: list[tuple[str, str]]) -> None:
+    """After the account is gone, cancel again what renews again (U6R1-1).
+
+    A purchase the user restored in the Play Store between the deletion's
+    cancel and its lock looks to the deletion exactly as it did when settled,
+    so nothing there can tell. Google is never called under the lock, so each
+    cancelled purchase is read once more here, after the commit, and one that
+    is in force and will renew is cancelled again (WARNING). Never raises: the
+    account is already deleted. A failure is logged at ERROR with what finds
+    the order in the Play Console, for the owner to cancel it there.
+    """
+    if not cancelled:
+        return
+    try:
+        client = play_store.get_client()
+    except Exception as exc:  # never raises: the account is gone
+        for token, product_id in cancelled:
+            _log.error("Deleted account %s: Play subscription %s (product %s) not "
+                       "re-checked after the deletion: %s — check it in the Play "
+                       "Console", user_info_id, token[-8:], product_id, exc)
+        return
+    for token, product_id in cancelled:
+        order = ""
+        try:
+            resource = client.get(token)
+            order = str(resource.get("latestOrderId") or "")
+            purchase = purchase_from_resource(resource, token, time.time())
+            state = purchase.state
+            if (state is None or state.status not in IN_FORCE_STATUSES
+                    or state.cancel_at_period_end):
+                continue
+            _log.warning("Deleted account %s: Play subscription %s (order %s) "
+                         "renews again after the deletion's cancel — cancelling "
+                         "it again", user_info_id, token[-8:], order or "?")
+            client.cancel(purchase.product_id or product_id, token)
+        except play_store.InvalidPurchase:
+            continue  # Google no longer keeps it: nothing left to renew
+        except Exception as exc:  # PlayError, or anything else: never raises
+            _log.error("Deleted account %s: Play subscription %s (product %s, "
+                       "order %s) may still renew and could not be cancelled "
+                       "again: %s — cancel it in the Play Console",
+                       user_info_id, token[-8:], product_id, order or "?", exc)
 
 
 def _play_will_not_renew(client, token: str) -> bool:
@@ -427,6 +473,29 @@ def refund_inside_window(sess: Session, user_info_id: int, now: float) -> None:
                       refund.owed_cents)
 
 
+#: The Stripe steps' refusals once this deletion has cancelled a Play
+#: subscription (U6R1-2): "nothing was cancelled" would no longer be true.
+_REFUSED_AFTER_PLAY = {
+    "refund_failed": (
+        "Your Google Play subscription was cancelled, but the billing service "
+        "could not be reached, so the account was not deleted. Please try "
+        "again in a few minutes."),
+    "refund_in_progress": (
+        "Your Google Play subscription was cancelled, but a refund for your "
+        "plan is being processed right now, so the account was not deleted "
+        "yet. Please try again in a few minutes."),
+    "subscription_cancel_failed": (
+        "Your Google Play subscription was cancelled, but your other paid "
+        "plan could not be cancelled, so the account was not deleted. Please "
+        "try again in a few minutes."),
+    BILLING_UNAVAILABLE: (
+        "Your Google Play subscription was cancelled, but this account also "
+        "has a paid plan that this server cannot cancel, because billing is "
+        "not configured here. The account was not deleted. Please contact the "
+        "administrator."),
+}
+
+
 def _billing_state(sess: Session, user_info_id: int) -> tuple | None:
     """What deletion settles billing from: the account's Stripe customers, and
     its subscriptions in every store as ``(store, id, status, stops)``. None
@@ -569,9 +638,16 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     now = time.time()
     # Play first: its cancel only stops renewal, so a Stripe step refusing
     # afterwards leaves less undone than the other way round.
-    cancel_play_subscriptions(sess, user_info_id)
-    record_deletion_withdrawal(sess, user_info_id, now)
-    cancel_live_subscription(sess, user_info_id)
+    play_cancelled = cancel_play_subscriptions(sess, user_info_id)
+    try:
+        record_deletion_withdrawal(sess, user_info_id, now)
+        cancel_live_subscription(sess, user_info_id)
+    except AccountDeletionRefused as exc:
+        if not play_cancelled or exc.code not in _REFUSED_AFTER_PLAY:
+            raise
+        raise AccountDeletionRefused(
+            _REFUSED_AFTER_PLAY[exc.code], status_code=exc.status_code,
+            code=exc.code) from exc
     refund_inside_window(sess, user_info_id, now)
     # Revoke the app at Strava (issue #440) once billing is settled, so a
     # refused deletion leaves Strava connected; before the account lock, like
@@ -873,6 +949,7 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
         deauthorize_strava(user_info_id, *rotated)
     if rotated_apple is not None:
         _revoke_apple(user_info_id, *rotated_apple)
+    recheck_play_cancellations(user_info_id, play_cancelled)
 
 
 def purge_user_files(user_id: int) -> None:

@@ -21,6 +21,7 @@ purchase again and acknowledges it then.
 from __future__ import annotations
 
 import json
+import logging
 import time
 from typing import Annotated
 
@@ -286,8 +287,14 @@ def _handle_notification(client, authorization: str, payload: bytes) -> WebhookA
         owner = (row.user_info_id if row is not None
                  else _token_owner(sess, purchase.account_token))
     if owner is None:
-        _log.info("Play push %s: purchase %s matches no account — ignored",
-                  notification.message_id, token[-8:])
+        # One still renewing may be billing a deleted account (U6R1-1), or
+        # belong to another deployment: not cancelled here, but worth a look.
+        renews = (purchase.state.status in subs.IN_FORCE_STATUSES
+                  and not purchase.state.cancel_at_period_end)
+        _log.log(logging.WARNING if renews else logging.INFO,
+                 "Play push %s: purchase %s matches no account%s — ignored",
+                 notification.message_id, token[-8:],
+                 " and will renew" if renews else "")
         return WebhookAck(received=True, applied=False)
 
     with get_session() as sess:
