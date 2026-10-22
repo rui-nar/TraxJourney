@@ -49,6 +49,10 @@ dependencies = [
     # verification. Imported lazily — a self-hosted instance with no provider
     # configured never loads it.
     "stripe>=11.0.0",
+    # In-app purchase on iOS (#581): Apple's own library verifies StoreKit 2 and
+    # App Store Server Notification signatures against the vendored root
+    # (src/billing/certs/) and calls the App Store Server API.
+    "app-store-server-library>=3.1.2",
     # Prometheus metrics (issue #125): client library + FastAPI request middleware.
     "prometheus-client>=0.21.0",
     "prometheus-fastapi-instrumentator>=7.0.0",
