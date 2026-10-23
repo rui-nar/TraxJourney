@@ -336,7 +336,7 @@ Envelope question raised to the owner: should the Android delete dialog also war
 - Revisit when: —
 - Guard: —
 - Override: user: Fix now — run the re-check after the response, in a background thread
-- Outcome: open
+- Outcome: fixed (1f9e4ba9)
 
 ### U6R2-2 — "Your Google Play subscription was cancelled" when nothing was cancelled
 - Trigger: a cached-active Play row whose purchase already ended, plus a Stripe contract, deleted while Stripe is unreachable → the 502 says Play was cancelled
@@ -345,6 +345,28 @@ Envelope question raised to the owner: should the Android delete dialog also war
 - Revisit when: —
 - Guard: —
 - Override: user: Fix now — say Play was cancelled only when a cancel went through
-- Outcome: open
+- Outcome: fixed (1f9e4ba9)
 
 Envelope question raised to the owner: one Play app has one RTDN topic; if val and prod both subscribe, each logs WARNING for the other's renewing purchases, burying the U6R1-1 warning. User, 2026-10-23: only production subscribes to the Play notification topic; validation verifies through the app's own call. U7 documents it.
+
+## Unit U6 review, round 3 — 2026-10-23, reviewed at feat/bs-u6 1f9e4ba9 (diff from d4a1b2d1)
+
+U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the unit review (REVIEW.md §6).
+
+### U6R3-1 — The background re-check's log lines lose the request's correlation ids
+- Trigger: a Play purchase renews again after the deletion, or the re-check fails → its WARNING/ERROR carries request_id=- user_id=- (the account id is still in the text)
+- Scores: trigger=plausible (triager; reviewer said concrete), impact=cosmetic, detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a play-recheck WARNING/ERROR cannot be matched to its DELETE request by account id, or log tooling keys on request_id/user_id
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U6R3-2 — A retried deletion stops mentioning the Play cancellation
+- Trigger: Play + Stripe contract, Stripe down → 502 mentioning the Play cancel → retry with Stripe still down → the second 502 omits Play
+- Scores: trigger=plausible, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: a user reports contradicting deletion messages about Play, or the retry path does more than reword the error
+- Guard: —
+- Override: —
+- Outcome: open
