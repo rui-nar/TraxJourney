@@ -332,19 +332,19 @@ Envelope question raised to the owner: should the Android delete dialog also war
 ### U6R2-1 — The post-commit Play re-check can push a slow deletion past the app's 30 s timeout
 - Trigger: Google's API is slow (10-15 s a call) → the re-check runs on the request thread after the commit → DELETE exceeds 30 s → the app shows the deletion failed although the account is gone; a retry answers 404
 - Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
-- Decision: Defer (D10)
-- Revisit when: a user reports a deletion shown as failed while the account was gone; logs show the re-check taking more than a few seconds or a DELETE finishing after 30 s; the deletion moves to a background job or the client's DELETE timeout changes
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — run the re-check after the response, in a background thread
 - Outcome: open
 
 ### U6R2-2 — "Your Google Play subscription was cancelled" when nothing was cancelled
 - Trigger: a cached-active Play row whose purchase already ended, plus a Stripe contract, deleted while Stripe is unreachable → the 502 says Play was cancelled
 - Scores: trigger=plausible, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=verified
-- Decision: Defer (D10)
-- Revisit when: a user reports the message for a subscription that had already ended; the "refused, but it will not renew" INFO line is followed by a Stripe refusal in the same deletion
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — say Play was cancelled only when a cancel went through
 - Outcome: open
 
-Envelope question raised to the owner: one Play app has one RTDN topic; if val and prod both subscribe, each logs WARNING for the other's renewing purchases, burying the U6R1-1 warning.
+Envelope question raised to the owner: one Play app has one RTDN topic; if val and prod both subscribe, each logs WARNING for the other's renewing purchases, burying the U6R1-1 warning. User, 2026-10-23: only production subscribes to the Play notification topic; validation verifies through the app's own call. U7 documents it.

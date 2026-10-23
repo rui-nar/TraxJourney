@@ -773,6 +773,11 @@ REVIEW.md defaults apply, with these additions:
      topic and push subscription with OIDC auth to the D10 URL and an
      acknowledgement deadline of 60 s (U4R1-3), license testers); environment variables; a sandbox test script per store.
      `docs/IOS.md` states iOS 15 as the minimum and why (D13).
+     Only the production deployment subscribes to the Play notification topic
+     (one topic per app); validation verifies purchases through the app's
+     own call only (owner, 2026-10-23, after U6R2's envelope question). The
+     "Deleting an account" procedure covers a live Play subscription on a
+     server where Play is not configured (409 `billing_unavailable`).
   3. Legal: a marked draft for Open decision 1, and the privacy policy's
      list of what Apple and Google send us.
 - **Acceptance:** every environment variable read by the new code appears
