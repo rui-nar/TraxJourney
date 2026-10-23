@@ -19,6 +19,7 @@ import base64
 import copy
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from sqlmodel import Session, SQLModel, select
 import api.billing as billing_api
 import models.db as db_module
 import src.admin.storage as storage_mod
+import src.auth.account_deletion as deletion
 from api.deps import get_current_user
 from api.router import app
 from models.billing import StoreSubscription, Subscription
@@ -92,6 +94,13 @@ def _resource(name: str, account_token: str = "") -> dict:
     resource["lineItems"][0]["expiryTime"] = "2096-01-01T00:00:00Z"
     resource["externalAccountIdentifiers"] = {"obfuscatedExternalAccountId": account_token}
     return resource
+
+
+@pytest.fixture(autouse=True)
+def recheck_in_line(monkeypatch):
+    """The re-check after the commit runs on its own thread in production
+    (U6R2-1); here in line, so a test sees what it did when the call returns."""
+    monkeypatch.setattr(deletion, "run_recheck", lambda target, *args: target(*args))
 
 
 @pytest.fixture
@@ -441,6 +450,61 @@ class TestRestoredBeforeTheLock:
         if fails == "cancel":
             assert "GPA." in errors[0], "the order id finds it in the Play Console"
 
+    @pytest.mark.parametrize("route", ["self", "admin"])
+    def test_a_slow_google_does_not_hold_up_the_deletion(
+        self, engine, monkeypatch, caplog, route,
+    ):
+        """U6R2-1: Google answering slowly after the commit must not keep the
+        app waiting for a deletion that is already done."""
+        started = []
+        monkeypatch.setattr(deletion, "run_recheck", self._threads_kept(started))
+        uid = _seed(engine, [_play_row()])
+        play = _install_play(engine, uid)
+        pushed = []
+        self._restore_then_push(play, monkeypatch, pushed)
+        released = threading.Event()
+        real_get = play.get
+
+        def slow_get(token):
+            if pushed:  # after the restore: the re-check's read
+                assert released.wait(10), "never released"
+            return real_get(token)
+
+        play.get = slow_get
+
+        with caplog.at_level(logging.INFO, logger="src.auth.account_deletion"):
+            if route == "self":
+                res = _delete_me(uid)
+            else:
+                admin = _seed(engine, token="acct-admin")
+                with Session(engine) as sess:
+                    user = sess.get(UserInfo, admin)
+                    user.is_admin = True
+                    sess.add(user)
+                    sess.commit()
+                app.dependency_overrides[get_current_user] = lambda: {
+                    "sub": str(admin), "email": "a@x.io", "auth_provider": "local"}
+                res = TestClient(app).delete(f"/api/admin/users/{uid}")
+
+            assert res.status_code == 200, res.text
+            assert len(started) == 1 and started[0].is_alive(), "answered first"
+            assert play.calls("cancel") == [(PRODUCT, PLAY_TOKEN)]
+            released.set()
+            started[0].join(10)
+
+        assert not started[0].is_alive()
+        assert play.calls("cancel") == [(PRODUCT, PLAY_TOKEN)] * 2
+        assert any(r.levelno == logging.WARNING and PLAY_TOKEN[-8:] in r.getMessage()
+                   for r in caplog.records if r.name == "src.auth.account_deletion")
+
+    @staticmethod
+    def _threads_kept(started):
+        def run(target, *args):
+            thread = deletion._start_daemon(target, *args)
+            started.append(thread)
+            return thread
+        return run
+
     def test_one_that_stays_cancelled_is_left_alone(self, engine, caplog):
         uid = _seed(engine, [_play_row()])
         play = _install_play(engine, uid)
@@ -493,6 +557,25 @@ def test_stripe_refusal_after_play_cancel_says_play_was_cancelled(engine, in_win
     assert "not deleted" in body["detail"]
     assert "nothing was" not in body["detail"]
     assert play.calls("cancel") == [(PRODUCT, PLAY_TOKEN)]
+    assert _everything_present(engine, uid)
+
+
+def test_stripe_refusal_after_a_refused_play_cancel_keeps_its_own_message(engine):
+    """U6R2-2: Google refused the cancel of a purchase that had stopped
+    already — this deletion cancelled nothing at Play, so it must not say so."""
+    uid = _seed(engine, [_play_row(),
+                         {"store": "stripe", "external_id": "sub_1",
+                          "customer_id": "cus_1"}])
+    play = _install_play(engine, uid)
+    play.fail_cancel = play_store.InvalidPurchase("subscriptions.cancel: HTTP 400")
+    set_gateway(_StripeDown())
+
+    res = _delete_me(uid)
+
+    assert res.status_code == 502
+    assert res.json()["code"] == "subscription_cancel_failed"
+    assert "Google Play" not in res.json()["detail"]
+    assert "nothing was removed" in res.json()["detail"]
     assert _everything_present(engine, uid)
 
 

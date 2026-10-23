@@ -13,7 +13,9 @@ enforce it). On-disk files live under ``data/users/{id}/`` and must be purged
 from __future__ import annotations
 
 import shutil
+import threading
 import time
+from dataclasses import dataclass, field
 
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -195,7 +197,21 @@ def cancel_live_subscription(sess: Session, user_info_id: int) -> list[str]:
         ) from exc
 
 
-def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[tuple[str, str]]:
+@dataclass(frozen=True)
+class PlayCancellation:
+    """What :func:`cancel_play_subscriptions` did.
+
+    ``purchases``: the ``(token, product id)`` of each purchase settled, for
+    :func:`recheck_play_cancellations` once the account is gone.
+    ``went_through``: at least one cancel was accepted by Google — not only
+    refused for a purchase that had stopped already (U6R2-2).
+    """
+
+    purchases: list[tuple[str, str]] = field(default_factory=list)
+    went_through: bool = False
+
+
+def cancel_play_subscriptions(sess: Session, user_info_id: int) -> PlayCancellation:
     """Stop every Play subscription of the account that may still renew (#581, D12).
 
     Like :func:`cancel_live_subscription`: before the account lock and before
@@ -203,8 +219,7 @@ def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[tuple[st
     :class:`AccountDeletionRefused` — 502 ``subscription_cancel_failed`` when
     Google could not cancel one, 409 ``billing_unavailable`` when this server
     no longer sells through Play — so the account is left as it was and the
-    user can retry. Returns the ``(token, product id)`` of each purchase it
-    cancelled, for :func:`recheck_play_cancellations` once the account is gone.
+    user can retry. Returns what it did (:class:`PlayCancellation`).
 
     Google's cancel stops renewal; the period already paid for runs out. Our
     cached status decides which rows are asked about: every one that is not
@@ -223,7 +238,7 @@ def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[tuple[st
     live = [(r.external_id, r.product_id) for r in rows
             if (r.status or "") not in _ENDED_SUBSCRIPTION_STATUSES]
     if not live:
-        return []
+        return PlayCancellation()
     if not play_store.configured():
         # 409, as for Stripe without a gateway: retrying will not help.
         _log.warning(
@@ -249,6 +264,7 @@ def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[tuple[st
         _log.error("Deletion of account %s refused: %s", user_info_id, exc)
         raise refused from exc
     cancelled = []
+    went_through = False
     for token, product_id in live:
         try:
             client.cancel(product_id, token)
@@ -261,10 +277,25 @@ def cancel_play_subscriptions(sess: Session, user_info_id: int) -> list[tuple[st
                       "refused (%s), but it will not renew", user_info_id,
                       token[-8:], exc)
         else:
+            went_through = True
             _log.info("Deletion of account %s: Play subscription %s cancelled",
                       user_info_id, token[-8:])
         cancelled.append((token, product_id))
-    return cancelled
+    return PlayCancellation(cancelled, went_through)
+
+
+def _start_daemon(target, *args) -> threading.Thread:
+    """Run ``target(*args)`` on a daemon thread; return the thread."""
+    thread = threading.Thread(target=target, args=args, daemon=True,
+                              name="play-recheck")
+    thread.start()
+    return thread
+
+
+#: How :func:`delete_user_and_data` runs the re-check after its commit (U6R2-1):
+#: off the request thread, so a slow Google cannot make a deletion that is done
+#: look failed to the app. Tests swap it to run the re-check in line.
+run_recheck = _start_daemon
 
 
 def recheck_play_cancellations(user_info_id: int,
@@ -638,12 +669,12 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     now = time.time()
     # Play first: its cancel only stops renewal, so a Stripe step refusing
     # afterwards leaves less undone than the other way round.
-    play_cancelled = cancel_play_subscriptions(sess, user_info_id)
+    play = cancel_play_subscriptions(sess, user_info_id)
     try:
         record_deletion_withdrawal(sess, user_info_id, now)
         cancel_live_subscription(sess, user_info_id)
     except AccountDeletionRefused as exc:
-        if not play_cancelled or exc.code not in _REFUSED_AFTER_PLAY:
+        if not play.went_through or exc.code not in _REFUSED_AFTER_PLAY:
             raise
         raise AccountDeletionRefused(
             _REFUSED_AFTER_PLAY[exc.code], status_code=exc.status_code,
@@ -949,7 +980,10 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
         deauthorize_strava(user_info_id, *rotated)
     if rotated_apple is not None:
         _revoke_apple(user_info_id, *rotated_apple)
-    recheck_play_cancellations(user_info_id, play_cancelled)
+    # Committed: the account is gone. The re-check calls Google, up to twice
+    # per purchase, so it runs on its own thread; it only logs (U6R2-1).
+    if play.purchases:
+        run_recheck(recheck_play_cancellations, user_info_id, play.purchases)
 
 
 def purge_user_files(user_id: int) -> None:
