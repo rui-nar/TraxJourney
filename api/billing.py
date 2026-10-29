@@ -335,12 +335,17 @@ def _purchase_channels(selling: bool) -> list[str]:
 
 def _subscriptions_out(rows: list[StoreSubscription], governing, now: float
                        ) -> list[SubscriptionOut]:
-    """The subscriptions worth showing: live, or still granting a plan.
+    """The subscriptions worth showing: in force, or still granting a plan.
+
+    In force is wider than live: an ``unpaid`` or ``paused`` subscription
+    grants nothing, but the store still holds it and would refuse a second
+    purchase, so the client must offer to manage it rather than to buy (I1-3).
+    Readers that need "live" filter by status themselves.
 
     The one deciding the plan first, then the most recently updated.
     """
     shown = [r for r in rows
-             if subscription_is_live(r.status or "")
+             if (r.status or "") in subs.IN_FORCE_STATUSES
              or plan_from_subscription(r.plan, r.status, r.current_period_end,
                                        now) != FREE]
     shown.sort(key=lambda r: (r is not governing, -(r.updated_at or 0.0)))
