@@ -394,6 +394,25 @@ def test_notification_does_not_acknowledge_unbound_purchase(engine, play, signer
     assert PURCHASE not in caplog.text
 
 
+@pytest.mark.parametrize("name, level", [
+    ("active", logging.WARNING),            # renewing: may bill a deleted account
+    ("in_grace_period", logging.WARNING),
+    ("canceled_future", logging.INFO),      # will not renew
+    ("expired", logging.INFO),
+])
+def test_unbound_purchase_still_renewing_is_a_warning(engine, play, signer, caplog,
+                                                      name, level):
+    # U6R1-1: not cancelled (it may be another deployment's), but looked at.
+    play.resources[PURCHASE] = _resource(name, account_token="no-such-account")
+    with caplog.at_level(logging.INFO, logger="api.billing_play"):
+        response = _push(signer)
+    assert response.json() == {"received": True, "applied": False}
+    assert play.calls("cancel") == []
+    [record] = [r for r in caplog.records if "matches no account" in r.getMessage()]
+    assert record.levelno == level
+    assert PURCHASE[-8:] in record.getMessage() and PURCHASE not in record.getMessage()
+
+
 def test_notification_updates_the_recorded_row(engine, play, signer):
     play.resources[PURCHASE] = _resource("active", account_token=None)
     assert _buy(uid=2).status_code == 200
