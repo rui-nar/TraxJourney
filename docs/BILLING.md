@@ -1,7 +1,8 @@
 # Billing and tier plans
 
 Issue #121. Four plans — **Free** plus three paid tiers — with payments through
-Stripe.
+Stripe on the web, and through the App Store and Google Play in the mobile apps
+(#581, see [In-app purchase](#in-app-purchase)).
 
 **Self-hosting is not affected.** With no payment provider configured there is
 no billing: the payment endpoints return 404, no paywall exists anywhere in the
@@ -202,14 +203,18 @@ reports the tier you bought.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /api/billing/plans` | none | Plan catalogue for the pricing UI. `purchasable` is true only for a paid plan on a deployment with billing on; the landing page quotes its hosted price from the cheapest purchasable plan and shows none otherwise |
-| `GET /api/billing/me` | user | Plan, limits, usage |
-| `POST /api/billing/checkout` | user | → Stripe Checkout URL; body carries the `plan` to buy |
-| `POST /api/billing/change-plan` | user | → Stripe URL that *moves* a live subscription to another `plan` |
+| `GET /api/billing/plans` | none | Plan catalogue for the pricing UI. `purchasable` is true only for a paid plan on a deployment with billing on; the landing page quotes its hosted price from the cheapest purchasable plan and shows none otherwise. `store_products` names each paid plan's App Store and Play product ids |
+| `GET /api/billing/me` | user | Plan, limits, usage, and the account's subscriptions in every store ([What `/me` adds](#what-me-and-plans-add)) |
+| `POST /api/billing/checkout` | user | → Stripe Checkout URL; body carries the `plan` to buy. 409 `subscribed_elsewhere` while a subscription of another store is live |
+| `POST /api/billing/change-plan` | user | → Stripe URL that *moves* a live subscription to another `plan`. 409 `managed_in_store` when the governing subscription is not Stripe's |
 | `POST /api/billing/portal` | user | → Stripe Customer Portal URL |
 | `GET /api/billing/withdraw` | user | What withdrawing now would refund (estimate, from Stripe) |
 | `POST /api/billing/withdraw` | user | Withdraw: cancel now, refund the unused period (inside 14 days) |
-| `POST /api/billing/webhook` | signature | Provider callbacks |
+| `POST /api/billing/webhook` | signature | Stripe callbacks. The body is read up to 256 KiB, 413 beyond it, before the signature is checked |
+| `POST /api/billing/app-store/transactions` | user | A StoreKit 2 transaction (`{signed_transaction}`): verified, bound to the caller, its status read from the App Store Server API, stored. Answers `/me`. 404 unless the App Store is configured |
+| `POST /api/billing/app-store/notifications` | signed payload | App Store Server Notifications v2. A signal: the subscription's status is read again from the App Store Server API. 404 unless the App Store is configured |
+| `POST /api/billing/play/purchases` | user | A Play purchase (`{product_id, purchase_token}`): read from Google, bound to the caller, stored, acknowledged. Answers `/me`. 404 unless Play is configured |
+| `POST /api/billing/play/notifications` | Pub/Sub OIDC token | Play Real-time Developer Notifications (Pub/Sub push). The named purchase is read again from Google; a bound, unacknowledged one is acknowledged. The body is read up to 64 KiB, 413 beyond it. 404 unless Play is configured |
 | `PUT /api/admin/users/{id}/plan` | admin | Comp an account, or clear a comp |
 | `GET /api/admin/billing/owed-refunds` | admin | Refunds owed that Stripe would not make ([Owed refunds](#owed-refunds)) |
 | `POST /api/admin/billing/owed-refunds/{subscription_id}/settle` | admin | Mark one settled (a tombstone; deleted if the account is gone) |
@@ -232,16 +237,19 @@ that would have allowed it, rather than always pushing the most expensive.
 - `src/billing/trip_days.py` — trip length. The arithmetic is pure; one function
   reads the database and does nothing else.
 - `src/billing/entitlements.py` — which plan is in force, and the quota checks.
-  `plan_from_subscription` is pure; the `ensure_*` helpers raise `QuotaExceeded`,
+  The plan comes from the account's `store_subscription` rows
+  ([Which row governs](#which-row-governs)). `plan_from_subscription` is pure; the `ensure_*` helpers raise `QuotaExceeded`,
   which `api/router.py` maps to 402.
 - `src/billing/webhook_events.py` — provider event → state. Pure, so every rule
   is tested against recorded payloads with no network. Which tier a subscription
   grants is read off the payload's price (`lookup_key`, then `metadata.plan`)
   rather than compared against configured ids, so it resolves correctly even for
   an account whose price ids were never configured here.
-- `src/billing/subscriptions.py` — applies those updates idempotently. Stripe
-  delivers at least once and out of order; a repeated event id is dropped, and
-  an event older than the last applied one cannot move state backwards.
+- `src/billing/subscriptions.py` — applies those updates idempotently, to the
+  row of the subscription they name. Stripe delivers at least once and out of
+  order; a repeated event id is dropped, and an event older than the last
+  applied one *of that row* cannot move state backwards. The stores' states
+  are applied by the same code (`apply_store_state`).
   Schedule events are only a signal: the webhook re-reads the subscription's
   current schedule from Stripe (`gateway.pending_change`) outside the account
   lock, noting when the read started, and `apply_pending_change` keeps the
@@ -250,6 +258,14 @@ that would have allowed it, rather than always pushing the most expensive.
   alone, and `entitlements.pending_to_show` hides it when it is reported once
   its date has passed or the plan already matches. Neither shares the
   subscription events' ordering guards.
+- `src/billing/app_store.py`, `app_store_events.py` — the App Store: Apple's
+  `app-store-server-library` checks a signed payload up to Apple's root
+  (vendored in `src/billing/certs/`) and calls the App Store Server API;
+  `app_store_events.py` translates a status into a row's state. Pure apart from
+  the first.
+- `src/billing/play_store.py`, `play_events.py` — Google Play: the Android
+  Publisher calls (read, acknowledge, cancel), the Pub/Sub push token check,
+  and the pure translation of a purchase into a row's state.
 - `src/billing/stripe_gateway.py` — the only module that imports the Stripe SDK,
   lazily, so a self-hosted instance never loads it. `resolve_price_id` turns a
   plan into a price id by lookup key, cached for ten minutes — long enough to
@@ -290,8 +306,8 @@ rather than in a dashboard toggle nobody can diff.
 
 **A scheduled change is not the plan in force.** Stripe records it as a
 subscription *schedule*, and the subscription keeps reporting the old tier until
-the phase runs. `Subscription.pending_plan` / `pending_plan_at` mirror that,
-stored beside `plan` rather than in it — writing it into `plan` would downgrade
+the phase runs. The subscription's row (`store_subscription.pending_plan` /
+`pending_plan_at`) mirrors that, stored beside `plan` rather than in it — writing it into `plan` would downgrade
 the account the moment they asked, which is the opposite of what they were
 promised. `/api/billing/me` reports both, and the app says "Switching to Tier 1
 on 3 September" instead of looking untouched.
@@ -307,20 +323,49 @@ opens a retry window at Stripe, and cutting access off on day one of it loses
 customers who only need to update a card. A cancelled subscription keeps the
 plan until `current_period_end`: they paid for that time.
 
-An admin comp (`admin_override_plan`) is stored *beside* provider state, not on
-top of it, so a webhook can never silently wipe it. It accepts any plan id, so
+An admin comp (`admin_override_plan`, on the account's `subscription` row) is
+stored *beside* provider state, not on top of it, so a webhook can never silently wipe it. It accepts any plan id, so
 it doubles as the fix for a mis-mapped price.
 
 ### Deleting an account
 
 Both deletion routes (`DELETE /api/auth/me` and the admin's
-`DELETE /api/admin/users/{id}`) stop billing at Stripe **before** removing any
-row (issue #429, `cancel_live_subscription` in `src/auth/account_deletion.py`):
+`DELETE /api/admin/users/{id}`) stop billing at Stripe and Google Play
+**before** removing any row (issue #429, `cancel_live_subscription` and
+`cancel_play_subscriptions` in `src/auth/account_deletion.py`; #581, D12):
 
+- **Google Play is cancelled first**, then Stripe: Play's cancel only stops
+  renewal, so a Stripe step refusing afterwards leaves less undone than the
+  other way round. Every Play row that is not over (a cancelled one included,
+  since the user may have restored it in the Play Store) is cancelled with
+  `purchases.subscriptions.cancel`. A cancel Google refuses is checked by
+  reading the purchase again: one that will not renew by now is success. A
+  failure refuses the deletion with **502** `subscription_cancel_failed`, with
+  **409** `billing_unavailable` when this server no longer has Play configured
+  (see below). When a Stripe step then refuses after a Play cancel went
+  through, the message says the Play subscription was cancelled. Google's
+  cancel ends renewal, not the paid period: Play keeps the plan until it runs
+  out, and the account is gone by then;
+- **after the commit**, a background thread reads each cancelled Play
+  purchase again (`recheck_play_cancellations`). One the user restored in the
+  Play Store in the meantime is cancelled again, and logged at **WARNING**
+  (`renews again after the deletion's cancel`). It never raises and does not
+  delay the response: a failure is logged at ERROR with the order id, for the
+  owner to cancel in the Play Console. A Play push for a purchase that matches
+  no account and will renew is logged at WARNING too;
+- **the App Store cannot be cancelled by the server.** The deletion goes
+  ahead and the subscription keeps renewing until the user cancels it in the
+  App Store. The delete dialog says so beforehand: on iOS with a **Manage
+  subscription** button, as text elsewhere; on Android the dialog warns that
+  the Play subscription is cancelled with the account and must not be
+  restored. Later notifications for the subscription match no account and are
+  logged at INFO;
 - when the account has a Stripe customer, Stripe is asked rather than our
   cached row: the customer's open checkout sessions are expired, then every
   subscription that has not ended is cancelled **immediately**, not at period
-  end. The customer itself is kept — its invoices are the accounting record;
+  end. Every customer the account has counts: the account row's and that of
+  each Stripe row. The customer itself is kept — its invoices are the
+  accounting record;
 - a row with no customer falls back to its stored subscription id;
 - inside the current contract's [withdrawal window](#refunds-and-withdrawal),
   the deletion is a withdrawal: it is recorded on the refund ledger *before*
@@ -333,7 +378,8 @@ row (issue #429, `cancel_live_subscription` in `src/auth/account_deletion.py`):
 - if the withdrawal cannot be recorded, the cancellation fails, or a refund
   fails transiently, the deletion is refused with **502**; with **409** `refund_in_progress` while a withdrawal
   is refunding the same subscription; and with **409** when a subscription may
-  still bill but this deployment has no gateway configured. Nothing is deleted
+  still bill but this deployment has no gateway configured (Stripe) or no Play
+  configuration (a Play row). Nothing is deleted
   in any of these cases, and retrying is safe: the retry finds the ledger row
   and refunds once, also after the deadline — a withdrawal recorded before a
   failed cancellation included.
@@ -347,7 +393,10 @@ row (issue #429, `cancel_live_subscription` in `src/auth/account_deletion.py`):
   the account's write lock and re-reads the billing row. It refuses with
   **409** `billing_changed` (rolling back; the retry cancels it) only when the
   change could leave something billing: a new customer (a first purchase
-  completing), or a subscription whose new status can still bill. The
+  completing), or a subscription row that appeared or whose new status can
+  still bill. It compares the set of `(store, external_id, status)` rows and
+  the customer ids; a Play subscription that will not renew is what the
+  deletion's own cancel leaves there, so it is no reason to refuse. The
   `customer.subscription.deleted` its own cancellation triggers is not a
   reason to refuse. If a concurrent deletion of the same account got the lock
   first, the second one finds the account gone and reports success.
@@ -373,8 +422,10 @@ subscription of it was left running, would name that newcomer.
 #### When deletion is refused with 409 "billing is not configured here"
 
 The account's cached subscription status says it may still bill, but this
-deployment has no Stripe keys, so it cannot ask Stripe or cancel anything.
-This happens when billing was switched off after the account subscribed.
+deployment cannot ask the provider or cancel anything: it has no Stripe keys
+(a Stripe row), or no Google Play configuration (a Play row, code
+`billing_unavailable`). This happens when billing, or Play, was switched off
+after the account subscribed.
 There is deliberately no force-delete: the one safe way out is to confirm at
 Stripe that nothing bills any more, then record that here. A user deleting
 their own account is only told to contact the administrator; the admin panel's
@@ -405,6 +456,22 @@ refusal and a server-log warning point here.
 
 4. Delete the account again. With a customer on record and a status that
    has ended, deletion no longer needs the gateway.
+
+**A live Play subscription.** If the refusal names a Play subscription (the
+server log says `Play subscriptions … may still renew and Google Play billing
+is not configured`), the server cannot cancel it. Either restore the Play
+configuration for the deletion (set the four `GOOGLE_*` variables and
+`BILLING_ENABLED`, restart, delete again: the server then cancels it itself),
+or cancel it by hand and record that:
+
+1. In the Play Console (Orders), find the subscription by the last 8
+   characters of its purchase token, which the log line shows, and cancel it.
+2. Record it as in step 3 above (back up the database first), with
+   `store = 'play'` in place of `store = 'stripe'`.
+3. Delete the account again.
+
+An **App Store** row never blocks a deletion: the server cannot cancel it,
+whatever its status. Ask the user to cancel it in the App Store.
 
 ## Refunds and withdrawal
 
@@ -832,12 +899,326 @@ provider redirects the *browser* back to it by URL, with
   unconditional `context.pop()` on the back arrow is a silent no-op. Both
   screens fall back to `context.go('/')`.
 
+## In-app purchase
+
+Issues #581 and #482. The mobile apps sell the same three plans through the
+App Store and Google Play, with the server verifying every purchase itself (no
+RevenueCat). Stripe stays the web's seller. The model is the same in all three
+stores: **one row per subscription, and the plan in force comes from the rows.**
+
+A store whose configuration is missing is not offered: its endpoints answer 404
+and `/me` leaves it out of `purchase_channels`. With all three unset nothing
+changes for a self-hoster.
+
+### One row per subscription
+
+`store_subscription` holds one row per (store, subscription), unique on
+`(store, external_id)`:
+
+| Column | Meaning |
+|---|---|
+| `store` | `stripe`, `app_store` or `play` |
+| `external_id` | Stripe subscription id; Apple `originalTransactionId`; Play purchase token |
+| `customer_id` | Stripe customer id; "" for the app stores |
+| `product_id` | Stripe price lookup key, or the store product id |
+| `plan`, `status`, `current_period_end`, `cancel_at_period_end` | what that store last reported, in Stripe's status vocabulary |
+| `pending_plan`, `pending_plan_at` | a change agreed now and applied later |
+| `last_event_id`, `last_event_at` | the ordering guard, **per row** |
+| `environment` | `production` or `sandbox` for the app stores, "" for Stripe |
+
+`subscription` keeps what belongs to the account: the Stripe customer
+(`provider_customer_id`), `admin_override_plan`, the contract and consent
+fields, and `store_account_token`. It no longer holds a plan or a status.
+
+Ordering is per row, so an event is compared only with the row of its own
+subscription; a live event never takes over another subscription's row and an
+ending one never touches another row. This is what fixed #482, where a second
+Stripe subscription took over the one tracked row and the first one's state was
+lost. The ordering time is Stripe's event `created`; the App Store's
+`signedDate`; and, for Play, the time taken just before the read of the purchase
+whose answer is applied. An event is applied when its time is at least the row's.
+
+### Which row governs
+
+`entitlements.governing_row` picks one, purely:
+
+1. among the rows whose plan is not Free, the highest tier, then the latest
+   `current_period_end`, then the latest `updated_at`;
+2. if none grants a plan, the most recently updated row, so `/me` can still say
+   "canceled";
+3. no rows: none.
+
+The plan in force is `admin_override_plan` if set, else the governing row's plan,
+else Free. Two rows granting at once is not an error: the user gets the better
+plan, and the app says so ([Two subscriptions](#two-subscriptions)).
+
+### Status mapping
+
+Store states are mapped onto Stripe's statuses on the way in, so the grace,
+cancellation and deletion rules above work on every row. A state not in the table
+is logged at WARNING and not applied.
+
+| App Store (`status`) | Play (`subscriptionState`) | Stored status | Grants until |
+|---|---|---|---|
+| 1 Active | `ACTIVE` | `active` | renews |
+| 1 Active, auto-renew off | `CANCELED`, expiry in the future | `active`, `cancel_at_period_end` | `expiresDate` / `expiryTime` |
+| 4 Billing grace period | `IN_GRACE_PERIOD` | `past_due` | grace end / expiry |
+| 3 Billing retry | `ON_HOLD` | `unpaid` | no longer (period already ended) |
+| — | `PAUSED` | `paused` | no longer |
+| 2 Expired | `EXPIRED`, or `CANCELED` with expiry past | `canceled` | `current_period_end`, already past |
+| 5 Revoked (refund, Family Sharing loss) | revoked (`EXPIRED` after `SUBSCRIPTION_REVOKED`) | `canceled` | `current_period_end` = revocation time |
+| — | `PENDING` | `incomplete` | no |
+| — | `PENDING_PURCHASE_CANCELED` | `incomplete_expired` | no |
+
+### Product ids
+
+Ours, fixed, and the same in every environment, like the Stripe lookup keys, so
+no id is copied into configuration (`store_product_id` and
+`plan_for_store_product` in `src/billing/plans.py`):
+
+| Plan | App Store | Google Play |
+|---|---|---|
+| Tier 1 | `traxjourney.tier_1.monthly` | subscription `traxjourney.tier_1`, base plan `monthly` |
+| Tier 2 | `traxjourney.tier_2.monthly` | subscription `traxjourney.tier_2`, base plan `monthly` |
+| Tier 3 | `traxjourney.tier_3.monthly` | subscription `traxjourney.tier_3`, base plan `monthly` |
+
+All three App Store products sit in one subscription group, tier 3 ranked highest,
+so Apple applies an upgrade at once and a downgrade at renewal itself. On Play, a
+tier change uses `CHARGE_PRORATED_PRICE` up and `DEFERRED` down. An unknown
+product grants Tier 1 and logs a WARNING, as an unknown Stripe price does.
+`GET /api/billing/plans` reports them as `store_products`.
+
+### The App Store
+
+`POST /api/billing/app-store/transactions` takes the StoreKit 2 transaction as
+the JWS the device received. Apple's `app-store-server-library` verifies its
+certificate chain against Apple's root certificates (vendored in
+`src/billing/certs/`) and the signature. The server then asks the App Store
+Server API for the subscription's status and stores **that**, never the payload
+as sent.
+
+- Sandbox and production are both accepted (Apple's reviewers and TestFlight buy
+  in the sandbox, against the production server); a payload is checked as
+  production first, then as sandbox, and the row records which.
+- `POST /api/billing/app-store/notifications` (Server Notifications v2) is a
+  **signal**: the notification names a transaction, which can be an earlier
+  period of a tier the user has since left, so the subscription's status is read
+  again from the Server API and that is stored.
+- A payload that fails verification (forged, another bundle, malformed) answers
+  **400**. A check that cannot be completed, because Apple is unreachable or the
+  certificate revocation (OCSP) check went unanswered, answers **502**, which the
+  app and Apple retry; it never verifies, and is not logged as a refusal.
+- A notification that matches no account (bought before the app sent it here, or
+  of an account since deleted) is logged at INFO and answered 200.
+
+### Google Play
+
+`POST /api/billing/play/purchases` reads the purchase from Google
+(`purchases.subscriptionsv2.get`), binds it to the caller, stores it, and
+acknowledges it. The Android Publisher calls are plain HTTPS with the service
+account (`google-auth` and `requests`).
+
+- `POST /api/billing/play/notifications` is Pub/Sub's push. The OIDC token is
+  checked first (signature, audience, the service-account email, verified); a
+  failure is **401**. The body is read up to 64 KiB, **413** beyond it, before
+  anything is authenticated. The purchase the notification names is **read again
+  from Google**, and that is stored.
+- **Acknowledgement is done on both routes.** A purchase not acknowledged within
+  three days is refunded by Google, so the server acknowledges a bound pending
+  purchase on the push as well, in case the app was killed after paying. When
+  Google refuses an acknowledgement (the other route got there first), the
+  purchase is read again: already acknowledged is success; still pending answers
+  **502** and is retried.
+- A purchase that no longer exists at Google is logged and answered 200. One that
+  matches no account and is still renewing is logged at **WARNING** (it may bill
+  a deleted account; see [Deleting an account](#deleting-an-account)); otherwise
+  at INFO.
+- Errors on the client route: 400 for a purchase Google does not know, 502 when
+  Google cannot be reached (the app keeps the purchase unfinished and retries).
+
+### Account binding
+
+Each account has `store_account_token`, a random UUID (with hyphens, which
+StoreKit requires) that is not derived from the account id. `/me` reports it,
+creating the account's `subscription` row first if there is none, so every
+account has one before its first purchase. The app passes it as
+`applicationUserName`, which becomes `appAccountToken` on iOS and
+`obfuscatedAccountId` on Play. When a purchase is verified:
+
+- token owned by **another existing account** → **409** `owned_by_other_account`,
+  nothing written;
+- token of no account (deleted), the caller's, or absent (a restore of an older
+  purchase) → bound to the caller, unless a row for that `(store, external_id)`
+  already belongs to another account, which is also 409;
+- a row already bound to the caller is updated.
+
+Notifications find their row by `(store, external_id)`, then by token.
+
+### What `/me` and `/plans` add
+
+All additive. `GET /api/billing/me` adds:
+
+- `store`: the governing row's store, or "";
+- `subscriptions`: every row that is live or still grants a plan, each with
+  `store`, `plan`, `plan_name`, `status`, `current_period_end`,
+  `cancel_at_period_end`, `pending_plan`, `pending_plan_at` and `product_id`;
+- `duplicate`: [Two subscriptions](#two-subscriptions);
+- `purchase_channels`: the stores this server can verify right now, a subset of
+  `["stripe", "app_store", "play"]`;
+- `store_account_token`: above, "" when billing is off;
+- `portal_available`: true when the account has a Stripe customer **and** at least
+  one Stripe row, live or ended. A customer alone is not enough: checkout creates
+  it before the first session, so an abandoned checkout leaves one with nothing
+  behind it. The web's **Manage billing** is keyed on this; iOS and Android never
+  show it.
+
+A pending tier change is shown only while its date is in the future and its tier
+differs from the plan now in force (`pending_to_show`).
+
+### Two subscriptions
+
+A purchase a store has already charged is never refused for being a duplicate:
+the money is taken, so the server records it, logs a WARNING, and `/me` reports
+`duplicate: true` with every subscription. The plan page and the Settings card
+show a banner (you are paying twice, here is where each is managed). `duplicate`
+counts live rows that will renew (live and not `cancel_at_period_end`), so one the
+user has already cancelled stops showing.
+
+Prevention:
+
+- `/checkout` answers 409 `subscribed_elsewhere` (with `store`) while a row of
+  another store is live; a live Stripe row keeps its own 409.
+- Every checkout has its Stripe customer before the first session. `/checkout`
+  creates it at Stripe outside the lock when there is none (idempotency key
+  `traxjourney-customer-<user_info_id>`, so two tabs get the same one) and stores
+  it under the lock; every session is created with `customer=`.
+- `/checkout` then expires that customer's open checkout sessions before opening
+  a new one, so a second tab's page dies instead of becoming a second
+  subscription (#482).
+- The mobile plan page offers no purchase while `/me` reports a live subscription
+  in any store.
+
+### Who manages what
+
+A subscription is managed in the store that sold it. Nothing links to another
+store.
+
+- `/change-plan` answers 409 `managed_in_store` (with `store`) when the governing
+  live row is not Stripe's. `/portal` still opens for an account with a Stripe
+  customer, so the invoices of an earlier Stripe subscription stay reachable.
+- A plan sold by the store of the device the app runs on gets **Manage
+  subscription**, which opens that store's own page
+  (`https://apps.apple.com/account/subscriptions`, or
+  `https://play.google.com/store/account/subscriptions?sku=<product>&package=<package>`).
+- A plan sold by another store is described in text only ("Your plan is managed on
+  the web. Sign in at traxjourney.com to change it.", "…in the App Store on your
+  iPhone or iPad.", "…in Google Play on your Android device."). The web does the
+  same for a store plan, with no Stripe change or cancel button.
+- Every surface that starts a store purchase shows the disclosure App Review
+  (3.1.2) and Play ask for: plan name, monthly length, the store's own price per
+  period, that it renews until cancelled and how to cancel, and links to `/terms`
+  and `/privacy`. Prices shown are the store's localized price, never
+  `price_label`.
+
+### The client's purchase flow
+
+The Flutter `in_app_purchase` plugin, with StoreKit 2 on iOS so the transaction is
+a JWS. The purchase stream is listened to from app start, so an unfinished
+purchase is delivered again and re-sent; on Android the client also queries past
+purchases at start and re-sends any not yet acknowledged. A purchase is completed
+only after the server answered 200, or 409 `owned_by_other_account` (it will never
+succeed, and an unfinished one comes back on every launch). **Restore purchases**
+is on the plan page (Apple requires it). iOS 15 is the minimum, see
+[IOS.md](IOS.md).
+
+### Refunds and withdrawal for store purchases
+
+Apple and Google are the seller of record for in-app purchases, and their refund
+and withdrawal processes apply. The withdrawal button and the refund ledger above
+stay Stripe-only, and a contract is still a Stripe contract, judged among the
+customer's Stripe subscriptions. A store refund arrives as a revocation (status
+mapping above) and ends the plan at that moment. `legal/terms.html` states this in
+the customer's words (a draft, awaiting the owner's approval).
+
+### Downgrading the migration
+
+Migration `9be3e89ea3b6` creates `store_subscription` and moves the plan columns
+into it. Its downgrade copies the Stripe rows back into `subscription` (the
+governing one per account) and **loses the App Store and Play rows**: the older
+schema has nowhere to keep them, so an account that only held a store
+subscription falls back to Free. Take a backup before downgrading past it, and do
+not do it after the apps have sold anything.
+
+### Owner steps
+
+Do these before the first store release. Set the environment variables on both
+validation and production unless stated otherwise (all are runtime variables, in
+`.env.example`).
+
+**App Store Connect**
+
+1. Create a subscription group and three auto-renewable subscriptions with the
+   product ids above, ranked tier 3 highest. Set **Family Sharing off** on each.
+   Prices: the same nominal price as Stripe, per currency.
+2. Users and Access, Integrations, In-App Purchase: create a key. Note its key id
+   and the issuer id; download the `.p8` (once only). Set `APPLE_IAP_KEY_ID`,
+   `APPLE_IAP_ISSUER_ID` and `APPLE_IAP_PRIVATE_KEY` (the file on one line, each
+   newline written `\n`). Set `APPLE_APP_APPLE_ID` to the app's Apple ID (App
+   Information); the bundle id is `APPLE_BUNDLE_ID`, as for Sign in with Apple.
+3. App Information, App Store Server Notifications: set the **production** URL and
+   the **sandbox** URL, both version 2, to
+   `https://<host>/api/billing/app-store/notifications`. Apple's sandbox
+   notifications go to the sandbox URL, so point it at the deployment that
+   should verify sandbox purchases (validation).
+4. Join the App Store Small Business Program (the owner's decision, no code).
+
+**Google Play Console**
+
+1. Create three subscriptions `traxjourney.tier_1` to `tier_3`, each with one base
+   plan `monthly`, auto-renewing. Set the prices (and the 15% fee tier, the
+   owner's decision).
+2. Create a Google Cloud service account and grant it in Play Console (Users and
+   permissions) the financial permissions: view financial data, and manage orders
+   and subscriptions. Put its JSON key in `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` and
+   the app's id in `GOOGLE_PLAY_PACKAGE_NAME`.
+3. Monetization setup: create a Pub/Sub topic and give it to Play as the
+   real-time developer notifications topic (Google's publisher account
+   `google-play-developer-notifications@system.gserviceaccount.com` needs the
+   Pub/Sub Publisher role on it). Then create a **push subscription** on the topic:
+   - endpoint `https://traxjourney.com/api/billing/play/notifications`;
+   - authentication on, with a service account of your choice: its email is
+     `GOOGLE_PUBSUB_SERVICE_ACCOUNT`, and the audience you set on the
+     subscription is `GOOGLE_PUBSUB_AUDIENCE` (use the endpoint URL);
+   - **acknowledgement deadline 60 s**. The default is 10 s, shorter than a slow
+     Google read, and Pub/Sub would deliver again while the first handler runs.
+4. **Only production subscribes to the notification topic.** A Play app has one
+   topic; if validation subscribed as well, each deployment would log a WARNING
+   for the other's renewing purchases and bury the real one. Validation verifies
+   purchases through the app's own call (`/play/purchases`) only. Play counts as
+   configured only with all four `GOOGLE_*` variables, so set them on validation
+   too (with values of its own for the two `GOOGLE_PUBSUB_*` ones) and create no
+   subscription for it.
+5. Add license testers (Settings, License testing). Their purchases are free,
+   renew on a fast clock and are recorded as `sandbox`.
+
+**Sandbox test script**, per store, on a real device against validation, with
+`BILLING_ENABLED=1` and `/me` checked between steps:
+
+- *iOS* (an App Store Connect sandbox tester, or a TestFlight build): buy Tier 1;
+  `/me` shows it within a notification. Upgrade to Tier 2 (immediate), downgrade to
+  Tier 1 (`pending_plan` set, applies at renewal), cancel in the App Store (the
+  plan stays to the period end, `cancel_at_period_end`), restore purchases on a
+  fresh install, and refund through Apple (the plan ends). Buy the same
+  subscription from a second TraxJourney account: 409 `owned_by_other_account`.
+- *Android* (a license tester): the same steps in Google Play. Kill the app after
+  paying and before the server call, and check the purchase is acknowledged on
+  the next launch (production also acknowledges it on the push). Cancel and
+  resubscribe in Play.
+- Both: with a Stripe subscription live the plan page offers no store purchase;
+  with two subscriptions the duplicate banner shows; deleting the account cancels
+  the Play subscription, and the App Store one keeps renewing, as the dialog says.
+
 ## Not in scope yet
 
-- Apple / Google in-app purchase (the App Store requires IAP for digital goods
-  sold inside the iOS app, so mobile currently has no purchase flow). Checkout
-  and plan changes open the provider in an external browser on every platform;
-  the plan page makes them more prominent, which is worth remembering when the
-  iOS build is submitted.
 - Feature gates beyond trip count, storage, trip length and videos.
 - Dunning and receipt emails (Stripe sends its own for now).
