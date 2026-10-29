@@ -399,6 +399,10 @@ class _PlanScreenState extends State<PlanScreen> {
                         ?.copyWith(color: theme.colorScheme.error)),
               ],
               ManagedElsewhereNotes(status: status, platform: platform),
+              if (ownHeldNotice(platform, status) case final held?) ...[
+                const SizedBox(height: 12),
+                Text(held, style: theme.textTheme.bodySmall),
+              ],
               if (manageUrl != null) ...[
                 const SizedBox(height: 20),
                 Align(
@@ -432,7 +436,8 @@ class _PlanScreenState extends State<PlanScreen> {
                   ),
                 ),
               ],
-              if (status.withdrawalOpen) ...[
+              // Stripe's refund: the web only (D9). A store refunds in the store.
+              if (platform == PlanPlatform.web && status.withdrawalOpen) ...[
                 const SizedBox(height: 20),
                 Text(withdrawalNotice(status), style: theme.textTheme.bodySmall),
                 const SizedBox(height: 8),
