@@ -232,6 +232,9 @@ that would have allowed it, rather than always pushing the most expensive.
 
 ## How it holds together
 
+- Every request body, of any content type, is capped before a route runs (larger
+  caps for the upload routes); the store notification routes and the Stripe
+  webhook have their own, tighter caps.
 - `src/billing/plans.py` — the catalogue, the limits, `cheapest_plan_with`, and
   the price lookup keys both the provisioner and the server derive from. Pure.
 - `src/billing/trip_days.py` — trip length. The arithmetic is pure; one function
@@ -1167,9 +1170,11 @@ validation and production unless stated otherwise (all are runtime variables, in
    Information); the bundle id is `APPLE_BUNDLE_ID`, as for Sign in with Apple.
 3. App Information, App Store Server Notifications: set the **production** URL and
    the **sandbox** URL, both version 2, to
-   `https://<host>/api/billing/app-store/notifications`. Apple's sandbox
-   notifications go to the sandbox URL, so point it at the deployment that
-   should verify sandbox purchases (validation).
+   `https://<host>/api/billing/app-store/notifications`, with `<host>` the
+   **production** server for both. App Review and TestFlight buy in the sandbox
+   against the production server, so its sandbox notifications must reach it.
+   Validation receives no App Store notifications and relies on the app's own
+   `/api/billing/app-store/transactions` call, as it does for Play.
 4. Join the App Store Small Business Program (the owner's decision, no code).
 
 **Google Play Console**
@@ -1177,9 +1182,11 @@ validation and production unless stated otherwise (all are runtime variables, in
 1. Create three subscriptions `traxjourney.tier_1` to `tier_3`, each with one base
    plan `monthly`, auto-renewing. Set the prices (and the 15% fee tier, the
    owner's decision).
-2. Create a Google Cloud service account and grant it in Play Console (Users and
-   permissions) the financial permissions: view financial data, and manage orders
-   and subscriptions. Put its JSON key in `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` and
+2. Create a Google Cloud service account. In the Google Cloud project that owns
+   it, enable the **Google Play Android Developer API**. Then, in Play Console
+   (Users and permissions), invite the service account's email and grant it the
+   financial permissions: view financial data, and manage orders and
+   subscriptions. Put its JSON key in `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` and
    the app's id in `GOOGLE_PLAY_PACKAGE_NAME`.
 3. Monetization setup: create a Pub/Sub topic and give it to Play as the
    real-time developer notifications topic (Google's publisher account
@@ -1201,19 +1208,30 @@ validation and production unless stated otherwise (all are runtime variables, in
 5. Add license testers (Settings, License testing). Their purchases are free,
    renew on a fast clock and are recorded as `sandbox`.
 
-**Sandbox test script**, per store, on a real device against validation, with
-`BILLING_ENABLED=1` and `/me` checked between steps:
+**Sandbox test script**, per store, on a real device, with `BILLING_ENABLED=1` and
+`/me` checked between steps. Only production receives store notifications (App
+Store sandbox ones included, Play's topic has one subscriber), so each step names
+the server it runs against. A step that changes the subscription in the store
+and needs the server to hear of it runs against **production**.
 
-- *iOS* (an App Store Connect sandbox tester, or a TestFlight build): buy Tier 1;
-  `/me` shows it within a notification. Upgrade to Tier 2 (immediate), downgrade to
-  Tier 1 (`pending_plan` set, applies at renewal), cancel in the App Store (the
-  plan stays to the period end, `cancel_at_period_end`), restore purchases on a
-  fresh install, and refund through Apple (the plan ends). Buy the same
-  subscription from a second TraxJourney account: 409 `owned_by_other_account`.
-- *Android* (a license tester): the same steps in Google Play. Kill the app after
-  paying and before the server call, and check the purchase is acknowledged on
-  the next launch (production also acknowledges it on the push). Cancel and
-  resubscribe in Play.
+- *iOS* (an App Store Connect sandbox tester, or a TestFlight build):
+  - **Validation** (the app's own transaction call, no notification needed): buy
+    Tier 1 and check `/me` right after; upgrade to Tier 2 (immediate, the app
+    calls the server); restore purchases on a fresh install. Buy the same
+    subscription from a second TraxJourney account: 409 `owned_by_other_account`.
+  - **Production** (these depend on App Store Server Notifications v2, which
+    the sandbox sends to production): downgrade to Tier 1 (`pending_plan` set,
+    applies at renewal), cancel in the App Store (the plan stays to the period
+    end, `cancel_at_period_end`), let the sandbox renewal or expiry run (the
+    plan follows), and refund through Apple (the plan ends).
+- *Android* (a license tester):
+  - **Validation** (the app's own call, `/play/purchases`): buy Tier 1, check
+    `/me`, restore on a fresh install, and the second-account 409. Kill the app
+    after paying and before the server call, and check the purchase is
+    acknowledged on the next launch.
+  - **Production** (Real-time Developer Notifications): check the purchase is
+    also acknowledged on the push, then cancel and resubscribe in Play, let the
+    fast-clock renewal or expiry run, and check `/me` follows each.
 - Both: with a Stripe subscription live the plan page offers no store purchase;
   with two subscriptions the duplicate banner shows; deleting the account cancels
   the Play subscription, and the App Store one keeps renewing, as the dialog says.

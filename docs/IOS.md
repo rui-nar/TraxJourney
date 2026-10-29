@@ -79,7 +79,7 @@ and password e-mails to those users never arrive.
 The app sells the three plans as auto-renewable subscriptions (#581). The server
 verifies each purchase itself; the App Store Connect steps (subscription group,
 three products, Family Sharing off, In-App Purchase key, Server Notifications v2
-URLs for production and sandbox) and the sandbox test script are in
+URLs, both pointing at the production server) and the sandbox test script are in
 [BILLING.md](BILLING.md#in-app-purchase). The key is the server's
 `APPLE_IAP_*` variables, separate from the Sign in with Apple key (A1) and from
 the CI key (A2).
