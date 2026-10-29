@@ -370,3 +370,61 @@ U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the un
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Integrated review, round 1 — 2026-10-29, reviewed at feat/billing-stores 8fcbb072 (diff from origin/main)
+
+### I1-1 — The App Store notifications route buffers an unauthenticated non-JSON body without bound
+- Trigger: an anonymous POST to /api/billing/app-store/notifications with text/plain and an endless body → the process runs out of memory
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-2 — The Stripe withdrawal button shows on iOS and Android
+- Trigger: a web subscriber opens the iOS plan page within 14 days → "Withdraw and get a refund" runs the Stripe withdrawal from the app
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-3 — On-hold and paused store subscriptions vanish from /me.subscriptions
+- Trigger: a store subscriber's payment fails past grace (unpaid/paused) → no Manage subscription button; tiles offer a purchase the store refuses
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports "Could not start the purchase" or a missing Manage button with an unpaid or paused store subscription; logs show a store purchase refused as already owned
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-4 — Mobile tiles and the Play replacement direction use the governing plan
+- Trigger: an admin comp or a Stripe + store duplicate → Android marks the wrong tier current, offers the held product, and sends an upgrade as DEFERRED
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: an admin comps a store subscriber; a user reports a Play upgrade applied only at renewal; R1-6 is revisited
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-5 — Play owner steps omit enabling the Android Publisher API
+- Trigger: the owner follows BILLING.md on a fresh Cloud project → every Publisher read answers 403 → every license-tester purchase 502
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-6 — Definition of done item 3 (real-device sandbox run, both stores) not done
+- Trigger: none in code — an owner action that has not happened yet
+- Scores: trigger=theoretical (triager), impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11) — kept as an open Definition-of-done item owed by the owner
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+Envelope questions raised to the owner: (1) is the unauthenticated-body cap a billing-webhooks policy or app-wide; (2) should Apple's sandbox Server Notifications URL point at production (App Review/TestFlight buy against production) rather than validation.
