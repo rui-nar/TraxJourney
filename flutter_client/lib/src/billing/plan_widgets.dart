@@ -368,6 +368,41 @@ bool _isLiveStatus(String status) =>
 List<StoreSubscriptionInfo> liveSubscriptions(BillingStatus status) =>
     status.subscriptions.where((s) => _isLiveStatus(s.status)).toList();
 
+bool _isInForce(String status) =>
+    _isLiveStatus(status) || status == 'unpaid' || status == 'paused';
+
+/// This device's store's own subscription that is in force: running, or
+/// unpaid / paused (granting nothing but still held there). A running one wins.
+/// Null on the web and when the store sold none.
+StoreSubscriptionInfo? ownInForceSubscription(
+    PlanPlatform platform, BillingStatus? status) {
+  if (status == null || !platform.isMobile) return null;
+  final own = status.subscriptions
+      .where((s) => s.store == platform.store && _isInForce(s.status));
+  return own.where((s) => _isLiveStatus(s.status)).firstOrNull ??
+      own.firstOrNull;
+}
+
+/// The own-store subscription that is in force but not running (unpaid or
+/// paused): fixed in the store, and no purchase or change is offered meanwhile.
+StoreSubscriptionInfo? ownHeldSubscription(
+    PlanPlatform platform, BillingStatus? status) {
+  final own = ownInForceSubscription(platform, status);
+  return own != null && !_isLiveStatus(own.status) ? own : null;
+}
+
+String _storeName(String store) => store == kAppStore ? 'App Store' : 'Google Play';
+
+/// The line above Manage subscription for a held subscription, or null.
+String? ownHeldNotice(PlanPlatform platform, BillingStatus? status) {
+  final held = ownHeldSubscription(platform, status);
+  if (held == null) return null;
+  final where = _storeName(held.store);
+  return held.status == 'paused'
+      ? 'Your subscription is paused in $where'
+      : 'Your payment needs attention in $where';
+}
+
 /// The stores other than this device's whose subscription is running (D8,
 /// D9): while there is one, no purchase is offered here.
 List<String> storesLiveElsewhere(BillingStatus? status, PlanPlatform platform) {
@@ -553,13 +588,16 @@ class _PlanChoicesState extends State<PlanChoices> {
   /// The running subscription of this device's store, the one a tier change
   /// moves.
   StoreSubscriptionInfo? get _ownLive {
-    final status = widget.status;
-    if (status == null) return null;
-    final own =
-        liveSubscriptions(status).where((s) => s.store == _platform.store);
-    return own.where((s) => s.plan == widget.currentPlan).firstOrNull ??
-        own.firstOrNull;
+    final own = ownInForceSubscription(_platform, widget.status);
+    return own != null && _isLiveStatus(own.status) ? own : null;
   }
+
+  /// The tier that is current here. On a phone it is the device store's own
+  /// subscription's plan: `status.plan` can be an admin grant or another
+  /// store's plan.
+  String get _current =>
+      ownInForceSubscription(_platform, widget.status)?.plan ??
+      widget.currentPlan;
 
   Future<void> _startStore(PlanInfo plan, StoreProduct product) async {
     final sync = purchaseSync;
@@ -576,7 +614,7 @@ class _PlanChoicesState extends State<PlanChoices> {
         started = await sync.buy(product, account: status);
       } else {
         final ids = widget.plans.map((p) => p.id).toList();
-        final up = ids.indexOf(plan.id) > ids.indexOf(widget.currentPlan);
+        final up = ids.indexOf(plan.id) > ids.indexOf(_current);
         started = await sync.changeTier(
           product,
           fromProductId: from.productId,
@@ -623,7 +661,8 @@ class _PlanChoicesState extends State<PlanChoices> {
       return Text("Plans can't be bought in this app",
           style: Theme.of(context).textTheme.bodyMedium);
     }
-    final blocked = storesLiveElsewhere(widget.status, _platform).isNotEmpty;
+    final blocked = storesLiveElsewhere(widget.status, _platform).isNotEmpty ||
+        ownHeldSubscription(_platform, widget.status) != null;
     if (channel == PlanChannel.stripe) return _stripe(blocked);
     return _store(context, blocked);
   }
@@ -676,7 +715,7 @@ class _PlanChoicesState extends State<PlanChoices> {
             for (final plan in widget.plans)
               PlanTile(
                 plan: plan,
-                isCurrent: plan.id == widget.currentPlan,
+                isCurrent: plan.id == _current,
                 isRecommended: plan.id == widget.recommendedId,
                 busy: _busy == plan.id,
                 // The store's price, never ours (D13).
@@ -689,7 +728,7 @@ class _PlanChoicesState extends State<PlanChoices> {
                 // subscription), so Free offers nothing here.
                 action: blocked ||
                         plan.isFree ||
-                        plan.id == widget.currentPlan ||
+                        plan.id == _current ||
                         productOf(plan) == null
                     ? null
                     : 'Choose ${plan.name}',

@@ -125,17 +125,20 @@ Map<String, dynamic> _me({
   List<String> channels = const ['stripe'],
   bool duplicate = false,
   bool? portal,
+  String? plan,
+  bool withdrawalOpen = false,
 }) {
   final governing = subs.isEmpty ? null : subs.first;
   return {
     'billing_enabled': true,
     'quotas_enforced': true,
-    'plan': governing?['plan'] ?? 'free',
+    'plan': plan ?? governing?['plan'] ?? 'free',
     'plan_name': governing?['plan_name'] ?? 'Free',
     'status': governing?['status'] ?? 'none',
     'store': governing?['store'] ?? '',
     'subscriptions': subs,
     'duplicate': duplicate,
+    'withdrawal_open': withdrawalOpen,
     'purchase_channels': channels,
     'store_account_token': 'token-1',
     if (portal != null) 'portal_available': portal,
@@ -561,6 +564,106 @@ void main() {
             )));
         expect(find.text('Manage billing'), findsNothing, reason: store);
       }
+    });
+  });
+
+  group('held and own-store subscriptions (I1-2, I1-3, I1-4)', () {
+    testWidgets('withdrawal_button_only_on_web', (tester) async {
+      _as(null);
+      await _pumpPlan(
+          tester,
+          _FakeBilling(_me(
+              subs: [_sub('stripe', 'tier_1')], withdrawalOpen: true)));
+      expect(find.text('Withdraw and get a refund'), findsOneWidget);
+
+      for (final (store, channel) in [(kAppStore, 'app_store'), (kPlay, 'play')]) {
+        _as(_store(store));
+        await _pumpPlan(
+            tester,
+            _FakeBilling(_me(
+              subs: [_sub(store, 'tier_1')],
+              channels: [channel],
+              withdrawalOpen: true,
+            )));
+        expect(find.text('Withdraw and get a refund'), findsNothing,
+            reason: store);
+      }
+    });
+
+    testWidgets('unpaid_own_store_subscription_shows_manage_and_no_purchase',
+        (tester) async {
+      final store = _store(kPlay);
+      _as(store);
+      final opened = <String>[];
+      await _pumpPlan(
+          tester,
+          _FakeBilling(_me(
+            subs: [_sub(kPlay, 'tier_1', status: 'unpaid')],
+            channels: ['play'],
+          )),
+          opened: opened);
+
+      expect(find.text('Your payment needs attention in Google Play'),
+          findsOneWidget);
+      expect(find.textContaining('Choose'), findsNothing);
+      await tester.tap(find.text('Manage subscription'));
+      await tester.pumpAndSettle();
+      expect(opened.single,
+          startsWith('https://play.google.com/store/account/subscriptions'));
+      expect(store.buys, isEmpty);
+    });
+
+    testWidgets('paused_play_subscription_shows_manage_and_no_purchase',
+        (tester) async {
+      final store = _store(kPlay);
+      _as(store);
+      await _pumpPlan(
+          tester,
+          _FakeBilling(_me(
+            subs: [_sub(kPlay, 'tier_1', status: 'paused')],
+            channels: ['play'],
+          )));
+
+      expect(find.text('Your subscription is paused in Google Play'),
+          findsOneWidget);
+      expect(find.text('Manage subscription'), findsOneWidget);
+      expect(find.textContaining('Choose'), findsNothing);
+      expect(store.buys, isEmpty);
+    });
+
+    testWidgets('tiles_follow_own_store_subscription_under_admin_comp',
+        (tester) async {
+      final store = _store(kPlay);
+      _as(store);
+      await _pumpPlan(
+          tester,
+          _FakeBilling(_me(
+            subs: [_sub(kPlay, 'tier_1')],
+            channels: ['play'],
+            plan: 'tier_2',
+          )));
+
+      expect(find.text('Choose Tier 1'), findsNothing);
+      await tester.tap(find.text('Choose Tier 2'));
+      await tester.pumpAndSettle();
+      expect(store.buys.single.fromProductId, 'traxjourney.tier_1');
+      expect(store.buys.single.change, TierChange.upgrade);
+    });
+
+    testWidgets('play_direction_uses_own_subscription_plan', (tester) async {
+      final store = _store(kPlay);
+      _as(store);
+      await _pumpPlan(
+          tester,
+          _FakeBilling(_me(
+            subs: [_sub(kPlay, 'tier_2')],
+            channels: ['play'],
+            plan: 'tier_1',
+          )));
+
+      await tester.tap(find.text('Choose Tier 1'));
+      await tester.pumpAndSettle();
+      expect(store.buys.single.change, TierChange.downgrade);
     });
   });
 }
