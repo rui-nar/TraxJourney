@@ -394,19 +394,19 @@ U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the un
 ### I1-3 — On-hold and paused store subscriptions vanish from /me.subscriptions
 - Trigger: a store subscriber's payment fails past grace (unpaid/paused) → no Manage subscription button; tiles offer a purchase the store refuses
 - Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
-- Decision: Defer (D10)
-- Revisit when: a user reports "Could not start the purchase" or a missing Manage button with an unpaid or paused store subscription; logs show a store purchase refused as already owned
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — unpaid/paused store rows stay in /me; Manage shown, no purchase offered
 - Outcome: open
 
 ### I1-4 — Mobile tiles and the Play replacement direction use the governing plan
 - Trigger: an admin comp or a Stripe + store duplicate → Android marks the wrong tier current, offers the held product, and sends an upgrade as DEFERRED
 - Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
-- Decision: Defer (D10)
-- Revisit when: an admin comps a store subscriber; a user reports a Play upgrade applied only at renewal; R1-6 is revisited
+- Decision: Fix now (override)
+- Revisit when: —
 - Guard: —
-- Override: —
+- Override: user: Fix now — tiles and the Play replacement direction follow the device store's own subscription
 - Outcome: open
 
 ### I1-5 — Play owner steps omit enabling the Android Publisher API
@@ -427,4 +427,4 @@ U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the un
 - Override: —
 - Outcome: open
 
-Envelope questions raised to the owner: (1) is the unauthenticated-body cap a billing-webhooks policy or app-wide; (2) should Apple's sandbox Server Notifications URL point at production (App Review/TestFlight buy against production) rather than validation.
+Envelope questions raised to the owner: (1) is the unauthenticated-body cap a billing-webhooks policy or app-wide; (2) should Apple's sandbox Server Notifications URL point at production (App Review/TestFlight buy against production) rather than validation. User, 2026-10-29: (1) app-wide, in the JSON guard (fix unit F2); (2) production (docs, F5). Fix wave: F2 body cap, F3 /me in-force rows, F4 client (I1-2, I1-3, I1-4), F5 docs (I1-5, Apple sandbox URL).
