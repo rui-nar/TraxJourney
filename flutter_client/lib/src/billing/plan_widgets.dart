@@ -593,11 +593,10 @@ class _PlanChoicesState extends State<PlanChoices> {
   }
 
   /// The tier that is current here. On a phone it is the device store's own
-  /// subscription's plan: `status.plan` can be an admin grant or another
+  /// running subscription's plan (a held, unpaid or paused one grants nothing,
+  /// so it is not "current"; it still blocks buying): `status.plan` can be an admin grant or another
   /// store's plan.
-  String get _current =>
-      ownInForceSubscription(_platform, widget.status)?.plan ??
-      widget.currentPlan;
+  String get _current => _ownLive?.plan ?? widget.currentPlan;
 
   Future<void> _startStore(PlanInfo plan, StoreProduct product) async {
     final sync = purchaseSync;

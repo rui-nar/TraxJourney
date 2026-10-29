@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/billing/billing_section.dart';
 import 'package:traxjourney_client/src/billing/billing_service.dart';
 import 'package:traxjourney_client/src/billing/plan_screen.dart';
+import 'package:traxjourney_client/src/billing/plan_widgets.dart';
 import 'package:traxjourney_client/src/billing/purchase_sync.dart';
 import 'package:traxjourney_client/src/billing/store_purchases.dart';
 import 'package:traxjourney_client/src/billing/upgrade_sheet.dart';
@@ -664,6 +665,29 @@ void main() {
       await tester.tap(find.text('Choose Tier 1'));
       await tester.pumpAndSettle();
       expect(store.buys.single.change, TierChange.downgrade);
+    });
+
+    testWidgets('held_tier_is_not_labelled_current_plan', (tester) async {
+      for (final held in ['paused', 'unpaid']) {
+        final store = _store(kPlay);
+        _as(store);
+        await _pumpPlan(
+            tester,
+            _FakeBilling(_me(
+              subs: [_sub(kPlay, 'tier_2', status: held)],
+              channels: ['play'],
+              plan: 'free',
+            )));
+
+        // Only the Free tile is current; the held tier is not, and cannot be
+        // bought.
+        expect(find.text('Current plan'), findsOneWidget, reason: held);
+        final tiles = tester.widgetList<PlanTile>(find.byType(PlanTile));
+        expect([for (final t in tiles) if (t.isCurrent) t.plan.id], ['free'],
+            reason: held);
+        expect(find.textContaining('Choose'), findsNothing, reason: held);
+        expect(store.buys, isEmpty);
+      }
     });
   });
 }
