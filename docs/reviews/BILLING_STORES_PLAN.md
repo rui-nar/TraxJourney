@@ -441,3 +441,5 @@ I1-1..I1-5 confirmed closed; the app-wide body cap (F2) raised no finding.
 - Guard: —
 - Override: —
 - Outcome: open
+
+User, 2026-10-29: approved as triaged. Fix unit F6 (client, Sonnet; continues F4's implementer).
