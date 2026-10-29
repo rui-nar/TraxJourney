@@ -267,7 +267,9 @@ Owner steps, in the Play and Google Cloud consoles:
    topic and its push subscription (OIDC authentication, **acknowledgement
    deadline 60 s**, production only), and license testers. Every step, the
    environment variables and the sandbox test script are in
-   [BILLING.md](BILLING.md#in-app-purchase). The service account is the
+   [BILLING.md](BILLING.md#in-app-purchase), including enabling the Google Play
+   Android Developer API in the service account's Cloud project before granting
+   it access in Play Console. The service account is the
    server's (`GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`), separate from the CI upload one
    in step 2.
 5. **Closed test.** Recruit 12 or more closed testers early; the 14-day closed

@@ -232,6 +232,9 @@ that would have allowed it, rather than always pushing the most expensive.
 
 ## How it holds together
 
+- Every request body, of any content type, is capped before a route runs (larger
+  caps for the upload routes); the store notification routes and the Stripe
+  webhook have their own, tighter caps.
 - `src/billing/plans.py` — the catalogue, the limits, `cheapest_plan_with`, and
   the price lookup keys both the provisioner and the server derive from. Pure.
 - `src/billing/trip_days.py` — trip length. The arithmetic is pure; one function
@@ -1167,9 +1170,11 @@ validation and production unless stated otherwise (all are runtime variables, in
    Information); the bundle id is `APPLE_BUNDLE_ID`, as for Sign in with Apple.
 3. App Information, App Store Server Notifications: set the **production** URL and
    the **sandbox** URL, both version 2, to
-   `https://<host>/api/billing/app-store/notifications`. Apple's sandbox
-   notifications go to the sandbox URL, so point it at the deployment that
-   should verify sandbox purchases (validation).
+   `https://<host>/api/billing/app-store/notifications`, with `<host>` the
+   **production** server for both. App Review and TestFlight buy in the sandbox
+   against the production server, so its sandbox notifications must reach it.
+   Validation receives no App Store notifications and relies on the app's own
+   `/api/billing/app-store/transactions` call, as it does for Play.
 4. Join the App Store Small Business Program (the owner's decision, no code).
 
 **Google Play Console**
@@ -1177,9 +1182,11 @@ validation and production unless stated otherwise (all are runtime variables, in
 1. Create three subscriptions `traxjourney.tier_1` to `tier_3`, each with one base
    plan `monthly`, auto-renewing. Set the prices (and the 15% fee tier, the
    owner's decision).
-2. Create a Google Cloud service account and grant it in Play Console (Users and
-   permissions) the financial permissions: view financial data, and manage orders
-   and subscriptions. Put its JSON key in `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` and
+2. Create a Google Cloud service account. In the Google Cloud project that owns
+   it, enable the **Google Play Android Developer API**. Then, in Play Console
+   (Users and permissions), invite the service account's email and grant it the
+   financial permissions: view financial data, and manage orders and
+   subscriptions. Put its JSON key in `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` and
    the app's id in `GOOGLE_PLAY_PACKAGE_NAME`.
 3. Monetization setup: create a Pub/Sub topic and give it to Play as the
    real-time developer notifications topic (Google's publisher account
@@ -1205,7 +1212,8 @@ validation and production unless stated otherwise (all are runtime variables, in
 `BILLING_ENABLED=1` and `/me` checked between steps:
 
 - *iOS* (an App Store Connect sandbox tester, or a TestFlight build): buy Tier 1;
-  `/me` shows it within a notification. Upgrade to Tier 2 (immediate), downgrade to
+  `/me` shows it right after the app's transaction call (validation gets no
+  notification). Upgrade to Tier 2 (immediate), downgrade to
   Tier 1 (`pending_plan` set, applies at renewal), cancel in the App Store (the
   plan stays to the period end, `cancel_at_period_end`), restore purchases on a
   fresh install, and refund through Apple (the plan ends). Buy the same
