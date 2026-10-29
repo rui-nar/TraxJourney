@@ -440,6 +440,30 @@ I1-1..I1-5 confirmed closed; the app-wide body cap (F2) raised no finding.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (F6, 7006acf3)
 
 User, 2026-10-29: approved as triaged. Fix unit F6 (client, Sonnet; continues F4's implementer).
+
+## Integrated review, round 3 — 2026-10-29, reviewed at feat/billing-stores ff099186 (diff from 5fdb72f7)
+
+I2-1 confirmed closed: the "Current plan" tile follows the device store's own live subscription and falls back to `status.plan`, the value the header shows; a held row still blocks buying. No findings. Round cap reached with a clean round.
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | One row per subscription; governing row picks the plan; Stripe re-read for pending changes | Opus | S4 | 1 | X3 ×2 (4 test files; docs/BILLING.md procedure) — Scope widened | yes | U1R1-1..4, U1R2-1, U1R3-1..2, U1R4-1..2, U1R5-1, I1-3 |
+| U2 | Client store purchase flow and purchase sync | Opus | S2 | 1 | — (blocked once on host memory; suite finished by the orchestrator) | yes | — |
+| U3 | App Store verification and Server Notifications | Opus | S5 | 1 | — | yes | U3R1-1, I1-1 |
+| U4 | Google Play verification, acknowledgement and RTDN | Opus | S5 | 1 | X3 (.env.example in U7's Scope; added after the wave) | yes | U4R1-1..3, U4R2-1 |
+| U5 | Plan screens per platform | Sonnet | — | 1 | — | yes | I1-2, I1-4, I2-1 |
+| U6 | Account deletion cancels Play and Stripe; Stripe webhook body cap | Opus | S5 | 1 | Escalate-if (`stops` field departs from D12) — owner approved | yes | U6R1-1..2, U6R2-1..2, U6R3-1..2 |
+| U7 | Billing, iOS and Android docs; legal drafts | Sonnet | — | 1 | — | yes | I1-5, I1-6 |
+| F1 | Android delete dialog warns about the Play cancellation | Sonnet | — | 1 | — | yes | — |
+| F2 | App-wide request body cap (I1-1) | Opus | S4 | 1 | — | yes | — |
+| F3 | /me lists unpaid and paused store rows (I1-3) | Opus | S4 | 1 | — | yes | — |
+| F4 | Client fixes I1-2, I1-3, I1-4 | Sonnet | — | 1 | — | yes | I2-1 |
+| F5 | Docs fixes I1-5; Apple sandbox URL | Sonnet | — | 1 | — | yes | — |
+| F6 | Held store tier is not "Current plan" (I2-1) | Sonnet | — | 1 | — | yes | — |
+
+Attempts count verification runs of the unit as built; fixes made after a unit review (U1 six rounds, U3 two, U4 three, U6 three) were each verified once and passed.
