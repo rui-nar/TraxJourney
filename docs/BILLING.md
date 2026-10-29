@@ -1208,20 +1208,30 @@ validation and production unless stated otherwise (all are runtime variables, in
 5. Add license testers (Settings, License testing). Their purchases are free,
    renew on a fast clock and are recorded as `sandbox`.
 
-**Sandbox test script**, per store, on a real device against validation, with
-`BILLING_ENABLED=1` and `/me` checked between steps:
+**Sandbox test script**, per store, on a real device, with `BILLING_ENABLED=1` and
+`/me` checked between steps. Only production receives store notifications (App
+Store sandbox ones included, Play's topic has one subscriber), so each step names
+the server it runs against. A step that changes the subscription in the store
+and needs the server to hear of it runs against **production**.
 
-- *iOS* (an App Store Connect sandbox tester, or a TestFlight build): buy Tier 1;
-  `/me` shows it right after the app's transaction call (validation gets no
-  notification). Upgrade to Tier 2 (immediate), downgrade to
-  Tier 1 (`pending_plan` set, applies at renewal), cancel in the App Store (the
-  plan stays to the period end, `cancel_at_period_end`), restore purchases on a
-  fresh install, and refund through Apple (the plan ends). Buy the same
-  subscription from a second TraxJourney account: 409 `owned_by_other_account`.
-- *Android* (a license tester): the same steps in Google Play. Kill the app after
-  paying and before the server call, and check the purchase is acknowledged on
-  the next launch (production also acknowledges it on the push). Cancel and
-  resubscribe in Play.
+- *iOS* (an App Store Connect sandbox tester, or a TestFlight build):
+  - **Validation** (the app's own transaction call, no notification needed): buy
+    Tier 1 and check `/me` right after; upgrade to Tier 2 (immediate, the app
+    calls the server); restore purchases on a fresh install. Buy the same
+    subscription from a second TraxJourney account: 409 `owned_by_other_account`.
+  - **Production** (these depend on App Store Server Notifications v2, which
+    the sandbox sends to production): downgrade to Tier 1 (`pending_plan` set,
+    applies at renewal), cancel in the App Store (the plan stays to the period
+    end, `cancel_at_period_end`), let the sandbox renewal or expiry run (the
+    plan follows), and refund through Apple (the plan ends).
+- *Android* (a license tester):
+  - **Validation** (the app's own call, `/play/purchases`): buy Tier 1, check
+    `/me`, restore on a fresh install, and the second-account 409. Kill the app
+    after paying and before the server call, and check the purchase is
+    acknowledged on the next launch.
+  - **Production** (Real-time Developer Notifications): check the purchase is
+    also acknowledged on the push, then cancel and resubscribe in Play, let the
+    fast-clock renewal or expiry run, and check `/me` follows each.
 - Both: with a Stripe subscription live the plan page offers no store purchase;
   with two subscriptions the duplicate banner shows; deleting the account cancels
   the Play subscription, and the App Store one keeps renewing, as the dialog says.
