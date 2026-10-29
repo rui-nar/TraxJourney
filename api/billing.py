@@ -190,8 +190,9 @@ class BillingMeOut(BaseModel):
     )
     subscriptions: list[SubscriptionOut] = Field(
         default_factory=list,
-        description="Every subscription that is live or still grants a plan, "
-                    "the one deciding the plan first",
+        description="Every subscription that is in force (live, unpaid or "
+                    "paused) or still grants a plan, the one deciding the "
+                    "plan first",
     )
     duplicate: bool = Field(
         default=False,
