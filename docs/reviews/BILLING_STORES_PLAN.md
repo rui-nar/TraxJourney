@@ -380,7 +380,7 @@ U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the un
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed — F2 (9626c856)
 
 ### I1-2 — The Stripe withdrawal button shows on iOS and Android
 - Trigger: a web subscriber opens the iOS plan page within 14 days → "Withdraw and get a refund" runs the Stripe withdrawal from the app
@@ -389,7 +389,7 @@ U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the un
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed — F4 (0eb7135a)
 
 ### I1-3 — On-hold and paused store subscriptions vanish from /me.subscriptions
 - Trigger: a store subscriber's payment fails past grace (unpaid/paused) → no Manage subscription button; tiles offer a purchase the store refuses
@@ -398,7 +398,7 @@ U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the un
 - Revisit when: —
 - Guard: —
 - Override: user: Fix now — unpaid/paused store rows stay in /me; Manage shown, no purchase offered
-- Outcome: open
+- Outcome: fixed — F3 (993cd1a8, 44fc4372) + F4 (0eb7135a)
 
 ### I1-4 — Mobile tiles and the Play replacement direction use the governing plan
 - Trigger: an admin comp or a Stripe + store duplicate → Android marks the wrong tier current, offers the held product, and sends an upgrade as DEFERRED
@@ -407,7 +407,7 @@ U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the un
 - Revisit when: —
 - Guard: —
 - Override: user: Fix now — tiles and the Play replacement direction follow the device store's own subscription
-- Outcome: open
+- Outcome: fixed — F4 (0eb7135a)
 
 ### I1-5 — Play owner steps omit enabling the Android Publisher API
 - Trigger: the owner follows BILLING.md on a fresh Cloud project → every Publisher read answers 403 → every license-tester purchase 502
@@ -416,7 +416,7 @@ U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the un
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed — F5 (36d69a01, 49490736)
 
 ### I1-6 — Definition of done item 3 (real-device sandbox run, both stores) not done
 - Trigger: none in code — an owner action that has not happened yet
@@ -428,3 +428,16 @@ U6R2-1 and U6R2-2 confirmed closed. No Fix now decision: the round closes the un
 - Outcome: open
 
 Envelope questions raised to the owner: (1) is the unauthenticated-body cap a billing-webhooks policy or app-wide; (2) should Apple's sandbox Server Notifications URL point at production (App Review/TestFlight buy against production) rather than validation. User, 2026-10-29: (1) app-wide, in the JSON guard (fix unit F2); (2) production (docs, F5). Fix wave: F2 body cap, F3 /me in-force rows, F4 client (I1-2, I1-3, I1-4), F5 docs (I1-5, Apple sandbox URL).
+
+## Integrated review, round 2 — 2026-10-29, reviewed at feat/bs 3182a1f5 (diff from 8fcbb072)
+
+I1-1..I1-5 confirmed closed; the app-wide body cap (F2) raised no finding.
+
+### I2-1 — A held (unpaid/paused) store tier is labelled "Current plan" while the header says Free
+- Trigger: an Android subscriber pauses Tier 2 in Google Play (or payment fails past grace) → header "Free", Tier 2 tile "Current plan"
+- Scores: trigger=concrete, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
