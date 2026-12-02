@@ -53,12 +53,18 @@ other-day fallback, no change to the geometry the segment ends up with.
 
 - **D1 — Tell the two cases apart with one backward board probe.** The board
   scan reports whether *any* rail departure fell inside the service-day
-  window. Only when none did, `get_train_route` makes one more `/stoptimes`
-  request: `arriveBy=true`, `time` = window end, `n=1`, the same `stopId`,
-  `radius` and `mode`. Zero entries means the feed has no data on or before
-  that day, so the date is before the timetable data. Any entry means the
-  station simply had no matching departure, so the existing "not found"
-  message stands. Verified live (table above).
+  window, and the first entry after it. Only when no departure fell inside
+  the window **and** the board did show a later departure, `get_train_route`
+  makes one more `/stoptimes` request: `arriveBy=true`, `time` = window end,
+  `n=1`, the same `stopId`, `radius` and `mode`. Zero entries means the feed
+  has rail data at this station after the day but none on or before it, so
+  the date is before the timetable data. Any entry means the station simply
+  had no matching departure, so the existing "not found" message stands.
+  Verified live (table above).
+  An **empty forward board** (no rail departure at all from the requested day
+  on) gets no probe and keeps the existing "not found" message. That is what a
+  start pin more than 2 km from any indexed rail station produces, and the
+  date is not the cause there (review R1-1).
   *Ruled out:* calling it outside the data whenever the first board entry
   falls after the day. A seasonal or weekend-only line legitimately has empty
   days, sometimes months of them, and would be mislabelled. Also ruled out:
@@ -69,21 +75,24 @@ other-day fallback, no change to the geometry the segment ends up with.
 - **D2 — Name the first date that has data, when we already have it.** The
   forward scan's first entry is the earliest data at that station. It costs
   nothing extra, so the message includes it, as a local date in the anchor's
-  timezone. When the forward board came back empty, the message leaves the
-  date out.
+  timezone. Since D1 only reports a pre-data date when that later entry
+  exists, the message always has the date.
 - **D3 — Same exception type, new message.** It stays a plain `HafasError`.
   Every caller treats all `HafasError`s alike, and nothing would branch on a
   subclass. The message (it reaches `route_error`, which has a 200-character
   cap, behind the `"Train lookup failed: "` prefix):
-  `No timetable data for {date} at {anchor}: train schedules are available from {first_date}`
-  or, without D2's date, `No timetable data for {date} at {anchor}`.
+  `No timetable data for {date} at {anchor}: train schedules are available from {first_date}`.
   It must not contain "not found departing". The log line is a distinct
   WARNING: `train lookup failed: %r on %s is before the timetable data at %s (earliest %s)`.
 - **D4 — A failed probe does not hide the original answer.** If the probe
-  raises a `HafasError` (MOTIS unavailable after retries), log it at INFO and
-  raise the existing "not found" error. The probe only refines a message. A
-  transport hiccup on the probe must not turn "not found" into "MOTIS
-  unavailable".
+  raises **any** exception (`HafasError` after retries, a `requests` timeout
+  or connection error, a non-retryable 4xx from `raise_for_status`, a non-JSON
+  body, or a body that is not a dict), log it at INFO, without a traceback,
+  and raise the existing "not found" error. The probe only refines a message.
+  A transport hiccup on the probe must not turn "not found" into a transport
+  error (review R1-2, owner override 2026-12-02). The catch is scoped to the
+  probe call alone, so failures in the forward board and the trip lookup keep
+  their current handling.
 - **D5 — The scan reports through an optional out-parameter, not a new
   return type.** `_iter_trip_ids` stays a lazy generator with the same yields.
   It takes an optional `scan: _BoardScan | None = None`, a small dataclass with
@@ -153,11 +162,13 @@ None. (The tracking issue, #669, was opened 2026-12-02.)
      with `arriveBy="true"`, `time=_iso_z(when)`, `n=1`, `radius`, `mode` as
      the forward scan uses. It returns `bool(stopTimes)`.
   3. In `get_train_route`, pass a `_BoardScan` to `_iter_trip_ids`. When
-     `tried == 0` and `not scan.day_had_departures`, call `_has_data_before`
-     with the window end (from `_service_window(date, anchor["tz"])`). On
-     False, log D3's WARNING and raise D3's message. Format `first_after` as a
-     local `YYYY-MM-DD` in the anchor tz, or in UTC when `_zone` gives None. On
-     True, or on a `HafasError` from the probe (D4, INFO log), fall through to
+     `tried == 0`, `not scan.day_had_departures` **and**
+     `scan.first_after is not None` (D1), call `_has_data_before` with the
+     window end (from `_service_window(date, anchor["tz"])`). Wrap only that
+     call in `try/except Exception` (D4): on any exception log at INFO without
+     a traceback and treat it as "has data". On False, log D3's WARNING and
+     raise D3's message. Format `first_after` as a local `YYYY-MM-DD` in the
+     anchor tz, or in UTC when `_zone` gives None. Otherwise fall through to
      the existing not-found warning and raise.
   4. Tests in `tests/test_motis_train_route.py`:
      - pre-data date: the Hamburg board with every entry moved past the window
@@ -165,11 +176,23 @@ None. (The tracking issue, #669, was opened 2026-12-02.)
        probe board → `HafasError` whose message contains "No timetable data"
        and the first entry's local date, and not "not found departing". The
        second `/stoptimes` call has `arriveBy == "true"` and `n == 1`.
-     - empty forward board plus empty probe → "No timetable data" with no
-       "available from".
+     - empty forward board (`{"stopTimes": []}`) → "not found departing", and
+       exactly one `/stoptimes` call: no probe is made (R1-1).
      - empty day but the probe finds data → "not found departing" (seasonal /
        quiet station).
-     - probe fails with three 503s → "not found departing" (D4).
+     - probe fails → "not found departing" (D4), one test per failure: three
+       503s (retries exhausted), one 404 (non-retryable `raise_for_status`),
+       a `requests.Timeout` raised by the fake, and a JSON body that is a list
+       rather than an object. No ERROR record is logged in any of them.
+       To fail only the probe, add an optional keyword to the `_Motis` fake,
+       e.g. `path_statuses: dict[str, list]` keyed by the request path,
+       served in order **after** the existing global `statuses` queue. An item
+       is an int (HTTP status), an exception instance (raised), or a payload
+       wrapper. Existing callers pass nothing and behave exactly as before.
+       The probe is told apart from the forward board by `arriveBy` in its
+       params, so key the probe queue on that (e.g.
+       `"stoptimes?arriveBy"`), or route by params in the fake. The
+       `statuses` queue and its consumers stay as they are (R1-3).
      - the day had departures but no match: the existing tests keep their
        single `/stoptimes` call (no probe).
   5. In `tests/test_hafas_service_logging.py`, add a case asserting the
@@ -188,7 +211,9 @@ None. (The tracking issue, #669, was opened 2026-12-02.)
   result.
 - **Latitude:** none.
 - **Escalate if:** an existing test would need editing to pass; a file
-  outside Scope must change (X3); the `_Motis` fake cannot serve an ordered
+  outside Scope must change (X3); the `_Motis` fake cannot fail the probe
+  alone without changing how its existing `statuses` queue behaves; the
+  `_Motis` fake cannot serve an ordered
   forward-then-probe sequence without changing its existing behaviour.
 - **Depends on:** —
 
@@ -196,12 +221,14 @@ None. (The tracking issue, #669, was opened 2026-12-02.)
 
 - A train segment dated before Transitous's data stores a `route_error` that
   says there is no timetable data for that date, and names the first
-  available date when the board showed one.
+  available date.
 - The worker log shows the distinct "before the timetable data" WARNING
   instead of "not on the … departure board".
 - A day with departures but no matching train still costs one board request
   and still says "not found departing".
-- A failed probe never changes the message from "not found" to a transport
-  error.
+- A failed probe (any exception) never changes the message from "not found"
+  to a transport error, and logs no ERROR.
+- A start pin with no rail departures at all near it (empty board) still says
+  "not found departing", with no probe request.
 - Tests above added and passing; full suite green; graphify updated after
   merge.
