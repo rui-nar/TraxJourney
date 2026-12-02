@@ -23,7 +23,7 @@ jobs:
       # share (tests/test_python_version_alignment.py). The uv version is the
       # Dockerfile's uv stage tag, exactly (tests/test_ci_workflows.py).
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.3.0
+        uses: astral-sh/setup-uv@v10.3.3
         with:
           version: "0.13.0"
           enable-cache: true
@@ -133,6 +133,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.47.1
 
       - name: Install dependencies
         working-directory: flutter_client
@@ -174,6 +175,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.47.1
 
       - name: Install dependencies
         working-directory: flutter_client
@@ -197,6 +199,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.47.1
 
       - name: Install dependencies
         working-directory: flutter_client
