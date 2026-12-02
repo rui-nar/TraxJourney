@@ -333,3 +333,35 @@ def test_run_android_accepts_and_prefers_the_ci_jdk():
     script = RUN_ANDROID.read_text(encoding="utf-8")
     assert "android\.java-version" in script
     assert "$_.Major -eq $JDK_CI" in script
+
+
+# ---------------------------------------------------------------------------
+# One Flutter version for CI and the local test container
+# ---------------------------------------------------------------------------
+# `channel: stable` alone installs whatever stable is newest on the day. When a
+# new stable raised the Android Gradle Plugin minimum and deprecated
+# material.dart (2026-12-01), every PR and release build broke overnight with
+# no change in the repo. CI now names the version the local test container
+# runs; upgrading is a deliberate change to both (#665).
+
+FLUTTER_TEST_DOCKERFILE = ROOT / "tools" / "flutter-test" / "Dockerfile"
+
+
+def _flutter_test_container_tag() -> str:
+    match = re.search(r"^ARG FLUTTER_TAG=(\S+)\s*$",
+                      FLUTTER_TEST_DOCKERFILE.read_text(encoding="utf-8"), re.M)
+    assert match, "tools/flutter-test/Dockerfile no longer sets ARG FLUTTER_TAG"
+    return match.group(1)
+
+
+def test_every_flutter_setup_pins_the_test_containers_flutter():
+    expected = _flutter_test_container_tag()
+    found = [
+        (path.name, job, step)
+        for path in WORKFLOWS
+        for job, step in _steps(_load(path.name))
+        if str(step.get("uses", "")).startswith("subosito/flutter-action@")
+    ]
+    assert found, "no workflow sets up Flutter any more; drop this test"
+    for name, job, step in found:
+        assert str(step.get("with", {}).get("flutter-version")) == expected, (name, job)
