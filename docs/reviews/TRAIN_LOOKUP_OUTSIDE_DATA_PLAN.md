@@ -36,3 +36,17 @@ sweep? Owner decision (2026-12-02): within the envelope; leave the sweep as it i
 - Guard: —
 - Override: —
 - Outcome: fixed (plan amended)
+
+## Round 2 — 2026-12-02, reviewed at 4d1208cb
+
+Fixes only (fe1930b4..4d1208cb). No envelope questions. No Fix now, so the
+review stops here (§6).
+
+### R2-1 — A 200 probe body that is a dict without a `stopTimes` key reads as "no data before" and yields the pre-data verdict
+- Trigger: Transitous (or a proxy in front of it) answers the backward probe with HTTP 200 and a JSON object that has no `stopTimes` key → `_has_data_before` returns False → route_error says "No timetable data" for a date that may be inside the data. Never observed from Transitous.
+- Scores: trigger=theoretical, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
