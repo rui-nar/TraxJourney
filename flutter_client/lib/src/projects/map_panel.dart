@@ -225,6 +225,7 @@ Map<String, ({Set<String> actIds, Set<String> segIds})> buildDayIndex(
           .add(id);
     } else {
       final day = item['segment']?['date'] as String? ?? lastDate;
+      lastDate = day; // a dated segment carries its date on too (plan D8)
       final id = item['segment']?['id']?.toString();
       if (day == null || id == null) continue;
       index.putIfAbsent(day, () => (actIds: <String>{}, segIds: <String>{}))

@@ -12,8 +12,8 @@ import 'package:latlong2/latlong.dart';
 ///
 /// [activities] are the project's activity maps (each with `id` and
 /// `start_date_local`); [items] is the ordered project item list. Segments
-/// without an explicit date inherit the preceding activity's date, matching
-/// the map panel's behaviour. Returns an empty list when nothing matches.
+/// without an explicit date inherit the preceding dated activity's or
+/// segment's date, matching the map panel's behaviour. Returns an empty list when nothing matches.
 List<LatLng> dayRoutePoints({
   required Map<String, dynamic>? geo,
   required List<Map<String, dynamic>> items,
@@ -37,6 +37,7 @@ List<LatLng> dayRoutePoints({
       }
     } else {
       final ds = item['segment']?['date'] as String? ?? lastDate;
+      lastDate = ds; // a dated segment carries its date on too (plan D8)
       if (ds == date) {
         final id = item['segment']?['id']?.toString();
         if (id != null) segIds.add(id);

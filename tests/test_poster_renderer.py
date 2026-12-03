@@ -48,7 +48,6 @@ from src.poster.poster_renderer import (
     _paste_cover,
     _pdf_resolution,
     _target_size,
-    _trip_span,
     _trip_summary_blocks,
     assemble_card_content,
     render_poster,
@@ -56,6 +55,7 @@ from src.poster.poster_renderer import (
 )
 from src.poster.theme import ACCENT, DARK_THEME, LIGHT_THEME, get_theme
 from src.poster.typography import TYPE_SCALE, TypeScale
+from src.utils.trip_span import trip_span as _trip_span
 
 _PARIS_BOUNDS = {"north": 48.9, "south": 48.8, "east": 2.4, "west": 2.3}
 
