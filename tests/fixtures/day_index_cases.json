@@ -1,0 +1,111 @@
+{
+  "_comment": "The day of each activity/segment item (plan docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D8). Replayed by tests/test_video_legs_days.py through item_days/build_legs and by flutter_client/test/day_index_cases_test.dart through buildDayIndex, effectiveSegmentDate and dayRoutePoints. Items are in the client's wire shape. 'expected' maps 'activity:<id>' / 'segment:<id>' to its day, null for no day. 'track': false makes an activity undrawable in the video (no geometry: a skipped leg). 'leg_dates' is the date of each drawn leg, in order (Python only): 'expected', with a leg on no day back-filled from the next dated leg.",
+  "cases": [
+    {
+      "name": "dated items keep their own dates",
+      "activities": [
+        {"id": 1, "start_date_local": "2026-05-01T09:00:00"},
+        {"id": 2, "start_date_local": "2026-05-03T09:00:00"}
+      ],
+      "items": [
+        {"item_type": "activity", "activity_id": 1},
+        {"item_type": "segment", "segment": {"id": "s1", "date": "2026-05-02"}},
+        {"item_type": "activity", "activity_id": 2}
+      ],
+      "expected": {"activity:1": "2026-05-01", "segment:s1": "2026-05-02", "activity:2": "2026-05-03"},
+      "leg_dates": ["2026-05-01", "2026-05-02", "2026-05-03"]
+    },
+    {
+      "name": "undated segment after a skipped dated activity takes that activity's date",
+      "activities": [
+        {"id": 1, "start_date_local": "2026-05-01T09:00:00"},
+        {"id": 2, "start_date_local": "2026-05-02T09:00:00", "track": false}
+      ],
+      "items": [
+        {"item_type": "activity", "activity_id": 1},
+        {"item_type": "activity", "activity_id": 2},
+        {"item_type": "segment", "segment": {"id": "s1"}}
+      ],
+      "expected": {"activity:1": "2026-05-01", "activity:2": "2026-05-02", "segment:s1": "2026-05-02"},
+      "leg_dates": ["2026-05-01", "2026-05-02"]
+    },
+    {
+      "name": "undated item after a dated segment takes the segment's date",
+      "activities": [
+        {"id": 1, "start_date_local": "2026-05-01T09:00:00"},
+        {"id": 2, "start_date_local": "2026-05-04T09:00:00"}
+      ],
+      "items": [
+        {"item_type": "activity", "activity_id": 1},
+        {"item_type": "segment", "segment": {"id": "train", "date": "2026-05-03"}},
+        {"item_type": "segment", "segment": {"id": "transfer"}},
+        {"item_type": "activity", "activity_id": 2}
+      ],
+      "expected": {"activity:1": "2026-05-01", "segment:train": "2026-05-03", "segment:transfer": "2026-05-03", "activity:2": "2026-05-04"},
+      "leg_dates": ["2026-05-01", "2026-05-03", "2026-05-03", "2026-05-04"]
+    },
+    {
+      "name": "leading undated items are on no day",
+      "activities": [
+        {"id": 1, "start_date_local": "2026-05-03T09:00:00"}
+      ],
+      "items": [
+        {"item_type": "segment", "segment": {"id": "s1"}},
+        {"item_type": "activity", "activity_id": 7},
+        {"item_type": "activity", "activity_id": 1}
+      ],
+      "expected": {"segment:s1": null, "activity:7": null, "activity:1": "2026-05-03"},
+      "leg_dates": ["2026-05-03", "2026-05-03"]
+    },
+    {
+      "name": "a day with only a segment on it",
+      "activities": [
+        {"id": 1, "start_date_local": "2026-05-01T09:00:00"},
+        {"id": 2, "start_date_local": "2026-05-03T09:00:00"}
+      ],
+      "items": [
+        {"item_type": "activity", "activity_id": 1},
+        {"item_type": "segment", "segment": {"id": "ferry", "date": "2026-05-02"}},
+        {"item_type": "activity", "activity_id": 2}
+      ],
+      "expected": {"activity:1": "2026-05-01", "segment:ferry": "2026-05-02", "activity:2": "2026-05-03"},
+      "leg_dates": ["2026-05-01", "2026-05-02", "2026-05-03"]
+    },
+    {
+      "name": "two items on the same day and an undated one after them",
+      "activities": [
+        {"id": 1, "start_date_local": "2026-05-01T08:00:00"},
+        {"id": 2, "start_date_local": "2026-05-01T15:00:00"}
+      ],
+      "items": [
+        {"item_type": "activity", "activity_id": 1},
+        {"item_type": "activity", "activity_id": 2},
+        {"item_type": "segment", "segment": {"id": "s1"}}
+      ],
+      "expected": {"activity:1": "2026-05-01", "activity:2": "2026-05-01", "segment:s1": "2026-05-01"},
+      "leg_dates": ["2026-05-01", "2026-05-01", "2026-05-01"]
+    },
+    {
+      "name": "memories, journals and encounters do not carry a date forward",
+      "activities": [
+        {"id": 1, "start_date_local": "2026-05-01T09:00:00"}
+      ],
+      "items": [
+        {"item_type": "activity", "activity_id": 1},
+        {"item_type": "memory", "memory": {"id": 1, "date": "2026-05-09"}},
+        {"item_type": "journal", "journal": {"id": 1, "date": "2026-05-09"}},
+        {"item_type": "encounter", "encounter": {"id": 1, "date": "2026-05-09"}},
+        {"item_type": "segment", "segment": {"id": "s1"}}
+      ],
+      "expected": {"activity:1": "2026-05-01", "segment:s1": "2026-05-01"},
+      "leg_dates": ["2026-05-01", "2026-05-01"]
+    },
+    {
+      "name": "empty trip",
+      "activities": [],
+      "items": [],
+      "expected": {},
+      "leg_dates": []
+    }
+  ]
+}

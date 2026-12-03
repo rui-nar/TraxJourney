@@ -28,31 +28,9 @@ from models.project_db import (
     DBProject,
     DBProjectItem,
 )
-
-
-def normalise(value) -> str | None:
-    """Reduce a stored date to ``YYYY-MM-DD``, or None if it isn't one.
-
-    Dates arrive in two shapes: memories, journals and segments store a plain
-    date, activities an ISO datetime. Anything unparseable is dropped rather
-    than guessed at — a bad row must not silently stretch someone's trip.
-    """
-    if not value:
-        return None
-    text = str(value)[:10]
-    try:
-        date.fromisoformat(text)
-    except ValueError:
-        return None
-    return text
-
-
-def bounds(values: Iterable) -> tuple[str | None, str | None]:
-    """(earliest, latest) of the parseable dates, or (None, None) if there are none."""
-    dates = sorted(d for d in (normalise(v) for v in values) if d)
-    if not dates:
-        return None, None
-    return dates[0], dates[-1]
+# The pure date helpers live in a framework-free module the video core can
+# import too; re-exported here for the billing callers.
+from src.utils.trip_span import bounds, normalise  # noqa: F401
 
 
 def span_days(first: str | None, last: str | None) -> int:

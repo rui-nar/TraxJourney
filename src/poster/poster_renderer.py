@@ -36,7 +36,6 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from models.db import get_session
 from models.project_db import DBProject
-from src.billing.trip_days import bounds, normalise
 from src.poster.card_layout import (
     CARD_MAX_HEIGHT_MM,
     CardLayout,
@@ -65,6 +64,7 @@ from src.poster.tile_stitcher import (
 from src.poster.typography import TypeScale, strip_unsupported
 from src.project.project_repo import ProjectRepo
 from src.project.repo_core import _compute_stats
+from src.utils.trip_span import normalise, trip_span
 
 _log = logging.getLogger(__name__)
 
@@ -344,33 +344,8 @@ def _format_date(value: str) -> str:
 #
 # where ``trip_start`` is the project's explicit start-date override when set,
 # and otherwise the earliest dated thing in the trip. Rest days count, so the
-# span comes from min/max over dates rather than from list order. Date parsing
-# and min/max are reused from src/billing/trip_days.py (the same helpers the
-# billing day-count uses) rather than reimplemented here.
-
-def _trip_span(project: Any) -> Tuple[Optional[str], Optional[str]]:
-    """``(start, end)`` ISO dates for *project*, or ``(None, None)``.
-
-    Collected from every dated collection the in-memory ``Project`` actually
-    carries — a partially-loaded project (or a future one that drops a
-    collection) simply contributes fewer dates rather than raising.
-    """
-    values: List[Any] = []
-    for activity in getattr(project, "activities", None) or []:
-        values.append(getattr(activity, "start_date_local", None))
-    for memory in getattr(project, "memories", None) or []:
-        values.append(getattr(memory, "date", None))
-    for entry in getattr(project, "journal_entries", None) or []:
-        values.append(getattr(entry, "date", None))
-    for item in getattr(project, "items", None) or []:
-        segment = getattr(item, "segment", None)
-        if segment is not None:
-            values.append(getattr(segment, "date", None))
-
-    earliest, latest = bounds(values)
-    start = normalise(getattr(project, "trip_start", None)) or earliest
-    end = normalise(getattr(project, "trip_end", None)) or latest
-    return start, end
+# span comes from min/max over dates rather than from list order. The span is
+# src/utils/trip_span.py's trip_span, which the video numbers its days with too.
 
 
 def _day_number(value: Any, trip_start: Optional[str]) -> Optional[int]:
@@ -947,7 +922,7 @@ def _compose_poster_image(
     width = card_width_px(dpi)
     # One span for the whole trip, computed once rather than per memory — it
     # feeds both every card's "Day N" badge and the trip summary card.
-    trip_span = _trip_span(project) if project is not None else (None, None)
+    span = trip_span(project) if project is not None else (None, None)
     pin_xy: Dict[Any, Tuple[float, float]] = {}
     layouts: Dict[Any, Any] = {}
     pins: List[PinSpec] = []
@@ -959,7 +934,7 @@ def _compose_poster_image(
         metrics = compute_day_metrics(project, memory["date"]) if project is not None else _EMPTY_METRICS
         blocks = assemble_card_content(
             config, memory, metrics,
-            day_number=_day_number(memory.get("date"), trip_span[0]),
+            day_number=_day_number(memory.get("date"), span[0]),
         )
         if not blocks:
             # Nothing to show. Placing this card anyway drew an empty rounded
@@ -997,7 +972,7 @@ def _compose_poster_image(
         if title_factor != 1.0:
             title_scale = TypeScale(dpi, overrides={"hero_title": title_factor})
         title_layout = _trip_summary_layout(
-            project, trip_span, title_scale, request.get("title_text"))
+            project, span, title_scale, request.get("title_text"))
         title_rect = _trip_summary_rect(
             title_layout, target_w, target_h, dpi, request.get("title_position"))
 

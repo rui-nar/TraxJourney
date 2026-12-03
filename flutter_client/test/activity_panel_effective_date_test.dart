@@ -38,12 +38,13 @@ void main() {
       );
     });
 
-    test('only activities advance the running date (mirrors bucketing)', () {
+    test('memories do not advance the running date (mirrors bucketing)', () {
       final acts = [
         {'id': 7, 'start_date_local': '2026-06-12T09:00:00'},
       ];
       // A dated memory between the activity and the segment must NOT become the
-      // inherited date — only activities propagate it in _buildDisplayList.
+      // inherited date — only activities and segments propagate it in
+      // _buildDisplayList.
       final items = [
         activityItem(7),
         {'item_type': 'memory', 'memory': {'id': 1, 'date': '2026-06-20'}},
@@ -52,6 +53,23 @@ void main() {
       expect(
         ActivityPanel.effectiveSegmentDate(items, activityById(acts), 's1'),
         '2026-06-12',
+      );
+    });
+
+    test('a dated segment advances the running date too (plan D8)', () {
+      final acts = [
+        {'id': 7, 'start_date_local': '2026-05-01T09:00:00'},
+      ];
+      // Ride 1 May, train dated 3 May, then a dateless transfer: the transfer
+      // is on the train's day, not the ride's (dates never run backwards).
+      final items = [
+        activityItem(7),
+        segmentItem('train', date: '2026-05-03'),
+        segmentItem('s1'),
+      ];
+      expect(
+        ActivityPanel.effectiveSegmentDate(items, activityById(acts), 's1'),
+        '2026-05-03',
       );
     });
 
