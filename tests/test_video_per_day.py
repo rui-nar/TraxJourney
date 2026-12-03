@@ -246,6 +246,18 @@ def test_day_axis():
         day_axis(legs, set())
 
 
+def test_day_axis_warns_on_a_span_over_1000_days(caplog):
+    legs = [_leg(0, D0), _leg(1, D0 + timedelta(days=1499))]
+    with caplog.at_level("WARNING", logger="src.video.timeline"):
+        assert len(day_axis(legs)) == 1500
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "1500" in warnings[0].getMessage()
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="src.video.timeline"):
+        day_axis([_leg(0, D0), _leg(1, D0 + timedelta(days=30))])
+    assert not caplog.records
+
+
 def test_a_selection_with_no_leg_has_nothing_to_animate():
     p = _project(_activity(1, D0))
     with pytest.raises(NothingToAnimate):
