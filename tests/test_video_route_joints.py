@@ -120,10 +120,10 @@ def _compare(mode: str):
     compared.
 
     Only frames with a travelled line are compared. The others (the title
-    card's 2.5 s, the first frames of the first leg) draw the faint line
-    alone, which has no joints: they would dilute both the disks' difference
-    and the control's, making the bounds easier to meet and the control
-    harder to tell apart (at 1.9× on overview's mean with them)."""
+    card, the first frames of the first leg) draw the faint line alone,
+    which has no joints: they would dilute both the disks' difference and
+    the control's, making the bounds easier to meet and the control harder
+    to tell apart (2.7× on overview's mean with them, 3.1× without)."""
     tl = dense_timeline()
     ov = _overlay(dense_timeline, HD)
     disks, control = _Diff(), _Diff()
