@@ -5,7 +5,12 @@ candidate encoder settings — and dump frames for the sharpness comparison
     python -m src.video.bench --project "Tour de France" --owner 3 \\
         --length 90 --height 1080 [--camera variable] [--crf 20] \\
         [--tune animation] [--dump-frames 450,1350,2250] [--out DIR] \\
-        [--profile FILE]
+        [--profile FILE] [--seconds-per-day 1.5] [--days 2026-07-04,2026-07-05]
+
+``--seconds-per-day`` renders a real-time video, whose length is computed
+from the days (up to 180 s), and ``--days`` only the days given — the
+options of docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, through the timeline
+builder and tile budget a real job uses.
 
 Reads the database named by ``DATABASE_URL`` and fetches basemap tiles with
 the server's ``MAPBOX_TOKEN``, exactly like a real render does — nothing here
@@ -36,7 +41,8 @@ from tempfile import mkdtemp
 from typing import List, Optional, Tuple
 
 from src.utils.logging import configure_logging, env_level
-from src.video.camera import CAMERA_MODES
+from src.video.__main__ import add_option_args, build_timeline_or_report, options_from_args
+from src.video.camera import CAMERA_MODES, max_tiles_for
 from src.video.renderer import (
     FrameRenderer,
     _ffmpeg,
@@ -44,7 +50,6 @@ from src.video.renderer import (
     _write_preview_webp,
     encode,
 )
-from src.video.timeline import NothingToAnimate, timeline_for_project
 
 
 def _frame_size(height: int) -> Tuple[int, int]:
@@ -81,7 +86,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", required=True, help="trip name")
     ap.add_argument("--owner", required=True, type=int, help="owner's user_info id")
-    ap.add_argument("--length", type=float, default=60.0, help="video length in seconds")
+    add_option_args(ap)
     ap.add_argument("--height", type=int, default=720, help="video height in pixels (width: 16:9)")
     ap.add_argument("--camera", choices=CAMERA_MODES, default="variable")
     ap.add_argument("--preview", action="store_true",
@@ -100,6 +105,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "top 30 functions by own time; profiled timings are inflated, so the "
                          "gate's ms-per-frame figures come from a run without this flag")
     args = ap.parse_args(argv)
+    options = options_from_args(ap, args)
 
     configure_logging(level=env_level())
 
@@ -114,10 +120,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"no trip {args.project!r} for owner {args.owner}", file=sys.stderr)
         return 1
 
-    try:
-        timeline = timeline_for_project(project, args.length)
-    except NothingToAnimate:
-        print("nothing to animate", file=sys.stderr)
+    timeline = build_timeline_or_report(project, options)
+    if timeline is None:
         return 1
 
     out_dir = Path(args.out) if args.out else Path(mkdtemp(prefix="video_bench_"))
@@ -152,8 +156,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.tune is not None:
         encode_kwargs["tune"] = args.tune
 
+    # The tile budget render_video gives this length (D13).
     frames = FrameRenderer(timeline, _frame_size(args.height), project.name,
-                           camera=args.camera)
+                           max_tiles=max_tiles_for(timeline.total_s), camera=args.camera)
     encode(frames, video_path, **encode_kwargs)
     if profiler:
         profiler.disable()

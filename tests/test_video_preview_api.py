@@ -103,8 +103,9 @@ def test_happy_path_queues_on_default_renders_and_serves_the_webp(env, monkeypat
     queue, func, args, kw = env.enqueued[0]
     assert (queue, func, args) == ("default", runner.run_video_preview_job, (job_id,))
     assert kw == {"max_retries": 0, "allow_inline": False, "job_timeout": 300}
+    # Today's keys, plus the default pacing (VIDEO_LENGTH_OPTIONS_PLAN D10).
     assert seen[0]["request"] == {"length_s": 30, "camera": "overview",
-                                  "width": 1920, "height": 1080}
+                                  "width": 1920, "height": 1080, "pacing": "fit"}
     assert seen[0]["geometry"] is None
 
     [job] = _jobs(env)
@@ -141,6 +142,53 @@ def test_an_invalid_body_is_422_with_nothing_written(env, body):
 def test_nothing_to_animate_is_422(env):
     assert _post(env, trip="Empty").status_code == 422
     assert _jobs(env) == []
+
+
+# ── lengths, pacing and selection (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md) ──
+
+def test_a_10_s_preview(env, monkeypatch):
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    r = _post(env, length_s=10)
+    assert r.status_code == 201, r.text
+    assert seen[0]["request"] == {"length_s": 10, "pacing": "fit", "camera": "variable",
+                                  "width": 1280, "height": 720}
+
+
+def test_a_real_time_selection_preview_is_stored_like_its_video(env, monkeypatch):
+    """The preview's request_json is the video's: the computed length, the
+    pacing and the days (D10, D11)."""
+    from src.video.options import real_time_length
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    body = {"pacing": "per_day", "seconds_per_day": 2.5, "days": ["2026-06-10", "2026-06-13"]}
+    assert env.client.post("/api/projects/Trip/video", json=body).status_code == 201
+    r = env.client.post("/api/projects/Trip/video/preview", json=body)
+    assert r.status_code == 201, r.text
+    video, preview = _jobs(env)
+    expected = {"length_s": real_time_length(2, 2.5), "pacing": "per_day",
+                "seconds_per_day": 2.5, "days": ["2026-06-10", "2026-06-13"],
+                "camera": "variable", "width": 1280, "height": 720}
+    assert seen[0]["request"] == expected
+    assert json.loads(preview.request_json) == json.loads(video.request_json) == expected
+
+
+def test_a_selection_preview_asks_and_keeps_only_its_days_geometry(env, monkeypatch):
+    from tests.test_video_api import _secret_week
+    _secret_week(env)
+    r = env.client.post("/api/projects/SecretWeek/video/preview",
+                        json={"length_s": 30, "days": ["2026-06-11"]})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["consent_required"] == [502]
+    assert "previews_left" in r.json()["detail"]
+
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    r = env.client.post("/api/projects/SecretWeek/video/preview", json={
+        "length_s": 30, "days": ["2026-06-11"],
+        "decrypted_geometry": {"501": SECRET_TRACK, "502": SECRET_ENDPOINTS}})
+    assert r.status_code == 201, r.text
+    assert seen[0]["geometry"] == {502: SECRET_ENDPOINTS}
 
 
 # ── free, and never a video (D3, D7) ─────────────────────────────────────────

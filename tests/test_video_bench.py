@@ -263,3 +263,83 @@ def test_without_profile_flag_no_profiler_is_created(db, tmp_path, monkeypatch):
                      "--out", str(tmp_path / "out")])
     assert rc == 0
     assert created == []
+
+
+# ── lengths, pacing and selection (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md) ──
+
+def _bench_timeline(db, tmp_path, monkeypatch, *flags):
+    """Run the bench with *flags*; the timeline and tile budget it encoded."""
+    captured = {}
+    real_plan_bands = renderer.plan_bands
+
+    def spy_plan_bands(shots, size, max_tiles):
+        captured["max_tiles"] = max_tiles
+        return real_plan_bands(shots, size, max_tiles)
+
+    def fake_encode(frames, out_path, **kwargs):
+        captured["timeline"] = frames.timeline
+        out_path.write_bytes(b"")
+        return out_path
+
+    monkeypatch.setattr(renderer, "plan_bands", spy_plan_bands)
+    monkeypatch.setattr(bench, "encode", fake_encode)
+    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+                     "--height", "180", "--out", str(tmp_path / "out"), *flags])
+    return rc, captured
+
+
+def test_bench_renders_a_real_time_selection_with_its_length_tile_budget(
+        db, tmp_path, monkeypatch):
+    """The ride's day and 16 rest days at 10 s a day: 175.5 s, through the
+    API's timeline builder and the length's tile budget (D10, D13)."""
+    from datetime import date, timedelta
+
+    from src.video.camera import max_tiles_for
+    days = ",".join((date(2026, 5, 1) + timedelta(k)).isoformat() for k in range(17))
+    rc, captured = _bench_timeline(db, tmp_path, monkeypatch,
+                                   "--seconds-per-day", "10", "--days", days)
+    assert rc == 0
+    assert captured["timeline"].total_s == 175.5
+    assert captured["max_tiles"] == max_tiles_for(175.5)
+
+
+def test_bench_renders_a_10_s_video(db, tmp_path, monkeypatch):
+    rc, captured = _bench_timeline(db, tmp_path, monkeypatch, "--length", "10")
+    assert rc == 0
+    assert captured["timeline"].total_s == 10.0 and captured["max_tiles"] == 3000
+
+
+def test_bench_reports_a_selection_with_nothing_to_animate(db, tmp_path, monkeypatch, capsys):
+    rc, _ = _bench_timeline(db, tmp_path, monkeypatch, "--days", "2026-05-02")
+    assert rc == 1
+    assert "nothing to animate" in capsys.readouterr().err
+
+
+def test_bench_reports_a_real_time_video_over_the_maximum(db, tmp_path, monkeypatch, capsys):
+    from datetime import date, timedelta
+    days = ",".join((date(2026, 5, 1) + timedelta(k)).isoformat() for k in range(18))
+    rc, _ = _bench_timeline(db, tmp_path, monkeypatch, "--seconds-per-day", "10",
+                            "--days", days)                   # 185.5 s
+    assert rc == 1
+    assert "over 180 s" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [["--seconds-per-day", "1.25"], ["--days", "2026-05-xx"],
+                                   ["--seconds-per-day", "0"]])
+def test_bench_refuses_bad_options(flags, capsys):
+    with pytest.raises(SystemExit) as info:
+        bench.main(["--project", "x", "--owner", "1", *flags])
+    assert info.value.code == 2
+
+
+def test_the_timeline_cli_takes_the_same_options_and_prints_rest_days(db, capsys):
+    """``python -m src.video`` shares the bench's option flags; a rest day of
+    a real-time video is printed as such, not as the leg it holds on."""
+    from src.video.__main__ import main
+    from src.video.options import real_time_length
+    rc = main(["--project", "Ride trip", "--owner", str(db["owner"]),
+               "--seconds-per-day", "5", "--days", "2026-05-01,2026-05-02"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"{real_time_length(2, 5.0):g} s video:")
+    assert "2026-05-02  rest day   5.00 s" in out
