@@ -29,15 +29,38 @@ _MODE_WEIGHT: Dict[str, float] = {"flight": 0.5}
 _MIN_WEIGHT = 1e-6
 
 
+def card_times(budget_s: float) -> Tuple[float, float]:
+    """``(title_s, end_s)`` for a clip budget: the cards shrink with it.
+
+    Full size (2.5 s, 3.0 s) from a 18.75 s budget up; a 7.5 s budget (the
+    10 s video) gets 1.0 s and 1.5 s.
+    """
+    return min(TITLE_S, budget_s / 7.5), min(END_S, budget_s / 5.0)
+
+
+def budget_for_length(total_s: float) -> float:
+    """The clip budget ``B`` with ``B + title(B) + end(B) == total_s``.
+
+    The exact inverse of :func:`card_times`, which is piecewise linear:
+    both cards scaled up to a 20 s video, the end card full from there to
+    24.25 s, both full above (``B = total_s - FIXED_S``).
+    """
+    if total_s <= 20.0:
+        return total_s * 0.75
+    if total_s <= FIXED_S + 18.75:
+        return (total_s - END_S) * 7.5 / 8.5
+    return total_s - FIXED_S
+
+
 def clip_budget_s(total_s: float) -> float:
     """The time left for clips once the title and end cards are paid for."""
-    return total_s - FIXED_S
+    return budget_for_length(total_s)
 
 
 def max_clips(total_s: float) -> int:
     """``N_max``: how many clips of at least :data:`MIN_CLIP_S` fit.
 
-    30 s → 16, 60 s → 36, 90 s → 56.
+    10 s → 5, 30 s → 16, 60 s → 36, 90 s → 56.
     """
     return max(0, math.floor(clip_budget_s(total_s) / MIN_CLIP_S + 1e-9))
 

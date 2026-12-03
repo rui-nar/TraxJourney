@@ -16,19 +16,20 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from src.models.project import Project
 from src.video.legs import Leg, LegSet, Skipped, build_legs
 from src.video.pacing import (
-    END_S,
-    FIXED_S,
     MIN_CLIP_S,
-    TITLE_S,
     Clip,
     PacingPolicy,
     SqrtBudgetPolicy,
+    card_times,
     clip_budget_s,
     group_clips,
     max_clips,
 )
 
 DEFAULT_FPS = 30
+
+# The shortest video offered (D1): 1.0 s + 1.5 s of cards and 7.5 s of clips.
+MIN_LENGTH_S = 10.0
 
 # Each clip eases in and out over this long, or a fifth of the clip if that
 # is shorter, so the marker never starts or stops with a jerk.
@@ -148,14 +149,13 @@ class Timeline:
         self.skipped: Tuple[Skipped, ...] = tuple(skipped)
         self.total_s = float(total_s)
         self.fps = fps
-        self.title_s = TITLE_S
-        self.end_s = END_S
+        self.title_s, self.end_s = card_times(clip_budget_s(total_s))
         self.start_date = start_date or next(
             (leg.date for leg in self.legs if leg.date is not None), None)
 
         timed: List[TimedClip] = []
-        clips_end = TITLE_S + clip_budget_s(total_s)
-        t = TITLE_S
+        clips_end = self.title_s + clip_budget_s(total_s)
+        t = self.title_s
         for i, (clip, d) in enumerate(zip(clips, durations)):
             end = clips_end if i == len(clips) - 1 else t + d
             timed.append(TimedClip(i, clip, t, end, self._time_subs(clip, end - t)))
@@ -220,7 +220,7 @@ class Timeline:
         boundary the next clip has just begun. Before 0 is the title card,
         from ``total_s − end_s`` on the end card."""
         t = min(max(t, 0.0), self.total_s)
-        if t < TITLE_S:
+        if t < self.title_s:
             return self._state("title", t, None, None, self.legs[0], 0.0)
         if t >= self.clips_end_s:
             return self._state("end", t, None, None, self.legs[-1], 1.0)
@@ -246,10 +246,12 @@ def build_timeline(legset: LegSet, total_s: float, *,
     """
     if not legset.legs:
         raise NothingToAnimate("nothing to animate")
+    if total_s < MIN_LENGTH_S:
+        raise ValueError(f"a {total_s} s video is too short "
+                         f"(the minimum is {MIN_LENGTH_S} s)")
     n_max = max_clips(total_s)
     if n_max < 1:
-        raise ValueError(f"a {total_s} s video has no room for a clip "
-                         f"(needs more than {FIXED_S + MIN_CLIP_S} s)")
+        raise ValueError(f"a {total_s} s video has no room for a clip")
     clips = group_clips(legset.legs, n_max)
     durations = (policy or SqrtBudgetPolicy()).allocate(clips, clip_budget_s(total_s))
     return Timeline(legset.legs, clips, durations, total_s, fps=fps,
