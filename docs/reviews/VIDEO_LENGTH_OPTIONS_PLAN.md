@@ -117,3 +117,34 @@ Envelope questions raised: (a) MAX_TILES 3000 vs ~4,500 tiles for a 180 s video 
 - Guard: —
 - Override: —
 - Outcome: fixed (in plan)
+
+## Round 3 — 2026-12-03, reviewed at ddbda946 (fixes since 636f89d7)
+
+### R3-1 — D8 changes only buildDayIndex; the day list, effectiveSegmentDate and the day-share export keep the old rule
+- Trigger: ride 1 May, train segment dated 3 May, undated transfer, ride 4 May; tap the 1 May header → the list files the transfer under 1 May, the map no longer highlights it, a 1 May selection video leaves it out
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/shared, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in plan)
+
+### R3-2 — trip_span omits encounter dates, so day 1 still differs from the app's
+- Trigger: no trip_start, encounter dated the day before the first ride → app Day 2, video Day 1
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in plan)
+
+### R3-3 — trip_span in src/billing/trip_days.py pulls sqlmodel into the video core
+- Trigger: U2/U3 implementer imports trip_day_one from legs.py or timeline.py → test_camera_imports_no_framework fails
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in plan)
+
+Owner 2026-12-03: no fourth round; the integrated review at delivery covers these fixes.
