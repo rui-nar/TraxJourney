@@ -148,3 +148,16 @@ Envelope questions raised: (a) MAX_TILES 3000 vs ~4,500 tiles for a 180 s video 
 - Outcome: fixed (in plan)
 
 Owner 2026-12-03: no fourth round; the integrated review at delivery covers these fixes.
+
+## Unit review U5 — round 1 — 2026-12-04, reviewed at f76441f2 (77db6460..f76441f2)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-03 (no floor applies).
+
+### U5R1-1 — The full-trip day axis builds every calendar day before the 180 s cap is checked
+- Trigger: segments dated 0001-01-01 and 9999-12-31, then repeated parallel POST /video/plan → each request holds ~3.65M dates (~150 MB) in memory
+- Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: the guard's warning fires (comes back as concrete with that evidence)
+- Guard: day_axis computes the span from ordinals before building the list and logs a WARNING (span, first and last date) when it exceeds 1,000 days
+- Override: —
+- Outcome: open (guarded); triager notes the real fix (count = max−min+1, cap before the list) is also S/local if the owner overrides
