@@ -27,8 +27,24 @@ import 'package:http/http.dart' as http;
 import '../core/project_ref.dart';
 import 'client.dart';
 
-/// The lengths every plan may pick (D11).
-const kVideoLengths = [30, 60, 90];
+/// The lengths every plan may pick (D11; 10 s from
+/// docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D1).
+const kVideoLengths = [10, 30, 60, 90];
+
+/// Real-time seconds per day (VIDEO_LENGTH_OPTIONS_PLAN D3): 0.5 to 10 in
+/// steps of 0.5, as the server's `REAL_TIME_STEPS`.
+final kSecondsPerDaySteps = [for (var k = 1; k <= 20; k++) k / 2];
+
+/// The longest real-time video (D6). The plan says when a choice is over it
+/// (a null length); this is only for saying so.
+const kVideoMaxLengthS = 180;
+
+/// A preview renders at most this much of the video (D11).
+const kPreviewMaxLengthS = 90;
+
+/// The key [VideoPlan.realTimeLengths] uses for [secondsPerDay]: "0.5" …
+/// "10.0", as the server writes it.
+String realTimeKey(double secondsPerDay) => secondsPerDay.toStringAsFixed(1);
 
 /// The server's camera modes (docs/plans/VIDEO_CAMERA_QUALITY_PLAN.md, D1):
 /// `variable` (default), `overview`, `fixed` and `fixed_strict`.
@@ -72,6 +88,16 @@ class VideoPlan {
   /// Clip count per offered length, keyed by seconds.
   final Map<int, int> clipCounts;
 
+  /// Days a real-time video gives screen time to (D3): the selected days, or
+  /// every day from the first dated leg to the last. 0 when no leg is dated,
+  /// and then real-time isn't offered.
+  final int days;
+
+  /// The real-time video's length per seconds-per-day step, keyed by
+  /// [realTimeKey]; null over [kVideoMaxLengthS] (D6). Computed by the
+  /// server: the client never works a length out itself.
+  final Map<String, double?> realTimeLengths;
+
   /// Trip items that can't be animated (no line, no date…).
   final int skipped;
   final VideoQuota quota;
@@ -83,6 +109,8 @@ class VideoPlan {
     required this.available,
     required this.legs,
     required this.clipCounts,
+    this.days = 0,
+    this.realTimeLengths = const {},
     required this.skipped,
     required this.quota,
     required this.resolutions,
@@ -95,6 +123,12 @@ class VideoPlan {
           for (final e in ((json['clip_counts'] as Map?) ?? const {}).entries)
             if (int.tryParse(e.key.toString()) != null)
               int.parse(e.key.toString()): (e.value as num).toInt(),
+        },
+        days: (json['days'] as num?)?.toInt() ?? 0,
+        realTimeLengths: {
+          for (final e
+              in ((json['real_time_lengths'] as Map?) ?? const {}).entries)
+            e.key.toString(): (e.value as num?)?.toDouble(),
         },
         skipped: (json['skipped'] as List?)?.length ?? 0,
         quota: VideoQuota.fromJson(
@@ -215,12 +249,27 @@ class VideoJobStatus {
 Map<String, String> _geometryJson(Map<int, String> geometry) =>
     {for (final e in geometry.entries) e.key.toString(): e.value};
 
+/// The pacing and scope fields of a plan, create or preview body
+/// (VIDEO_LENGTH_OPTIONS_PLAN D3, D7), sent only when chosen: real-time
+/// pacing when [secondsPerDay] is set, a selection when [days] is.
+Map<String, Object> _optionsJson(double? secondsPerDay, List<String>? days) => {
+      if (secondsPerDay != null) ...{
+        'pacing': 'per_day',
+        'seconds_per_day': secondsPerDay,
+      },
+      if (days != null) 'days': days,
+    };
+
 /// Plans a video of [lengthS] seconds with the [camera] mode. [geometry] is
-/// the consent geometry, sent only once the user agreed to it.
+/// the consent geometry, sent only once the user agreed to it. With [days]
+/// (YYYY-MM-DD) the plan is for those days only. [secondsPerDay] asks for
+/// real-time pacing; the plan answers for both pacings either way.
 Future<VideoPlan> fetchVideoPlan({
   required ProjectRef ref,
   int lengthS = 60,
   String camera = kVideoCameraDefault,
+  double? secondsPerDay,
+  List<String>? days,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -229,6 +278,7 @@ Future<VideoPlan> fetchVideoPlan({
     {
       'length_s': lengthS,
       'camera': camera,
+      ..._optionsJson(secondsPerDay, days),
       if (geometry != null) 'decrypted_geometry': _geometryJson(geometry),
     },
     timeout: _kPlanTimeout,
@@ -236,12 +286,16 @@ Future<VideoPlan> fetchVideoPlan({
   return VideoPlan.fromJson(result);
 }
 
-/// Starts a render and returns its job id.
+/// Starts a render and returns its job id. With [secondsPerDay] the video is
+/// real-time and the server computes its length ([lengthS] is then
+/// ignored); with [days] it shows those days only.
 Future<int> createVideoJob({
   required ProjectRef ref,
   required int lengthS,
   required int height,
   String camera = kVideoCameraDefault,
+  double? secondsPerDay,
+  List<String>? days,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -251,6 +305,7 @@ Future<int> createVideoJob({
       'length_s': lengthS,
       'height': height,
       'camera': camera,
+      ..._optionsJson(secondsPerDay, days),
       if (geometry != null) 'decrypted_geometry': _geometryJson(geometry),
     },
     timeout: _kPlanTimeout,
@@ -260,12 +315,15 @@ Future<int> createVideoJob({
 
 /// Starts a low-resolution preview of the video these settings would make
 /// (docs/plans/VIDEO_PREVIEW_PLAN.md) and returns its job id. [height] is the
-/// resolution of that video, which the preview frames like.
+/// resolution of that video, which the preview frames like. [secondsPerDay]
+/// and [days] as for [createVideoJob].
 Future<int> createVideoPreview({
   required ProjectRef ref,
   required int lengthS,
   required int height,
   String camera = kVideoCameraDefault,
+  double? secondsPerDay,
+  List<String>? days,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -275,6 +333,7 @@ Future<int> createVideoPreview({
       'length_s': lengthS,
       'height': height,
       'camera': camera,
+      ..._optionsJson(secondsPerDay, days),
       if (geometry != null) 'decrypted_geometry': _geometryJson(geometry),
     },
     timeout: _kPlanTimeout,

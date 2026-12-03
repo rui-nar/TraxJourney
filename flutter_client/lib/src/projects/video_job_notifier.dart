@@ -12,6 +12,12 @@
 /// [VideoRequestNotifier.acceptConsent]; a declined request sends nothing.
 /// A preview (docs/plans/VIDEO_PREVIEW_PLAN.md, D8) re-sends the same geometry, so
 /// one consent covers the previews and the video of a dialog session.
+///
+/// Length, real-time pacing and "Selection only"
+/// (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6) go with every plan, create and
+/// preview. A request carries geometry only for the activities in its scope
+/// (D9): switching scope keeps what was decrypted and asks consent only for
+/// the rest.
 library;
 
 import 'dart:convert';
@@ -26,6 +32,7 @@ import '../crypto/e2ee_crypto.dart' show EncryptedField;
 import '../crypto/encryption.dart';
 import '../map/polyline_decoder.dart';
 import '../track_metrics/polyline_encoder.dart';
+import 'video_selection.dart';
 
 // The encoder now lives in track_metrics/; callers of this module still get it.
 export '../track_metrics/polyline_encoder.dart' show encodePolyline;
@@ -180,7 +187,15 @@ const kPreviewPendingDeadline = Duration(minutes: 10);
 const kPreviewRunningDeadline = Duration(minutes: 6);
 
 /// The settings a preview was made for; any change makes it out of date.
-typedef VideoPreviewSettings = ({int lengthS, String camera, int height});
+/// [lengthS] is the fit length (null in real-time), [secondsPerDay] the
+/// real-time pace (null in fit).
+typedef VideoPreviewSettings = ({
+  int? lengthS,
+  double? secondsPerDay,
+  bool selectionOnly,
+  String camera,
+  int height,
+});
 
 /// What the consent step interrupted, to resume once accepted.
 enum _ConsentFor { plan, submit, preview }
@@ -227,6 +242,10 @@ class VideoRequestNotifier extends ChangeNotifier {
   /// `GET …/activities/{id}/track` through [client].
   final TrackFetcher? fetchTrack;
 
+  /// What the trip view had selected when the dialog opened; null when
+  /// nothing was, and then "Selection only" can't be chosen.
+  final VideoSelection? selection;
+
   /// The preview deadlines' clock and poll wait; injectable for tests.
   final DateTime Function() _now;
   final Future<void> Function(Duration) _wait;
@@ -237,6 +256,7 @@ class VideoRequestNotifier extends ChangeNotifier {
     this.client,
     this.reveal,
     this.fetchTrack,
+    this.selection,
     DateTime Function()? now,
     Future<void> Function(Duration)? wait,
   })  : _now = now ?? DateTime.now,
@@ -253,6 +273,48 @@ class VideoRequestNotifier extends ChangeNotifier {
 
   int lengthS = 60;
   int? height;
+
+  /// Real-time pacing (D3): every day gets [secondsPerDay] seconds, and the
+  /// length comes from the plan's `real_time_lengths`.
+  bool realTime = false;
+  double secondsPerDay = 1.0;
+
+  /// Only the [selection]'s days (D7).
+  bool selectionOnly = false;
+
+  /// A selection with at least one day: "Selection only" can be chosen.
+  bool get canSelectOnly => selection?.days.isNotEmpty == true;
+
+  /// The plan has a day axis: real-time can be chosen (D3, review R1-6).
+  bool get canRealTime => (plan?.days ?? 0) > 0;
+
+  /// The length of the video these settings make, in seconds; null in
+  /// real-time when that pace is over [kVideoMaxLengthS] (or there is no
+  /// day axis), and then nothing can be made.
+  double? get videoLengthS => realTime
+      ? plan?.realTimeLengths[realTimeKey(secondsPerDay)]
+      : lengthS.toDouble();
+
+  /// The `seconds_per_day` sent: only in real-time.
+  double? get _secondsPerDayOut => realTime ? secondsPerDay : null;
+
+  /// The `days` sent, sorted: only with "Selection only".
+  List<String>? get _daysOut =>
+      selectionOnly && canSelectOnly ? (selection!.days.toList()..sort()) : null;
+
+  /// The consent geometry a request sends: everything decrypted for the
+  /// full trip, only the selected days' activities for a selection (D9).
+  /// Null when there is none for this scope.
+  Map<int, String>? get _scopedGeometry {
+    final g = _geometry;
+    if (g == null || _daysOut == null) return g;
+    final ids = selection!.activityIds;
+    final scoped = {
+      for (final e in g.entries)
+        if (ids.contains(e.key)) e.key: e.value,
+    };
+    return scoped.isEmpty ? null : scoped;
+  }
 
   /// The dialog's camera choice: 'variable', 'overview' or 'fixed'.
   String cameraChoice = kVideoCameraDefault;
@@ -287,7 +349,7 @@ class VideoRequestNotifier extends ChangeNotifier {
   int? consentProgress;
 
   /// How many decrypted tracks this request will send.
-  int get consentedCount => _geometry?.length ?? 0;
+  int get consentedCount => _scopedGeometry?.length ?? 0;
 
   VideoPreviewPhase previewPhase = VideoPreviewPhase.idle;
 
@@ -308,12 +370,26 @@ class VideoRequestNotifier extends ChangeNotifier {
 
   VideoPreviewSettings? get _settings {
     final h = height;
-    return h == null ? null : (lengthS: lengthS, camera: camera, height: h);
+    return h == null
+        ? null
+        : (
+            lengthS: realTime ? null : lengthS,
+            secondsPerDay: _secondsPerDayOut,
+            selectionOnly: _daysOut != null,
+            camera: camera,
+            height: h,
+          );
   }
 
-  /// A preview is shown but the length, camera or resolution changed since.
+  /// A preview is shown but the length, pacing, scope, camera or resolution
+  /// changed since.
   bool get previewOutOfDate =>
       previewBytes != null && previewSettings != _settings;
+
+  /// The video is longer than a preview renders (D11): the preview shows
+  /// only its first [kPreviewMaxLengthS] seconds.
+  bool get previewIsPartial =>
+      (videoLengthS ?? 0) > kPreviewMaxLengthS;
 
   bool get previewInFlight =>
       previewPhase == VideoPreviewPhase.requesting ||
@@ -321,9 +397,13 @@ class VideoRequestNotifier extends ChangeNotifier {
       previewPhase == VideoPreviewPhase.running;
 
   /// Previews are free (D3) and render on the default queue, so neither the
-  /// monthly quota nor the `video` worker being down gates them.
+  /// monthly quota nor the `video` worker being down gates them. A
+  /// real-time video over the maximum can't be previewed either.
   bool get canPreview =>
-      _previewable(phase) && height != null && !previewInFlight;
+      _previewable(phase) &&
+      height != null &&
+      videoLengthS != null &&
+      !previewInFlight;
 
   static bool _previewable(VideoRequestPhase p) =>
       p == VideoRequestPhase.ready ||
@@ -334,6 +414,7 @@ class VideoRequestNotifier extends ChangeNotifier {
   bool get canSubmit =>
       phase == VideoRequestPhase.ready &&
       height != null &&
+      videoLengthS != null &&
       quota?.exhausted != true;
 
   /// Once the dialog is gone nothing new is sent: a job created then would
@@ -375,6 +456,32 @@ class VideoRequestNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Turns real-time on or off. The plan already answers for both pacings,
+  /// so nothing is asked again; it can't be turned on without a day axis.
+  void setRealTime(bool on) {
+    if (on && !canRealTime) return;
+    realTime = on;
+    notifyListeners();
+  }
+
+  /// One of [kSecondsPerDaySteps]; anything else is ignored.
+  void setSecondsPerDay(double s) {
+    if (!kSecondsPerDaySteps.contains(s)) return;
+    secondsPerDay = s;
+    notifyListeners();
+  }
+
+  /// Switches between the full trip and the selection, and plans the new
+  /// scope: its clip counts, days and lengths differ, and so does the
+  /// consent it needs (D9) — a 409 then lists only what isn't decrypted yet.
+  Future<void> setSelectionOnly(bool on) async {
+    if (on && !canSelectOnly) return;
+    if (on == selectionOnly) return;
+    selectionOnly = on;
+    quotaError = null;
+    await loadPlan();
+  }
+
   void setHeight(int h) {
     height = h;
     // A refused resolution is fixed by picking another; a used-up month isn't.
@@ -393,9 +500,13 @@ class VideoRequestNotifier extends ChangeNotifier {
         ref: ref,
         lengthS: lengthS,
         camera: camera,
-        geometry: _geometry,
+        secondsPerDay: _secondsPerDayOut,
+        days: _daysOut,
+        geometry: _scopedGeometry,
         client: client);
     plan = p;
+    // A scope without a dated leg has no real-time video (review R1-6).
+    if (p.days == 0) realTime = false;
     final allowed = p.resolutions;
     if (height == null || !allowed.contains(height)) {
       height = allowed.isEmpty ? null : allowed.last;
@@ -420,7 +531,12 @@ class VideoRequestNotifier extends ChangeNotifier {
 
   Future<void> submit() async {
     final h = height;
-    if (h == null || _disposed || quota?.exhausted == true) return;
+    if (h == null ||
+        _disposed ||
+        quota?.exhausted == true ||
+        videoLengthS == null) {
+      return;
+    }
     errorMessage = null;
     quotaError = null;
     _set(VideoRequestPhase.submitting);
@@ -430,7 +546,9 @@ class VideoRequestNotifier extends ChangeNotifier {
           lengthS: lengthS,
           height: h,
           camera: camera,
-          geometry: _geometry,
+          secondsPerDay: _secondsPerDayOut,
+          days: _daysOut,
+          geometry: _scopedGeometry,
           client: client);
       _geometry = null;
       _set(VideoRequestPhase.started);
@@ -520,10 +638,12 @@ class VideoRequestNotifier extends ChangeNotifier {
     try {
       id = await createVideoPreview(
           ref: ref,
-          lengthS: settings.lengthS,
+          lengthS: settings.lengthS ?? lengthS,
           height: settings.height,
           camera: settings.camera,
-          geometry: _geometry,
+          secondsPerDay: settings.secondsPerDay,
+          days: _daysOut,
+          geometry: _scopedGeometry,
           client: client);
     } catch (e) {
       if (!stale()) _previewFailed(e);
@@ -613,7 +733,7 @@ class VideoRequestNotifier extends ChangeNotifier {
         return _setPreview(VideoPreviewPhase.unavailable);
       }
       previewError = e.statusCode == 422
-          ? apiErrorDetail(e.body)
+          ? _errorDetail(e.body)
           : 'Could not make the preview. Please try again.';
     } else {
       previewError = 'Could not make the preview. Please try again.';
@@ -651,7 +771,7 @@ class VideoRequestNotifier extends ChangeNotifier {
         return;
       }
       errorMessage = e.statusCode == 422
-          ? apiErrorDetail(e.body)
+          ? _errorDetail(e.body)
           : 'Could not ${forSubmit ? 'start' : 'plan'} the video. Please try again.';
     } else {
       errorMessage =
@@ -659,4 +779,19 @@ class VideoRequestNotifier extends ChangeNotifier {
     }
     _set(VideoRequestPhase.error);
   }
+}
+
+/// A 422's reason: the `message` of a `{code, message}` detail
+/// (`video_too_long`, `no_dates`), else what [apiErrorDetail] reads.
+String _errorDetail(String body) {
+  try {
+    final decoded = jsonDecode(body);
+    final detail = decoded is Map ? decoded['detail'] : null;
+    if (detail is Map && detail['message'] is String) {
+      return detail['message'] as String;
+    }
+  } on FormatException {
+    // Not JSON: apiErrorDetail shows it as it came.
+  }
+  return apiErrorDetail(body);
 }

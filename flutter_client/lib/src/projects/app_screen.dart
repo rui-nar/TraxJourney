@@ -46,6 +46,7 @@ import 'social_share_dialog.dart';
 import 'sync_import_notifier.dart';
 import 'sync_import_dialog.dart';
 import 'video_config_dialog.dart';
+import 'video_selection.dart';
 import 'video_status_card.dart';
 import 'viewport_sync.dart';
 
@@ -483,11 +484,23 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     if (!mounted) return;
     final notifier = context.read<ProjectNotifier>();
     final messenger = ScaffoldMessenger.of(context);
+    // "Selection only" shows the days the map highlights now
+    // (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D7).
+    final s = notifier.selectionFacet;
+    final selection = videoSelection(
+      items: notifier.itemsFacet.items,
+      activities: notifier.itemsFacet.activities,
+      selectedDay: s.selectedDay,
+      selectedDays: s.selectedDays,
+      selectedActivityId: s.selectedActivityId,
+      selectedSegmentId: s.selectedSegmentId,
+    );
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => VideoConfigDialog(
         projectRef: widget.projectRef,
+        selection: selection,
         activities: () => notifier.itemsFacet.activities,
         onStarted: (jobId) {
           _videoStatusNotifier.start(ref: widget.projectRef, jobId: jobId);
