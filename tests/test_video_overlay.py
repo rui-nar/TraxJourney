@@ -25,14 +25,19 @@ from src.video.camera import (
     TILE_SIZE,
     Shot,
     camera_path,
+    frame_count,
     lonlat_to_world,
     overview,
     world_to_lonlat,
 )
 from src.video.legs import build_legs
+from src.video.options import VideoOptions, timeline_for_options
 from src.video.overlay import ICON_DIR, MODE_COLORS, Overlay
 from src.video.renderer import FrameRenderer
 from src.video.timeline import build_timeline
+from tests.test_video_per_day import _activity as _per_day_activity
+from tests.test_video_per_day import _project as _per_day_project
+from tests.test_video_per_day import _thirty_days
 from tests.test_video_renderer import _activity, _benchmark_trip, fake_tile, timeline30
 
 SMALL = (320, 180)
@@ -291,6 +296,70 @@ def test_the_overview_layout_is_deterministic_and_fixed_for_the_video():
         for r in a.hud_rects().values():
             hud.paste((0, 0, 0), r)
         assert hud.getbbox() is None
+
+
+# ── real-time rest days and 10 s videos (VIDEO_LENGTH_OPTIONS_PLAN U4) ───────
+
+def test_a_rest_day_has_no_speed_badge_and_shows_its_date():
+    tl = timeline_for_options(_thirty_days(), VideoOptions(pacing="per_day", seconds_per_day=1.0))
+    ov = Overlay(tl, SMALL, "Trip")
+    rest = tl.sample(tl.title_s + 2.5)      # 3 May, between the rides of days 2 and 5
+    ride = tl.sample(tl.title_s + 0.5)
+    assert rest.idle and not ride.idle
+    rows = ov._hud_rows(rest)
+    assert rows["speed"] == []
+    assert [text for _, text, _ in rows["date"]] == ["Day 3 · 3 May 2026"]
+    assert ov._hud_rows(ride)["speed"]
+    # Drawn: the speed panel's corner (bottom left) stays empty on the rest day.
+    w, h = SMALL
+    for state, badge in ((rest, False), (ride, True)):
+        hud = Image.new("RGB", SMALL, (0, 0, 0))
+        ov._draw_hud(hud, state)
+        assert ov.hud_corners["speed"] == "bl"
+        assert (hud.crop((0, h // 2, w // 2, h)).getbbox() is not None) == badge
+        assert hud.crop((0, 0, w // 2, h // 2)).getbbox() is not None      # the date
+
+
+def _ten_seconds(pacing: str):
+    """A 10 s video at 8 fps: the benchmark trip in fit pacing, or two rides
+    three days apart in real-time at 0.5 s a day (stretched to the minimum),
+    with two rest days."""
+    if pacing == "fit":
+        return build_timeline(build_legs(_benchmark_trip()), 10.0, fps=8)
+    project = _per_day_project(_per_day_activity(1, date(2026, 5, 1)),
+                               _per_day_activity(2, date(2026, 5, 4)))
+    return timeline_for_options(project, VideoOptions(pacing="per_day", seconds_per_day=0.5),
+                                fps=8)
+
+
+@pytest.mark.parametrize("camera", ["variable", "overview", "fixed", "fixed_strict"])
+@pytest.mark.parametrize("pacing", ["fit", "per_day"])
+def test_a_ten_second_video_renders_every_frame(camera, pacing):
+    tl = _ten_seconds(pacing)
+    assert tl.total_s == 10.0
+    assert any(tl.sample(n / tl.fps).idle for n in range(80)) == (pacing == "per_day")
+    frames = FrameRenderer(tl, SMALL, "Trip", tile_fetcher=fake_tile, camera=camera)
+    try:
+        sizes = [frames.frame(n).size for n in range(frame_count(tl, tl.fps))]
+    finally:
+        frames.close()
+    assert sizes == [SMALL] * 80
+
+
+def test_the_cards_of_a_ten_second_video_are_opaque_long_enough_to_read():
+    """The 1.0 s title is fully opaque for its first 0.5 s, then fades out
+    by the first clip; the 1.5 s end card fades in over 0.5 s and holds the
+    last second."""
+    tl = build_timeline(build_legs(_benchmark_trip()), 10.0)
+    assert (tl.title_s, tl.end_s) == (1.0, 1.5)
+    ov = Overlay(tl, SMALL, "Trip")
+    cards = [ov._card_alpha(tl.sample(n / 30)) for n in range(300)]
+    opaque = [n for n, (card, a) in enumerate(cards) if card is ov.title_card and a >= 1.0]
+    assert opaque == list(range(16))                     # 0 … 0.5 s
+    assert cards[29][0] is ov.title_card and 0 < cards[29][1] < 0.1
+    assert cards[30][0] is None                          # the first clip frame
+    opaque = [n for n, (card, a) in enumerate(cards) if card is ov.end_card and a >= 1.0]
+    assert opaque == list(range(270, 300))               # 9.0 … 10 s
 
 
 # ── overview timing ──────────────────────────────────────────────────────────

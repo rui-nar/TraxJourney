@@ -680,10 +680,11 @@ class Overlay:
         frame.paste(patch, self._panel_rect(anchor, pw, ph)[:2], patch)
 
     def _hud_rows(self, state: FrameState) -> Dict[str, list]:
-        """Each HUD panel's rows in *state*; a panel without rows isn't drawn."""
+        """Each HUD panel's rows in *state*; a panel without rows isn't drawn.
+        On a rest day (``state.idle``) nothing travels: no speed badge."""
         return {
             "date": [(None, state.date_label, self.hud)] if state.date_label else [],
-            "speed": [(state.mode, format_speed(state.speed_kmh), self.hud)],
+            "speed": [] if state.idle else [(state.mode, format_speed(state.speed_kmh), self.hud)],
             "counters": [(m, format_km(state.km_by_mode[m]), self.hud_small)
                          for m in self.modes if state.km_by_mode.get(m, 0.0) >= 0.05],
         }
