@@ -69,3 +69,51 @@ Envelope questions raised: (a) MAX_TILES 3000 vs ~4,500 tiles for a 180 s video 
 - Guard: —
 - Override: user: Fix now — envelope (a) answered: scale the tile cap for videos over 90 s (D13)
 - Outcome: fixed (in plan)
+
+## Round 2 — 2026-12-03, reviewed at 636f89d7 (fixes since ad67c3e5)
+
+### R2-1 — Map date rule + real-time day sort: undated segment after a dated segment dates backwards
+- Owner choice: change the map too — a dated segment advances the carried date (plan D8)
+- Trigger: ride 1 May, train segment dated 3 May, undated transfer, ride 4 May → fit ticker 1, 3, 1, 4 (today 1, 3, 3, 4); real-time plays the transfer before the train
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/shared, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in plan)
+
+### R2-3 — trip_day_one is not the app's day 1 and silently changes Day N in fit videos
+- Trigger: trip without trip_start, journal entry the day before the first ride, selection of app Day 10–16 → ticker Day 9–15
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in plan)
+
+### R2-2 — A leg can end up with no date under corrected D8
+- Trigger: segments-only trip whose last segment is undated after dated segments → blank ticker; real-time sort on None
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: the approved R2-1 fix still leaves a leg undated on a trip with a dated leg, or a user reports a blank ticker / failed real-time video on a segments-only trip
+- Guard: —
+- Override: —
+- Outcome: open (expected to vanish with the R2-1 fix: every leg is dated whenever one is)
+
+### R2-4 — U4 makes camera.py import from basemap_bands.py: import cycle, breaks the no-Pillow test
+- Trigger: U4 implementer follows step 4 → ImportError, or test_camera_imports_no_framework fails
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in plan)
+
+### R2-5 — U5 calls max_tiles_for, which U4 creates in the same wave
+- Trigger: deliver-plan runs U4 and U5 in parallel → U5 lacks the function or writes a colliding copy
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in plan)
