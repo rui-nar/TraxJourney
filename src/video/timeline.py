@@ -14,6 +14,7 @@ day.
 from __future__ import annotations
 
 import bisect
+import logging
 import math
 from dataclasses import dataclass, replace
 from datetime import date
@@ -36,7 +37,13 @@ from src.video.pacing import (
     per_day_clips,
 )
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_FPS = 30
+
+# A full-trip day axis longer than this is logged: absurd leg dates would
+# expand into millions of days on every plan request (U5R1-1).
+_SPAN_WARN_DAYS = 1000
 
 # The shortest video offered (D1): 1.0 s + 1.5 s of cards and 7.5 s of clips.
 MIN_LENGTH_S = 10.0
@@ -331,9 +338,13 @@ def day_axis(legs: Sequence[Leg], days: Optional[AbstractSet[date]] = None) -> L
         axis = sorted(days)
     else:
         dated = [leg.date for leg in legs if leg.date is not None]
-        axis = [] if not dated else [
-            date.fromordinal(n)
-            for n in range(min(dated).toordinal(), max(dated).toordinal() + 1)]
+        axis = []
+        if dated:
+            lo, hi = min(dated), max(dated)
+            span = hi.toordinal() - lo.toordinal() + 1
+            if span > _SPAN_WARN_DAYS:
+                logger.warning("video day axis spans %d days (%s to %s)", span, lo, hi)
+            axis = [date.fromordinal(n) for n in range(lo.toordinal(), hi.toordinal() + 1)]
     if not axis:
         raise NoDates("no dated leg")
     return axis
