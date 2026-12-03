@@ -140,7 +140,11 @@ def test_mutating_the_activity_and_busting_manually_is_reflected(env):
     resp = client.get("/api/projects/Trip")
     assert resp.headers["x-cache"] == "MISS"
     decoded = polyline_lib.decode(_activity(resp)["map"]["summary_polyline"])
-    assert decoded == pytest.approx(_LINE_AFTER)
+    # pytest.approx compares flat sequences only (nested ones raise since 9.2),
+    # so the polyline is checked point by point.
+    assert len(decoded) == len(_LINE_AFTER)
+    for got, want in zip(decoded, _LINE_AFTER):
+        assert got == pytest.approx(want)
 
 
 def test_two_callers_get_their_own_scoped_response(env):

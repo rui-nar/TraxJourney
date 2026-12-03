@@ -246,13 +246,13 @@ point them at your own repository if you change the code.
 ### Third-party notice
 
 The published image decodes and converts HEIC photos with the libraries that
-ship inside the [`pillow-heif`](https://pypi.org/project/pillow-heif/) 1.8.1
+ship inside the [`pillow-heif`](https://pypi.org/project/pillow-heif/) 1.9.0
 wheel. They are separate programs under their own licences; this is the offer
 of their source. Each link is the exact upstream source of the version bundled
 in that wheel.
 
 | Library | Version | Licence | Source |
 |---|---|---|---|
-| libheif | 1.23.6 | LGPL-3.0 | <https://github.com/strukturag/libheif/tree/v1.23.6> |
+| libheif | 1.23.7 | LGPL-3.0 | <https://github.com/strukturag/libheif/tree/v1.23.7> |
 | libde265 | 1.1.3 | LGPL-3.0 | <https://github.com/strukturag/libde265/tree/v1.1.3> |
 | x265 | 4.3 | GPL-2.0-or-later | <https://github.com/Multicorewareinc/x265/tree/4.3> |
