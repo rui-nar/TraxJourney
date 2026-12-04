@@ -1,5 +1,5 @@
 import 'package:cryptography_plus/cryptography_plus.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:traxjourney_client/src/crypto/encryption_service.dart';
@@ -70,12 +70,12 @@ Future<void> _pump(WidgetTester tester, EncryptionService svc) =>
       routerConfig: GoRouter(routes: [
         GoRoute(
           path: '/',
-          builder: (_, __) =>
+          builder: (_, _) =>
               Scaffold(body: RecoveryKeyBanner(service: svc)),
         ),
         GoRoute(
           path: kReplaceRecoveryKeyRoute,
-          builder: (_, __) => const Text('replace screen'),
+          builder: (_, _) => const Text('replace screen'),
         ),
       ]),
     ));

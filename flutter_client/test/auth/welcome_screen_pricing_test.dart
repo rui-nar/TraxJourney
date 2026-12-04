@@ -6,7 +6,7 @@
 // hard-coded "€4 / month" that matched no plan. The price now comes from the
 // server's catalogue, and only from a plan the server actually sells.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/core/theme.dart';
 import 'package:traxjourney_client/src/auth/welcome_screen.dart';

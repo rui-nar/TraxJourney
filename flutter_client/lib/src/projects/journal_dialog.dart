@@ -1,6 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../billing/upgrade_sheet.dart';
 import '../core/picked_file_bytes.dart';
@@ -397,7 +397,7 @@ class _JournalDialogState extends State<JournalDialog> {
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: _existingPhotos.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (_, i) {
                       final uuid = _existingPhotos[i];
                       final markedForDelete = _photosToDelete.contains(uuid);
@@ -456,7 +456,7 @@ class _JournalDialogState extends State<JournalDialog> {
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: _pendingPhotos.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (_, i) {
                       final p = _pendingPhotos[i];
                       return Stack(

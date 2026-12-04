@@ -5,7 +5,7 @@
 /// source, because on a Strava-only trip the question has a single answer.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:traxjourney_client/src/projects/activity_panel.dart';
@@ -17,7 +17,7 @@ Map<String, dynamic> _activity({required int id, String? source}) => {
       'name': 'An activity',
       'type': 'Ride',
       'start_date_local': '2026-06-0${id.abs()}T09:00:00',
-      if (source != null) 'source': source,
+      'source': ?source,
     };
 
 ProjectNotifier _notifierWith(List<Map<String, dynamic>> activities) {

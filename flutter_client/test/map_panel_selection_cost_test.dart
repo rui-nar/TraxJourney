@@ -12,7 +12,7 @@
 // `build_specs` wraps all geo-derived work, so "it ran exactly once across
 // several selection changes" is the invariant, and it holds on any machine.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/core/perf_timing.dart';
@@ -87,7 +87,7 @@ void main() {
       home: Scaffold(
         body: ListenableBuilder(
           listenable: notifier,
-          builder: (_, __) => MapPanel(
+          builder: (_, _) => MapPanel(
             notifier: notifier,
             mapController: controller,
             basemapUrl: 'https://example.invalid/{z}/{x}/{y}.png',
@@ -135,7 +135,7 @@ void main() {
       home: Scaffold(
         body: ListenableBuilder(
           listenable: notifier,
-          builder: (_, __) => MapPanel(
+          builder: (_, _) => MapPanel(
             notifier: notifier,
             mapController: controller,
             basemapUrl: 'https://example.invalid/{z}/{x}/{y}.png',

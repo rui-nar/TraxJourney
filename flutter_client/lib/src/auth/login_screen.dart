@@ -4,7 +4,7 @@ library;
 import 'dart:async' show StreamSubscription;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:provider/provider.dart';
@@ -272,7 +272,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
                       // ── Error banner ──────────────────────────────────────
                       Consumer<AuthNotifier>(
-                        builder: (_, auth, __) => auth.error == null
+                        builder: (_, auth, _) => auth.error == null
                             ? const SizedBox.shrink()
                             : _ErrorBanner(
                                 message: auth.error!,
@@ -323,7 +323,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                             const SizedBox(height: 24),
                             Consumer<AuthNotifier>(
-                              builder: (_, auth, __) => auth.isLoading
+                              builder: (_, auth, _) => auth.isLoading
                                   ? const SizedBox(
                                       height: 44,
                                       child: Center(
@@ -368,7 +368,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       kIsWeb
                           ? buildGoogleSignInButton()
                           : Consumer<AuthNotifier>(
-                              builder: (_, auth, __) => OutlinedButton.icon(
+                              builder: (_, auth, _) => OutlinedButton.icon(
                                 onPressed: auth.isLoading
                                     ? null
                                     : _mobileGoogleSignIn,
@@ -376,7 +376,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   'https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg',
                                   width: 18,
                                   height: 18,
-                                  errorBuilder: (_, __, ___) => const Icon(
+                                  errorBuilder: (_, _, _) => const Icon(
                                       Icons.account_circle_outlined,
                                       size: 20),
                                 ),
@@ -392,8 +392,8 @@ class _LoginScreenState extends State<LoginScreen> {
                         // tap never opens Apple's popup after the click.
                         ValueListenableBuilder(
                           valueListenable: appleJsState,
-                          builder: (_, __, ___) => Consumer<AuthNotifier>(
-                            builder: (_, auth, __) => SignInWithAppleButton(
+                          builder: (_, _, _) => Consumer<AuthNotifier>(
+                            builder: (_, auth, _) => SignInWithAppleButton(
                               onPressed: auth.isLoading || appleJsLoading
                                   ? null
                                   : _appleSignIn,

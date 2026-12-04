@@ -267,7 +267,7 @@ Future<Map<String, Object?>> _encryptedActivity({
     'is_edited': isEdited,
     'source': source,
     'total_elevation_gain': gain,
-    if (hasGainSnapshot != null) 'has_gain_snapshot': hasGainSnapshot,
+    'has_gain_snapshot': ?hasGainSnapshot,
   };
 }
 

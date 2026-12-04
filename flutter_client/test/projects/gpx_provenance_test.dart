@@ -23,7 +23,7 @@ Map<String, dynamic> _activity({
       'id': source == 'gpx' ? -7 : 4242,
       'name': 'An activity',
       'type': type,
-      if (source != null) 'source': source,
+      'source': ?source,
       'start_date_local': '${day}T09:00:00Z',
     };
 

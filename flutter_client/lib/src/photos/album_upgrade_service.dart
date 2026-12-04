@@ -355,9 +355,9 @@ class AlbumCandidate {
 class AlbumUpgradeService {
   final ApiClient? _client;
 
-  /// [client] is injectable for tests; production reads the global [api] at
+  /// [_client] is injectable for tests; production reads the global [api] at
   /// call time, so a server override swapped in at startup is honoured.
-  AlbumUpgradeService({ApiClient? client}) : _client = client;
+  AlbumUpgradeService({this._client});
 
   ApiClient get _api => _client ?? api;
 
@@ -407,7 +407,7 @@ class AlbumUpgradeService {
       _run(() async {
         final data = await _api.post(ref.path('/photo-upgrade/scans'), {
           'album_id': albumId,
-          if (albumName != null) 'album_name': albumName,
+          'album_name': ?albumName,
           'include_memories': includeMemories,
           'include_journal': includeJournal,
         }) as Map<String, dynamic>;
@@ -440,9 +440,9 @@ class AlbumUpgradeService {
   }) =>
       _run(() async {
         final data = await _api.patch('${_scan(scanId)}/suggestions/$suggestionId', {
-          if (selected != null) 'selected': selected,
-          if (assetId != null) 'asset_id': assetId,
-          if (rejected != null) 'rejected': rejected,
+          'selected': ?selected,
+          'asset_id': ?assetId,
+          'rejected': ?rejected,
         }) as Map<String, dynamic>;
         return (
           UpgradeSuggestion.fromJson((data['suggestion'] as Map).cast<String, dynamic>()),

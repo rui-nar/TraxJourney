@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -122,7 +122,7 @@ void main() {
       home: Scaffold(
         body: ListenableBuilder(
           listenable: notifier,
-          builder: (_, __) => MapPanel(
+          builder: (_, _) => MapPanel(
             notifier: notifier,
             mapController: controller,
             basemapUrl: 'https://example.invalid/{z}/{x}/{y}.png',

@@ -5,7 +5,7 @@ import 'dart:async' show StreamSubscription, Timer;
 
 import 'package:cryptography_plus/cryptography_plus.dart';
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart' show MapEvent;
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:go_router/go_router.dart';
@@ -501,7 +501,7 @@ class _SharedProjectViewState extends State<_SharedProjectView>
                                 pn.selectionFacet,
                                 pn.styleFacet,
                               ]),
-                              builder: (_, __) => ElevationChart(
+                              builder: (_, _) => ElevationChart(
                                 activities: pn.itemsFacet.activities,
                                 selectedActivityId:
                                     pn.selectionFacet.selectedActivityId,

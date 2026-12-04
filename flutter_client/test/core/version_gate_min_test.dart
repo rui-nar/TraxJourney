@@ -4,7 +4,7 @@
 
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -21,7 +21,7 @@ void _stubApi(String version, String? minimum) {
     httpClient: MockClient((req) async => http.Response(
         jsonEncode({
           'version': version,
-          if (minimum != null) 'min_client_version': minimum,
+          'min_client_version': ?minimum,
         }),
         200)),
   );

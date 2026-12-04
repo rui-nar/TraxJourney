@@ -82,6 +82,9 @@ final class _UnreadablePlatformFile extends PlatformFile {
   Future<int> length() async => size;
 
   @override
+  int? lengthSync() => size;
+
+  @override
   Future<Uint8List> readAsBytes() => fail('the picked file was read');
 
   @override
@@ -101,6 +104,7 @@ class _FilePickerPlatform extends FilePickerPlatform {
     Function(FilePickerStatus)? onFileLoading,
     int compressionQuality = 0,
     AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
     WindowsOptions windowsOptions = const WindowsOptions(),
     LinuxOptions linuxOptions = const LinuxOptions(),
     WebOptions webOptions = const WebOptions(),

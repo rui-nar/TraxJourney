@@ -278,7 +278,7 @@ class _RideTimeSeriesChart extends StatelessWidget {
         barWidth: 2,
         dotData: FlDotData(
           show: rawSeries.length <= 60,
-          getDotPainter: (_, __, ___, ____) => FlDotCirclePainter(
+          getDotPainter: (_, _, _, _) => FlDotCirclePainter(
             radius: 3,
             color: s.color,
             strokeWidth: 0,

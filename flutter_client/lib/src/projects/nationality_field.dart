@@ -5,7 +5,7 @@
 /// [NationalityFieldState.value] (via a GlobalKey) at save time.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/countries.dart';
 

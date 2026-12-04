@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:traxjourney_client/src/projects/activity_panel.dart';
@@ -32,7 +32,7 @@ class _VisibilityHarness extends StatelessWidget {
             // Mirror the real narrow layout: the panel is always built but slid
             // off-screen while closed. The slide animation keeps frames flowing
             // on open, which is what flushes the panel's post-frame reveal chain.
-            builder: (_, v, __) => AnimatedSlide(
+            builder: (_, v, _) => AnimatedSlide(
               offset: v ? Offset.zero : const Offset(-1, 0),
               duration: const Duration(milliseconds: 280),
               child: SizedBox(

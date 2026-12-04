@@ -36,7 +36,7 @@ Map<String, dynamic> _rawCandidate({
     {
       'id': id,
       'taken_at': takenAt,
-      if (localTakenAt != null) 'local_taken_at': localTakenAt,
+      'local_taken_at': ?localTakenAt,
       'lat': lat,
       'lon': lon,
       'thumb_url': thumbUrl,

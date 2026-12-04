@@ -1,6 +1,6 @@
 // ignore_for_file: deprecated_member_use
 import 'package:cryptography_plus/cryptography_plus.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/design_tokens.dart' show kMonoFontFamily;
 import '../api/client.dart';
@@ -676,7 +676,7 @@ class _MemoryDetailModalState extends State<_MemoryDetailModal> {
                       child: ListView.separated(
                         scrollDirection: Axis.horizontal,
                         itemCount: photos.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 6),
+                        separatorBuilder: (_, _) => const SizedBox(width: 6),
                         itemBuilder: (_, i) => GestureDetector(
                           onTap: () => setState(() => _photoViewerIndex = i),
                           child: ClipRRect(

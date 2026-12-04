@@ -7,7 +7,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/crypto/e2ee_crypto.dart';
 import 'package:traxjourney_client/src/crypto/encryption_locked_banner.dart';

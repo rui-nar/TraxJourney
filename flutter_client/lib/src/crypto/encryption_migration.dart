@@ -643,7 +643,7 @@ class EncryptionMigration {
     final next = await _write('/api/activities/$id', {
       ...body,
       'project': tripName,
-      if (owner != null) 'owner': owner,
+      'owner': ?owner,
       'lock_version': expected,
     }, expected, result, activity: true, counted: true);
     // Neither written nor skipped: refused as not this user's to write.

@@ -7,7 +7,7 @@ library;
 
 import 'dart:async' show Timer, StreamSubscription;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart' show MapEvent;
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:go_router/go_router.dart';
@@ -425,7 +425,7 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
           ListenableBuilder(
             listenable: Listenable.merge(
                 [notifier.selectionFacet, notifier.itemsFacet]),
-            builder: (_, __) {
+            builder: (_, _) {
               final active = notifier.selectionFacet.tagFilter.isNotEmpty;
               return IconButton(
                 icon: Badge(
@@ -488,7 +488,7 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
           // ── Auto-sync banner ─────────────────────────────────────────────
           Selector<ViewProjectNotifier, bool>(
             selector: (_, n) => n.pendingSync != null,
-            builder: (context, hasSync, __) {
+            builder: (context, hasSync, _) {
               if (!hasSync) return const SizedBox.shrink();
               final n = context.read<ViewProjectNotifier>();
               final strava = n.pendingSync!.strava.length;
@@ -517,7 +517,7 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
           // ── Offline / stale-cache banner ──────────────────────────────────
           Selector<ViewProjectNotifier, bool>(
             selector: (_, n) => n.offlineFromCache,
-            builder: (context, offline, __) {
+            builder: (context, offline, _) {
               if (!offline) return const SizedBox.shrink();
               final n = context.read<ViewProjectNotifier>();
               return MaterialBanner(
@@ -546,7 +546,7 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
           // ── Degraded-route upgrade banner (issue #207) ───────────────────
           Selector<ViewProjectNotifier, bool>(
             selector: (_, n) => n.degradedRouteUpgradeAvailable,
-            builder: (context, hasUpgrade, __) {
+            builder: (context, hasUpgrade, _) {
               if (!hasUpgrade) return const SizedBox.shrink();
               final n = context.read<ViewProjectNotifier>();
               return MaterialBanner(
@@ -657,7 +657,7 @@ class _ViewLayout extends StatelessWidget {
               notifier.selectionFacet,
               notifier.styleFacet,
             ]),
-            builder: (_, __) => ElevationChart(
+            builder: (_, _) => ElevationChart(
               activities: notifier.itemsFacet.activities,
               selectedActivityId: notifier.selectionFacet.selectedActivityId,
               onCursorChanged: (pos) =>

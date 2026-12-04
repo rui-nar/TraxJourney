@@ -3,7 +3,7 @@
 // hand off to /login, and Skip is unavailable once the last page is reached
 // (its own "Get started" button is the only way off it).
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -17,8 +17,8 @@ Future<OnboardingNotifier> _pump(WidgetTester tester) async {
     initialLocation: '/onboarding',
     routes: [
       GoRoute(
-          path: '/onboarding', builder: (_, __) => const OnboardingScreen()),
-      GoRoute(path: '/login', builder: (_, __) => const Text('LOGIN SCREEN')),
+          path: '/onboarding', builder: (_, _) => const OnboardingScreen()),
+      GoRoute(path: '/login', builder: (_, _) => const Text('LOGIN SCREEN')),
     ],
   );
   await tester.pumpWidget(

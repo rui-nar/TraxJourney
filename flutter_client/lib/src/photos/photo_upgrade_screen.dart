@@ -12,7 +12,7 @@
 /// below are then just a confirmation signal, not a filter.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/design_tokens.dart';
@@ -299,7 +299,7 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
                     height: 72,
                     fit: BoxFit.cover,
                     headers: widget.notifier.photoAuthHeaders,
-                    errorBuilder: (_, __, ___) => Container(
+                    errorBuilder: (_, _, _) => Container(
                       width: 72,
                       height: 72,
                       color: Theme.of(sheetContext).colorScheme.surfaceContainerHighest,
@@ -504,7 +504,7 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
                   height: 56,
                   fit: BoxFit.cover,
                   headers: widget.notifier.photoAuthHeaders,
-                  errorBuilder: (_, __, ___) => Container(
+                  errorBuilder: (_, _, _) => Container(
                     width: 56,
                     height: 56,
                     color: theme.colorScheme.surfaceContainerHighest,
@@ -523,7 +523,7 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
                     width: 56,
                     height: 56,
                     fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Container(
+                    errorBuilder: (_, _, _) => Container(
                       width: 56,
                       height: 56,
                       color: theme.colorScheme.surfaceContainerHighest,

@@ -7,7 +7,7 @@
 /// the memory text. Any other way out (the barrier, back) is a cancel.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 enum PosterConsentChoice { cancel, withoutText, sendText }
 

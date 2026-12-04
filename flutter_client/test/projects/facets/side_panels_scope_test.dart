@@ -6,7 +6,7 @@
 // notifier, so whatever rebuilds does so on its own subscription.
 
 import 'package:fl_chart/fl_chart.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:traxjourney_client/src/core/perf_timing.dart' show perfSpans;

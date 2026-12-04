@@ -155,9 +155,8 @@ class _Http {
 }
 
 class _App {
-  _App(this.tester, {bool pendingSegment = false})
-      : auth = AuthNotifier(_AuthService()),
-        _pendingSegment = pendingSegment;
+  _App(this.tester, {this._pendingSegment = false})
+      : auth = AuthNotifier(_AuthService());
 
   final WidgetTester tester;
   final AuthNotifier auth;
