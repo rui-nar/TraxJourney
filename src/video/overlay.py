@@ -55,8 +55,9 @@ MODE_LABELS: Dict[str, str] = {
 _FAINT: RGB = (255, 255, 255)
 _FAINT_ALPHA = 96
 # The rest of the trip, faded, under the selection's route (overview framing
-# plan D4): half the faint route's alpha, so its untravelled line stays visible.
-_CONTEXT_ALPHA = 48
+# plan D4): two thirds of the faint route's alpha, so its untravelled line
+# (96) stays distinguishable.
+_CONTEXT_ALPHA = 64
 _CASING: RGB = (20, 24, 32)
 _PANEL = (12, 14, 20, 150)
 _TEXT: RGB = (255, 255, 255)

@@ -98,7 +98,7 @@ selection, two more choices say how the selected days sit in the trip:
   full-trip video would draw (D2).
 - **`overview_context`**: `"none"` (default) draws nothing outside the
   selection; `"faded"` draws the rest of the trip as a still white line at
-  alpha 48, under the selection's own route (D4).
+  alpha 64, under the selection's own route (D4).
 
 Both are accepted only with `camera: "overview"` and `days`: a non-default
 value otherwise is a 422 (D1). They are stored in `request_json` only when not

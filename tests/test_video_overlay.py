@@ -476,9 +476,10 @@ def test_the_faded_trip_is_lighter_than_the_basemap_and_fainter_than_the_route()
     faint = frame.getpixel((round(sx), int(sy)))          # the selection, untravelled
     faded = frame.getpixel((640, 600))
     assert all(b < f < s for b, f, s in zip(BASE_RGB, faded, faint))
-    # Half the faint line's alpha over the basemap, white.
+    # Alpha 64 (two thirds of the faint line's 96) over the basemap, white.
+    assert overlay_module._CONTEXT_ALPHA == 64
     for b, f in zip(BASE_RGB, faded):
-        assert abs(f - (b + (255 - b) * overlay_module._CONTEXT_ALPHA / 255)) <= 2
+        assert abs(f - (b + (255 - b) * 64 / 255)) <= 2
 
 
 def test_the_faded_layer_is_built_once_over_a_videos_frames(monkeypatch):

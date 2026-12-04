@@ -48,3 +48,7 @@ Envelope question (to the owner): an encrypted round-the-world trip can give a c
 ## Unit review U3 — round 1 — 2026-12-04, reviewed at 9d130c16 (5cd4cead..9d130c16)
 
 No findings, no envelope questions. Clean: the unit review stops (REVIEW.md §6).
+
+## Gates
+
+G1 — 2026-12-04: owner judged the faded trip too faded → G1-1: `_CONTEXT_ALPHA` 48 → 64. Framing and timing not reported yet.
