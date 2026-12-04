@@ -422,6 +422,43 @@ def test_without_a_context_the_overlay_has_no_faded_layer(monkeypatch):
         ov.draw(base.copy(), ov.overview_shot(), state)
 
 
+def _todays_draw(ov: Overlay, frame, shot, state):
+    """``Overlay.draw`` as it was before the faded layer: the same calls, none
+    for a context."""
+    if state.kind == "clip" and ov.route_over_hud:
+        ov._draw_hud(frame, state)
+        ov._draw_route(frame, shot, state)
+        ov._draw_marker(frame, shot, state)
+    elif state.kind == "clip":
+        ov._draw_route(frame, shot, state)
+        ov._draw_marker(frame, shot, state)
+        ov._draw_hud(frame, state)
+    else:
+        ov._draw_route(frame, shot, state)
+    card, a = ov._card_alpha(state)
+    if card is not None:
+        ov._paste_card(frame, card, a)
+    return frame
+
+
+@pytest.mark.parametrize("tl_fn,size", [(timeline30, (250, 180)),
+                                        (lambda: _ride_trip([(-0.8, 0.0), (0.0, 0.45), (0.8, -0.45)]),
+                                         (1280, 720))])
+def test_with_an_empty_context_frames_are_byte_identical_to_todays(tl_fn, size):
+    tl = tl_fn()
+    assert tl.context == ()
+    ov = Overlay(tl, size, "Trip", camera="overview")
+    shot = ov.overview_shot()
+    clips = ov._clip_states()
+    states = [tl.sample(0.0), tl.sample(tl.title_s * 0.9), clips[0], clips[len(clips) // 2],
+              clips[-1], tl.sample(tl.clips_end_s + 0.1), tl.sample(tl.total_s)]
+    assert {s.kind for s in states} == {"title", "clip", "end"}
+    base = Image.new("RGB", size, BASE_RGB)
+    for state in states:
+        assert (ov.draw(base.copy(), shot, state).tobytes()
+                == _todays_draw(ov, base.copy(), shot, state).tobytes())
+
+
 def test_the_faded_trip_is_lighter_than_the_basemap_and_fainter_than_the_route():
     size = (1280, 720)
     selection = [(-0.8, 0.3), (0.8, 0.3)]
