@@ -191,9 +191,14 @@ REVIEW.md defaults apply, with these additions:
   change must install over the current Play/sideloaded release: same
   `applicationId`, same signing key, higher `versionCode`. Anything in the AGP
   9 migration that could change one of these is a finding at F2 level. The
-  release workflow checks all three on the built APK, not only a person
-  installing it (owner decision, review round 1, EQ2): the signing check
-  exists; U1 adds the `applicationId` and `versionCode` check.
+  release workflow checks the built APK automatically, not only through a
+  person installing it (owner decision, review round 1, EQ2):
+  - **`applicationId` and `versionCode`:** U1 adds this check.
+  - **Signing:** the existing step rejects an unsigned or debug-signed APK,
+    which are the ways the AGP 9 migration could break signing. It does not
+    compare the certificate with the release key. Key identity stays with the
+    owner's install-over test (owner decision, round 2, EQ3). A finding that
+    needs a fingerprint check is out of envelope.
 
 ## Boundaries crossed
 
@@ -231,12 +236,25 @@ REVIEW.md defaults apply, with these additions:
     out of it.
   - **Working directory:** each unit uses its own, `/work350/<unit>` (e.g.
     `/work350/U3`).
-  - **Sources in:** from the unit's worktree,
-    `tar -C <worktree>/flutter_client -c --exclude=.dart_tool --exclude=build . | docker exec -i traxjourney-flutter-3.47.1-tests tar -x -C /work350/<unit>`.
-  - **Changes out:** a command that changes files (`pub upgrade`, `dart fix`)
-    is followed by
-    `docker exec traxjourney-flutter-3.47.1-tests tar -c -C /work350/<unit> pubspec.yaml pubspec.lock lib test | tar -x -C <worktree>/flutter_client`.
-    Then `git -C <worktree> status` must show only the expected files.
+  - **Exact commands (R2-2).** They run in **Git Bash**. Every container path
+    stays inside one quoted `bash -c` string, so MSYS never rewrites it. The
+    worktree is a POSIX path (`/e/Dev/...`, not `E:/...`, which GNU tar reads
+    as a remote host). These were run on the dev machine on 2026-12-04.
+
+    ```bash
+    W=/e/Dev/TraxJourney-<x>; U=U3; C=traxjourney-flutter-3.47.1-tests
+    # Sources in: a fresh copy of the worktree's client
+    docker exec $C bash -c "rm -rf /work350/$U && mkdir -p /work350/$U"
+    tar -C "$W/flutter_client" -cf - --exclude=.dart_tool --exclude=build . \
+      | docker exec -i $C bash -c "tar -xf - -C /work350/$U"
+    # Run: the environment is set inside the container
+    docker exec $C bash -c "export PATH=/opt/flutter350/bin:\$PATH PUB_CACHE=/root/.pub-cache-350 && cd /work350/$U && flutter pub get"
+    # Changes out: after a command that changes files (pub upgrade, dart fix)
+    docker exec $C bash -c "tar -cf - -C /work350/$U pubspec.yaml pubspec.lock lib test" \
+      | tar -xf - -C "$W/flutter_client"
+    ```
+
+    After a copy out, `git -C $W status` must show only the expected files.
   - **One heavy command at a time** (D10).
   - **After a Docker engine crash:** delete `/work350/<unit>`, copy the
     sources in again, and run `pub get` again. A crash can corrupt both the
@@ -296,20 +314,32 @@ None needs the owner before delivery.
   4. `android-release.yml`, App Bundle on validation (R1-1). The "Build signed
      App Bundle" step runs on every tag, not only when `play_release` is true,
      so the validation release proves `bundleRelease` on AGP 9 before a real
-     tag depends on it. The AAB is still attached to the GitHub release, and
-     uploaded to Play, only when `play_release` is true: a validation AAB must
-     never be offered or uploaded (STORE_DISTRIBUTION_PLAN D8). Update the
-     comment in "Resolve build version" that says validation builds stay
-     APK-only.
+     tag depends on it. A validation AAB must never be attached or uploaded
+     (STORE_DISTRIBUTION_PLAN D8). The Play steps already have
+     `if: steps.version.outputs.play_release == 'true'`. The attach step does
+     not (R2-1): today it attaches the AAB whenever the file exists,
+     which held only while the bundle was never built on validation. Change
+     its AAB branch to require `play_release` too, by passing
+     `PLAY_RELEASE: ${{ steps.version.outputs.play_release }}` in the step's
+     `env` and testing `[ "$PLAY_RELEASE" = "true" ] && [ -f … .aab ]`. The
+     APK upload stays unconditional. Update the comment in "Resolve build
+     version" that says validation builds stay APK-only.
   5. `android-release.yml`, APK identity check (EQ2). Add a step after "Verify
      the APK is release-signed". It reads the built APK with `aapt2 dump
      badging` and fails with `::error::` unless the package is
      `com.traxjourney.app` and `versionCode` equals
      `steps.version.outputs.build_number`. Shape it like the target-SDK step.
-  6. `tests/test_ci_workflows.py`: tests that the App Bundle step has no
-     `play_release` condition; that the AAB attach and the Play upload stay
-     gated on `play_release`; and that the identity step exists, runs before
-     any upload, and names `com.traxjourney.app` and the build number output.
+  6. `tests/test_ci_workflows.py`. Add tests that:
+     - the App Bundle step has no `play_release` condition;
+     - the attach step's `env` maps `PLAY_RELEASE` to
+       `steps.version.outputs.play_release`, and the line in its script that
+       uploads the `.aab` sits inside a condition that tests `$PLAY_RELEASE`.
+       A test that only checks for the `-f` file guard does not pass this
+       (R2-1);
+     - both Play steps keep their `play_release` `if:`;
+     - the identity step exists, comes before the attach step and every Play
+       step, and names `com.traxjourney.app` and
+       `steps.version.outputs.build_number`.
 - Acceptance: `uv run pytest tests/test_ci_workflows.py` passes. `git grep -n
   "3\.47\.1" -- .github tools` returns exactly one line: the "lagged real
   stable" history sentence in `tools/flutter-test/README.md` (R1-4).

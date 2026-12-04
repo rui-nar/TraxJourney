@@ -64,3 +64,27 @@ Envelope: the plan's `## Review envelope` section, plus REVIEW.md defaults
   - Decision (owner, 2026-12-04, after elaboration): (a) not floating: pubspec.lock pins exact versions and hashes, and --enforce-lockfile is repo-wide and out of scope; (b) U2 adds distributionSha256Sum to the wrapper, and Maven dependency verification is out of scope; (c) the Flutter version is exact (container tag; CI flutter-version held equal by a test), so the envelope wording is corrected and the action major-tag convention is out of scope.
 - EQ2: the in-place upgrade rule is F2-level, but only the owner's manual install checks `applicationId`/`versionCode` on the AGP 9 APK. Is that the intended gate, or should the envelope require an automated check on the built APK?
   - Decision (owner, 2026-12-04): add the automated check — U1 adds an `aapt2 dump badging` step that fails unless the package is com.traxjourney.app and versionCode equals the build number; the envelope now says so.
+
+## Round 2 — 2026-12-04, reviewed at 8caa5b8e (fixes since 00647c77)
+
+### R2-1 — U1 says the AAB attach is "still" gated on play_release, but the workflow gates it on the file existing
+- Trigger: U1's implementer removes only the App Bundle step's `if:`, as written → the owner pushes `validation` → `traxjourney-validation.aab` exists, so the attach step's `[ -f … .aab ]` branch uploads it to the validation GitHub release, which STORE_DISTRIBUTION_PLAN D8 and the DoD forbid.
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### R2-2 — The R1-2 copy-in/copy-out commands do not run as written on the Windows dev machine
+- Trigger: U3's or U4's implementer runs the literal commands → `/work350/<unit>` is never created, so `tar -x -C` fails; Git Bash rewrites the bare `/work350` path passed to docker.exe; `PATH`/`PUB_CACHE` given on the host line expand the host's PATH; Windows bsdtar `-c` without `-f -` targets the tape device → the copy fails, and the implementer improvises a transfer the plan does not define.
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified (triager)
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed
+
+### Envelope questions (owner)
+- EQ3: the envelope says the workflow checks "same signing key" on the built APK, but the existing step only rejects a debug-signed APK; it does not compare the certificate with the release key. Is "not debug-signed" the intended automated gate, with key identity left to the owner's install test, or should the step compare against the release certificate's SHA-256 fingerprint?
+  - Decision (owner, 2026-12-04): no fingerprint check. The automated gate is "not unsigned, not debug-signed"; key identity stays with the owner's install-over test. The envelope wording is corrected to say so.
