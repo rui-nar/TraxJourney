@@ -9,7 +9,8 @@
 /// the length it gives (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D12).
 ///
 /// Pops itself when the job has started (handing the id to [onStarted]) or
-/// when the user declines consent. It can't be closed while the job is being
+/// when the user declines consent, unless a selection can still be made
+/// without it (review I1-1). It can't be closed while the job is being
 /// created: the server would make (and charge) a job nobody is shown.
 library;
 
@@ -110,7 +111,8 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
         } else {
           _n.declineConsent();
           // Declining a preview's or a scope switch's consent leaves the
-          // options open.
+          // options open, and the full trip's leaves the scope open when a
+          // selection can be made.
           if (_n.phase == VideoRequestPhase.declined) {
             _closed = true;
             Navigator.of(context).pop();
@@ -214,8 +216,9 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // A selection the server refuses (nothing to animate on those
-            // days) can still go back to the full trip.
-            if (_n.selectionOnly) ...[
+            // days) can still go back to the full trip, and a full trip that
+            // fails (a track this device can't decrypt) to the selection.
+            if (_n.canSelectOnly) ...[
               _scope(context),
               const SizedBox(height: 16),
             ],
@@ -226,6 +229,22 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
             OutlinedButton(
               onPressed: () => _run(_n.loadPlan),
               child: const Text('Try again'),
+            ),
+          ],
+        );
+      case VideoRequestPhase.fullTripDeclined:
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _scope(context),
+            const SizedBox(height: 16),
+            _notice(
+              context,
+              Icons.lock_outline,
+              "This trip's tracks weren't decrypted, so the full trip can't "
+              'be made. Choose Selection only to decrypt just the selected '
+              "days' tracks.",
             ),
           ],
         );

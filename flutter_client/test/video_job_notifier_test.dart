@@ -7,7 +7,8 @@
 // puts back (F-a) and the plan it reloads with the geometry (F2-1); and the
 // length options (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6): 10 s, real-time,
 // selection only, consent geometry kept to the request's scope (D9), a
-// declined scope switch's consent, and an older server without them.
+// declined scope switch's consent, a declined full trip that still offers the
+// selection (review I1-1), and an older server without them.
 
 import 'dart:async';
 import 'dart:convert';
@@ -1243,7 +1244,7 @@ void main() {
 
     VideoRequestNotifier notifier(
         Future<http.Response> Function(http.Request) handler,
-        {VideoSelection? selection}) {
+        {VideoSelection? selection, TrackFetcher? fetchTrack}) {
       sent = [];
       final client = ApiClient(httpClient: MockClient((req) async {
         sent.add(req);
@@ -1255,7 +1256,7 @@ void main() {
         activities: activities,
         client: client,
         reveal: fakeReveal,
-        fetchTrack: fakeFetch([]),
+        fetchTrack: fetchTrack ?? fakeFetch([]),
         selection: selection,
         wait: (_) async {},
       );
@@ -1502,6 +1503,70 @@ void main() {
       final create = body(sent.firstWhere(isCreate));
       expect((create['decrypted_geometry'] as Map).keys, ['7']);
       expect(create['days'], ['2026-07-01']);
+    });
+
+    test("declining the full trip's consent offers the selection, whose "
+        'consent asks only for its days (review I1-1)', () async {
+      final n = notifier(server(encrypted: true), selection: selection);
+      await n.loadPlan();
+      expect(n.consentIds, [7, 8]);
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.fullTripDeclined);
+      expect(sent, hasLength(1));
+
+      await n.setSelectionOnly(true);
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      expect(n.consentIds, [7]);
+      expect(body(sent.last)['days'], ['2026-07-01']);
+      // Declining that too goes back to the scope choice (review U6R1-2).
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.fullTripDeclined);
+      expect(n.selectionOnly, isFalse);
+
+      await n.setSelectionOnly(true);
+      await n.acceptConsent();
+      expect(n.phase, VideoRequestPhase.ready);
+      await n.submit();
+      final create = body(sent.firstWhere(isCreate));
+      expect((create['decrypted_geometry'] as Map).keys, ['7']);
+      expect(create['days'], ['2026-07-01']);
+      expect(sent.where((r) => r.method == 'POST' && body(r)['days'] == null),
+          hasLength(1),
+          reason: 'only the first plan was for the full trip');
+    });
+
+    test("declining the selection's consent after a full trip this device "
+        "can't decrypt goes back to that error (review I1-1)", () async {
+      final n = notifier(server(encrypted: true),
+          selection: selection,
+          fetchTrack: fakeFetch([], {
+            8: {
+              ...stored8(),
+              'map': {'summary_polyline': 'v1.other.key'},
+            },
+          }));
+      await n.loadPlan();
+      await n.acceptConsent();
+      expect(n.phase, VideoRequestPhase.error);
+      final message = n.errorMessage;
+
+      await n.setSelectionOnly(true);
+      expect(n.consentIds, [7]);
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.error);
+      expect(n.errorMessage, message);
+      expect(n.selectionOnly, isFalse);
+      expect(sent.where((r) => body(r).containsKey('decrypted_geometry')),
+          isEmpty);
+    });
+
+    test("without a selection, declining the full trip's consent still ends "
+        'the request (review I1-1)', () async {
+      final n = notifier(server(encrypted: true));
+      await n.loadPlan();
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.declined);
+      expect(sent, hasLength(1));
     });
 
     group('an older server, whose plan has no days or real_time_lengths '

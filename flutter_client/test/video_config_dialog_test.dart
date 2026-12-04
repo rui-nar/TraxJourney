@@ -9,8 +9,9 @@
 // and brings the real clip counts of an encrypted trip (F2-1); and the length
 // options (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6): 10 s, Full trip /
 // Selection only, Real-time with its length line and why it is off, the 90 s
-// preview caption, a declined scope switch, an older server, and the whole
-// dialog on a 360 dp phone.
+// preview caption, a declined scope switch, a declined or undecryptable full
+// trip that still offers the selection (review I1-1), an older server, and the
+// whole dialog on a 360 dp phone.
 //
 // The dialog shows a CircularProgressIndicator while busy, so pumpAndSettle
 // would never return then: fixed frames are pumped instead.
@@ -997,11 +998,14 @@ void main() {
 
     Future<void> openWith(WidgetTester tester,
         Future<http.Response> Function(http.Request) h,
-        {VideoSelection? selection, ThemeData? theme}) async {
+        {VideoSelection? selection,
+        ThemeData? theme,
+        TrackFetcher? fetchTrack}) async {
       var t = DateTime.utc(2026, 12, 4);
       await open(tester, h,
           selection: selection,
           theme: theme,
+          fetchTrack: fetchTrack,
           now: () => t,
           wait: (d) {
             t = t.add(d);
@@ -1262,6 +1266,84 @@ void main() {
           in sent.where((r) => r.method == 'POST' && hasGeometry(r))) {
         expect((body(r)['decrypted_geometry'] as Map).keys, ['7']);
       }
+    });
+
+    /// An encrypted trip: activity 7 on the selected days, 8 outside them.
+    /// A POST without geometry for every encrypted activity in its scope is
+    /// a 409 listing the missing ones, as the server's `_consent` does (D9).
+    Future<http.Response> Function(http.Request) encrypted() => (req) async {
+          if (req.method == 'POST') {
+            final b = body(req);
+            final scope = b['days'] == null ? ['7', '8'] : ['7'];
+            final have = ((b['decrypted_geometry'] as Map?) ?? const {}).keys;
+            final missing = [
+              for (final id in scope)
+                if (!have.contains(id)) int.parse(id),
+            ];
+            if (missing.isNotEmpty) {
+              return _json(409, {
+                'detail': {
+                  ...(_consent409['detail'] as Map),
+                  'consent_required': missing,
+                  'quota': _quotaOne,
+                  'available': true,
+                }
+              });
+            }
+          }
+          return server()(req);
+        };
+
+    /// Activity 8's stored track, which this device can't decrypt.
+    Future<Map<String, dynamic>?> locked8(int id) async => {
+          'id': id,
+          'map': {'summary_polyline': 'v1.locked.cipher'},
+        };
+
+    Future<void> createSelection(WidgetTester tester) async {
+      await tap(tester, find.text('Selection only'));
+      expect(find.byType(VideoConsentDialog), findsOneWidget);
+      expect(find.textContaining('its encrypted activity'), findsOneWidget);
+      expect(body(sent.last)['days'],
+          ['2026-07-01', '2026-07-02', '2026-07-04']);
+      await tester.tap(find.text('Send and continue'));
+      await _frames(tester);
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(startedJob, 60);
+      final create = body(sent.last);
+      expect(sent.last.url.path, '/api/projects/Trip/video');
+      expect((create['decrypted_geometry'] as Map).keys, ['7']);
+      expect(create['days'], ['2026-07-01', '2026-07-02', '2026-07-04']);
+    }
+
+    testWidgets("declining the full trip's consent keeps the dialog open on "
+        "the scope, and the selection asks only for its days' tracks "
+        '(review I1-1)', (tester) async {
+      await openWith(tester, encrypted(), selection: selection);
+      expect(find.byType(VideoConsentDialog), findsOneWidget);
+      await tester.tap(find.text('Decline'));
+      await _frames(tester);
+
+      expect(find.byType(VideoConfigDialog), findsOneWidget);
+      expect(find.textContaining("tracks weren't decrypted"), findsOneWidget);
+      expect(button(tester, 'Create video').onPressed, isNull);
+      expect(sent, hasLength(1));
+      expect(hasGeometry(sent.single), isFalse);
+
+      await createSelection(tester);
+    });
+
+    testWidgets("a track outside the selection this device can't decrypt "
+        'still lets the selection be made (review I1-1)', (tester) async {
+      await openWith(tester, encrypted(),
+          selection: selection, fetchTrack: locked8);
+      await tester.tap(find.text('Send and continue'));
+      await _frames(tester);
+      expect(find.textContaining("can't be decrypted on this device"),
+          findsOneWidget);
+      expect(sent.where(hasGeometry), isEmpty);
+
+      await createSelection(tester);
     });
 
     testWidgets('an older server: no 10 s, "Selection only" and real-time '
