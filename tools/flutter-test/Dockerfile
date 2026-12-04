@@ -5,12 +5,12 @@
 #
 # The SDK is pinned to a git tag, and the image name encodes it, so a mismatch
 # with the dev box is visible rather than silent. Rebuild whenever Flutter is
-# upgraded — a container on 3.47.1 proves nothing about a box that has moved on.
+# upgraded — a container on 3.50.1 proves nothing about a box that has moved on.
 # Deliberately NOT ghcr.io/cirruslabs/flutter:stable: it lagged real stable by
 # three months and publishes no exact version tags.
 FROM debian:bookworm-slim
 
-ARG FLUTTER_TAG=3.47.1
+ARG FLUTTER_TAG=3.50.1
 
 # rsync is baked in on purpose. It used to be apt-get'ed into the running
 # container, so it vanished with every rebuild and the sync command failed in a

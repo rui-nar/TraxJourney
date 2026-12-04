@@ -54,7 +54,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.1
+          flutter-version: 3.50.1
 
       - name: Restore signing keystore
         env:
@@ -81,7 +81,9 @@ jobs:
           if echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             # Only real vX.Y.Z tags go to Play (docs/plans/STORE_DISTRIBUTION_PLAN.md
             # D8): the validation versionCode (latest + 1) would block the next
-            # real upload, so validation builds stay APK-only.
+            # real upload. Validation builds still build the App Bundle, so a
+            # toolchain change that breaks it fails there first (#665), but
+            # never attach or upload it.
             echo "play_release=true" >> "$GITHUB_OUTPUT"
           fi
           if [ "$TAG" = "validation" ]; then
@@ -171,8 +173,34 @@ jobs:
             exit 1
           fi
 
+      - name: Check the APK's package and versionCode
+        # The APK must install over the current release: same package, and the
+        # versionCode this run resolved. A build-tool upgrade that moved either
+        # would only show up as "app not installed" on a device (#665).
+        env:
+          TAG: ${{ github.ref_name }}
+          EXPECTED_PACKAGE: com.traxjourney.app
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.build_number }}
+        run: |
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          PACKAGE_LINE=$("$AAPT2" dump badging "$RUNNER_TEMP/traxjourney-$TAG.apk" \
+            | grep "^package:" | head -1)
+          PACKAGE=$(echo "$PACKAGE_LINE" | sed -n "s/.* name='\([^']*\)'.*/\1/p")
+          VERSION_CODE=$(echo "$PACKAGE_LINE" | sed -n "s/.* versionCode='\([0-9]*\)'.*/\1/p")
+          echo "package: $PACKAGE, versionCode: $VERSION_CODE (expected $EXPECTED_PACKAGE, $EXPECTED_VERSION_CODE)"
+          if [ "$PACKAGE" != "$EXPECTED_PACKAGE" ]; then
+            echo "::error::APK package is '$PACKAGE', not $EXPECTED_PACKAGE; it would not install over the current release."
+            exit 1
+          fi
+          if [ -z "$VERSION_CODE" ] || [ "$VERSION_CODE" != "$EXPECTED_VERSION_CODE" ]; then
+            echo "::error::APK versionCode is '$VERSION_CODE', not $EXPECTED_VERSION_CODE from 'Resolve build version'."
+            exit 1
+          fi
+
       - name: Build signed App Bundle
-        if: steps.version.outputs.play_release == 'true'
+        # On every tag, validation included: the validation release is where a
+        # toolchain upgrade proves bundleRelease before a real tag depends on
+        # it (#665). Only a play_release attaches or uploads the result.
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -191,6 +219,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          PLAY_RELEASE: ${{ steps.version.outputs.play_release }}
         run: |
           # bump_version_and_release.ps1 creates the release seconds after
           # pushing the tag, and this job has been building for far longer than
@@ -207,7 +236,10 @@ jobs:
             gh release create "$TAG" --title "TraxJourney $TAG" --generate-notes
           fi
           gh release upload "$TAG" "$RUNNER_TEMP/traxjourney-$TAG.apk" --clobber
-          if [ -f "$RUNNER_TEMP/traxjourney-$TAG.aab" ]; then
+          # The App Bundle is built on validation too, but its versionCode
+          # would block the next real Play upload (STORE_DISTRIBUTION_PLAN D8):
+          # attach it only on a real vX.Y.Z release.
+          if [ "$PLAY_RELEASE" = "true" ] && [ -f "$RUNNER_TEMP/traxjourney-$TAG.aab" ]; then
             gh release upload "$TAG" "$RUNNER_TEMP/traxjourney-$TAG.aab" --clobber
           fi
 

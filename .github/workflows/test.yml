@@ -133,7 +133,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.1
+          flutter-version: 3.50.1
 
       - name: Install dependencies
         working-directory: flutter_client
@@ -175,7 +175,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.1
+          flutter-version: 3.50.1
 
       - name: Install dependencies
         working-directory: flutter_client
@@ -199,7 +199,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.1
+          flutter-version: 3.50.1
 
       - name: Install dependencies
         working-directory: flutter_client
