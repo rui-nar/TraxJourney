@@ -36,7 +36,8 @@ ApiClient _api() => ApiClient(
       baseUrl: '',
       httpClient: MockClient((req) async {
         final path = req.url.path;
-        if (req.method == 'PUT' && path == '/api/projects/Trip') {
+        if (req.method == 'PUT' &&
+            RegExp(r'^/api/projects/[^/]+$').hasMatch(path)) {
           await renameGate?.future;
           final newName =
               (jsonDecode(req.body) as Map<String, dynamic>)['new_name'];
@@ -97,6 +98,18 @@ void main() {
 
     expect(n.pendingRenameFrom, _trip);
     expect(n.takeRename(_trip), const ProjectRef(name: 'Alps'));
+  });
+
+  test('a second rename before the first is taken keeps the first origin '
+      '(U2R1-1)', () async {
+    final n = notifier();
+    await n.renameProject('Alps');
+    await n.renameProject('Beta');
+
+    expect(n.projectName, 'Beta');
+    expect(n.pendingRenameFrom, _trip);
+    expect(n.takeRename(const ProjectRef(name: 'Alps')), isNull);
+    expect(n.takeRename(_trip), const ProjectRef(name: 'Beta'));
   });
 
   test('a refused rename records nothing', () async {
@@ -169,21 +182,69 @@ void main() {
     expect(n.error, isNull);
   });
 
-  test('a degraded-route check stopped by a rename is logged (R1-3)',
-      () async {
-    final n = notifier();
-    await n.renameProject('Alps');
-    final logged = <String?>[];
-    final realDebugPrint = debugPrint;
-    debugPrint = (m, {wrapWidth}) => logged.add(m);
-    addTearDown(() => debugPrint = realDebugPrint);
+  group('a background check stopped under a rename (R1-3)', () {
+    late List<String?> logged;
 
-    await n.checkDegradedRouteUpgrade(_trip);
-    // Another owner's trip cannot have been renamed into this one.
-    await n.checkDegradedRouteUpgrade(const ProjectRef(name: 'B', ownerId: 7));
+    setUp(() {
+      logged = [];
+      final realDebugPrint = debugPrint;
+      debugPrint = (m, {wrapWidth}) => logged.add(m);
+      addTearDown(() => debugPrint = realDebugPrint);
+    });
 
-    expect(logged, hasLength(1));
-    expect(logged.single, contains('"Trip"'));
-    expect(logged.single, contains('"Alps"'));
+    test('is logged by the degraded-route check, across a reload', () async {
+      final n = notifier();
+      await n.renameProject('Alps');
+
+      await n.checkDegradedRouteUpgrade(_trip);
+      // The trip screen follows the rename with a load under the new name.
+      await n.load(const ProjectRef(name: 'Alps'));
+      await n.checkDegradedRouteUpgrade(_trip);
+
+      expect(logged, hasLength(2));
+      expect(logged.first, contains('degraded-route check'));
+      expect(logged.first, contains('"Trip"'));
+      expect(logged.first, contains('"Alps"'));
+    });
+
+    test('is logged by the activity refresh poll', () async {
+      final n = notifier();
+
+      final polling = n.refreshActivity(1,
+          pollInterval: const Duration(milliseconds: 50));
+      await n.renameProject('Alps');
+      await polling;
+
+      expect(logged, hasLength(1));
+      expect(logged.single, contains('activity refresh poll'));
+      expect(logged.single, contains('"Trip"'));
+    });
+
+    test('is not logged when the owner only switched to another of their '
+        'trips (U2R1-2)', () async {
+      final n = notifier();
+
+      final polling = n.refreshActivity(1,
+          pollInterval: const Duration(milliseconds: 50));
+      await n.load(_other);
+      await polling;
+      await n.checkDegradedRouteUpgrade(_trip);
+
+      expect(logged, isEmpty);
+    });
+
+    test('is not logged for a trip other than the renamed one', () async {
+      final n = notifier();
+      await n.renameProject('Alps');
+      await n.load(_other);
+
+      // Neither the renamed trip under another one, nor another trip under
+      // the renamed one.
+      await n.checkDegradedRouteUpgrade(_trip);
+      n.ref = const ProjectRef(name: 'Alps');
+      await n.checkDegradedRouteUpgrade(_other);
+
+      expect(logged, isEmpty);
+    });
   });
 }

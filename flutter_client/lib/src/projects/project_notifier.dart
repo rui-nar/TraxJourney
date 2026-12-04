@@ -2503,6 +2503,7 @@ class ProjectNotifier extends ChangeNotifier
     degradedRouteUpgradeAvailable = false;
     ref = null;
     _pendingRename = null;
+    _lastRename = null;
     // The next trip starts its own seeds; a running one stops at its trip check.
     _postEditSeedRef = null;
     _postEditSeedAgain = false;
@@ -2563,6 +2564,11 @@ class ProjectNotifier extends ChangeNotifier
   /// redirects a later visit to another trip that has the old name.
   ({ProjectRef from, ProjectRef to})? _pendingRename;
 
+  /// The last successful rename, kept after [takeRename] and across loads so
+  /// a check still holding its old ref can tell it was renamed (D5, R1-3).
+  /// Replaced by the next rename; dropped by [clear].
+  ({ProjectRef from, ProjectRef to})? _lastRename;
+
   /// The trip a rename not yet followed was made from, or null.
   ProjectRef? get pendingRenameFrom => _pendingRename?.from;
 
@@ -2595,7 +2601,14 @@ class ProjectNotifier extends ChangeNotifier
       if (moved()) return null;
       final renamed = ref.copyWith(name: result['name'] as String);
       this.ref = renamed;
-      _pendingRename = (from: ref, to: renamed);
+      // A second rename before the screen followed the first keeps the
+      // first one's origin: the screen still shows that name (U2R1-1).
+      final pending = _pendingRename;
+      final from = pending != null && _sameTrip(pending.to, ref)
+          ? pending.from
+          : ref;
+      _pendingRename = (from: from, to: renamed);
+      _lastRename = (from: ref, to: renamed);
       notifyListeners();
       return projectName;
     } on Exception catch (e) {
@@ -2610,9 +2623,11 @@ class ProjectNotifier extends ChangeNotifier
   /// renamed under it (D5, R1-3). Not restarted: the drop stays as it was.
   void _logRenamedUnder(ProjectRef captured, String what) {
     final now = ref;
+    final last = _lastRename;
     if (now == null ||
-        now.ownerId != captured.ownerId ||
-        now.name == captured.name) {
+        last == null ||
+        !_sameTrip(last.from, captured) ||
+        !_sameTrip(last.to, now)) {
       return;
     }
     debugPrint('ProjectNotifier: $what stopped, trip renamed from '
