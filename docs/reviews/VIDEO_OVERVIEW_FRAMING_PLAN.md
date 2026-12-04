@@ -65,3 +65,28 @@ G1 — 2026-12-04: owner judged the faded trip too faded → G1-1: `_CONTEXT_ALP
 - Outcome: open
 
 No Fix now decision: the unit review stops (REVIEW.md §6).
+
+## Integrated review — round 1 — 2026-12-05, reviewed at fb6b7899 (4125322b..fb6b7899)
+
+### I1-1 — A failed consent step after choosing "Whole trip" or the faded switch leaves the dialog on an error screen with no way back to the previous choice
+- Trigger: owner of an encrypted trip on Overview + Selection only taps Whole trip (or faded) and accepts consent; an out-of-selection encrypted activity can't be decrypted on this device or its fetch keeps failing → error screen with only the scope control and "Try again", which re-sends the same option; the selection video needs the dialog reopened.
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: an owner reports being stuck on the video dialog's error screen after choosing Whole trip or faded; or R2-1/U4R1-1 are fixed; or acceptConsent's error returns or the dialog's error body are edited again. Fix: restore `_beforeScopeSwitch` on acceptConsent's error returns and on a 422 when the overview options changed, or show the framing/faded controls on the error body as `_scope` is; a widget test for each.
+- Guard: —
+- Override: —
+- Outcome: open
+
+No Fix now decision: the integrated review stops (REVIEW.md §6). Decisions applied as triaged on the owner's instruction (2026-12-05: "continue silently until all green").
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Options, frame box and context legs | Opus | S4 | 1 | — | yes | — |
+| U2 | Faded trip layer and HUD ranking | Sonnet | — | 2 | — | no (missing byte-identity test) | — |
+| U3 | Request fields, consent, bounds file, renderer, bench, docs | Opus | S4 | 1 | — | yes | — (unit review clean) |
+| G1-1 | Faded alpha 48 → 64 (gate G1) | Sonnet | — | 1 | — | yes | — |
+| U4 | Dialog, notifier, consent for bounds | Opus | S4 | 1 | — | yes | U4R1-1, I1-1 |
+
+Notes: each wave had one unit (dependencies), so no unit worktrees; work ran in the feature worktree E:/Dev/TraxJourney-overview-framing. U3 started while wave 2's full suite was still running (U2 touched only the overlay; the suite then passed). U4 started before gate G1 finished, on the owner's instruction; G1 reported the faded trip too faint (G1-1); framing and timing not reported. main (#680) merged in at ce66abc2.
