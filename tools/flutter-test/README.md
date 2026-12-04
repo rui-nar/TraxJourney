@@ -15,12 +15,12 @@ visible rather than silent. Check yours first and use it throughout:
 ```bash
 flutter --version          # must match FLUTTER_TAG below
 
-docker build -t flutter-3471 --build-arg FLUTTER_TAG=3.47.1 tools/flutter-test
+docker build -t flutter-3501 --build-arg FLUTTER_TAG=3.50.1 tools/flutter-test
 
-docker run -d --name traxjourney-flutter-3.47.1-tests \
+docker run -d --name traxjourney-flutter-3.50.1-tests \
   --restart unless-stopped \
   -v "E:/Dev/TraxJourney/flutter_client:/src:ro" \
-  flutter-3471
+  flutter-3501
 ```
 
 `--restart unless-stopped`, and **not** `--rm`: the container keeps a warm
@@ -30,7 +30,7 @@ whole point. A cold run re-resolves packages and re-downloads artifacts.
 ## Run the tests
 
 ```bash
-docker exec traxjourney-flutter-3.47.1-tests bash -c "rsync -a --delete \
+docker exec traxjourney-flutter-3.50.1-tests bash -c "rsync -a --delete \
   --exclude '.dart_tool' --exclude 'build' --exclude '.flutter-plugins*' \
   /src/ /work/ && cd /work && flutter test"
 ```
@@ -38,12 +38,18 @@ docker exec traxjourney-flutter-3.47.1-tests bash -c "rsync -a --delete \
 The excludes matter: `/src` is the **Windows** checkout, and copying its
 `.dart_tool/` and `build/` into `/work` poisons the Linux toolchain.
 
+Docker Desktop's WSL engine on this machine has crashed on heavy Flutter
+commands (building the image, `flutter analyze`, release web builds). Run one
+at a time. After a crash, re-sync `/work` from scratch (`rm -rf /work && mkdir
+/work`, then the command above) and run `flutter pub get` again: a crash can
+leave both the copied files and the pub cache corrupted.
+
 `flutter analyze` is not affected by Smart App Control and can still be run
 natively from `flutter_client/`.
 
 ## Rebuild whenever Flutter is upgraded
 
-A container on 3.47.1 proves nothing about a machine that has moved on. Bump
+A container on 3.50.1 proves nothing about a machine that has moved on. Bump
 `FLUTTER_TAG`, rebuild, and rename the image and container to match.
 
 ## Two things this build fixes
