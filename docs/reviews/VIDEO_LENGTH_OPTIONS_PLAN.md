@@ -161,3 +161,60 @@ Triage approved by the orchestrator under the owner's delegation of 2026-12-03 (
 - Guard: day_axis computes the span from ordinals before building the list and logs a WARNING (span, first and last date) when it exceeds 1,000 days
 - Override: —
 - Outcome: open (guarded); triager notes the real fix (count = max−min+1, cap before the list) is also S/local if the owner overrides
+
+## Unit review U6 — round 1 — 2026-12-04, reviewed at e12dd95c (6ec7bd2a..e12dd95c)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-03.
+
+Envelope questions raised: (a) is a new client against a server without U5 (store build released before the deploy, or an older self-hosted server via "Self-hosting?") in the envelope? — provisionally **yes** (orchestrator, conservative reading), pending owner; U6R1-4 becomes D1 reject if the owner answers no. (b) a single selected activity gives its whole day (D7) — settled by the owner's earlier answer "whole days, like the map".
+
+### U6R1-1 — Real-time disabled as "nothing here is dated" when the plan could not be computed (encrypted trip, no quota or no worker)
+- Trigger: free-plan owner of an encrypted dated trip with no videos left opens the dialog → server answers days=0, legs=0 without geometry → subtitle says the trip is undated
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (86ceedda)
+
+### U6R1-2 — Declining consent for the rest of the trip after Selection only → Full trip closes the dialog and drops the session
+- Trigger: consent a selection, preview, tap Full trip, answer No → dialog pops, selection geometry and preview lost
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (86ceedda)
+
+### U6R1-3 — Consent prompt loops when the server's scope has an encrypted activity the client's day index lacks
+- Trigger: encrypted activity added or re-dated on another device after the trip loaded; Selection only → accept → same 409 again
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports repeated consent prompts on a selection video; the server's and the client's in-scope encrypted sets differ on fresh data; or the owner rejects U6R1-4 (old-server trigger returns)
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U6R1-4 — Against a server without U5, "Selection only" silently makes and charges a full-trip video; 10 s is a 422
+- Trigger: store build pointed at an older (self-hosted or not-yet-deployed) server → `days` dropped by Pydantic, full-trip video charged
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3, floor F3) — on the provisional answer to envelope question (a)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (86ceedda)
+
+U6R1-1, U6R1-2, U6R1-4 fixed in 86ceedda (fixtures default to a current server in 42604f6c); each new test fails with its fix reverted.
+
+## Unit review U6 — round 2 — 2026-12-04, reviewed at 42604f6c (e12dd95c..42604f6c)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-03.
+
+### U6R2-1 — "Try again" after a failed scope switch loses the scope-switch kind; declining then closes the dialog
+- Trigger: Selection only preview → Full trip → plan or track fetch fails → Try again → consent → No → dialog closes, geometry and preview lost
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports the video dialog closing after "Try again", or the consent/retry routing in video_job_notifier.dart is changed again (then fold in: loadPlan passes scopeSwitch while _beforeScopeSwitch is set, cleared on a successful plan)
+- Guard: —
+- Override: —
+- Outcome: open
