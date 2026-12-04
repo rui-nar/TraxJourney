@@ -6,7 +6,8 @@
 // including when no video can be made, the phase a preview's consent step
 // puts back (F-a) and the plan it reloads with the geometry (F2-1); and the
 // length options (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6): 10 s, real-time,
-// selection only, and consent geometry kept to the request's scope (D9).
+// selection only, consent geometry kept to the request's scope (D9), a
+// declined scope switch's consent, and an older server without them.
 
 import 'dart:async';
 import 'dart:convert';
@@ -1446,6 +1447,82 @@ void main() {
         expect((body(r)['decrypted_geometry'] as Map).keys, ['7'],
             reason: '${r.url}');
       }
+    });
+
+    test('declining the consent a switch to the full trip asks for goes back '
+        'to the selection, keeping its geometry and preview (review U6R1-2)',
+        () async {
+      final n = notifier(server(encrypted: true), selection: selection);
+      await n.setSelectionOnly(true);
+      await n.acceptConsent();
+      await n.preview();
+      expect(n.previewBytes, isNotNull);
+      final plan = n.plan;
+
+      await n.setSelectionOnly(false);
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      expect(n.consentIds, [8]);
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.ready);
+      expect(n.selectionOnly, isTrue);
+      expect(n.plan, same(plan));
+      expect(n.consentedCount, 1);
+      expect(n.previewBytes, isNotNull);
+      expect(n.previewOutOfDate, isFalse);
+
+      // The selection's geometry is still there for the video.
+      await n.submit();
+      final create = body(sent.firstWhere(isCreate));
+      expect((create['decrypted_geometry'] as Map).keys, ['7']);
+      expect(create['days'], ['2026-07-01']);
+    });
+
+    group('an older server, whose plan has no days or real_time_lengths '
+        '(review U6R1-4)', () {
+      test('offers no 10 s, selection only or real-time, and no request '
+          'carries pacing, seconds_per_day or days', () async {
+        final n = notifier(server(plan: planJson()), selection: selection);
+        await n.loadPlan();
+        expect(n.plan!.lengths, [30, 60, 90]);
+        expect(n.canSelectOnly, isFalse);
+        expect(n.canRealTime, isFalse);
+
+        n.setLength(10);
+        expect(n.lengthS, 60);
+        n.setRealTime(true);
+        expect(n.realTime, isFalse);
+        await n.setSelectionOnly(true);
+        expect(n.selectionOnly, isFalse);
+        expect(sent.where(isPlan), hasLength(1));
+
+        await n.preview();
+        await n.submit();
+        expect(sent.where(isPreviewCreate), hasLength(1));
+        expect(sent.where(isCreate), hasLength(1));
+        for (final r in sent.where((r) => r.method == 'POST')) {
+          for (final k in optionKeys) {
+            expect(body(r).containsKey(k), isFalse, reason: '${r.url} $k');
+          }
+        }
+      });
+
+      test('10 s falls back to 30 s, and selection only and real-time turn '
+          'off', () async {
+        var p = planWith();
+        final n =
+            notifier((req) async => _json(200, p), selection: selection);
+        await n.loadPlan();
+        n.setLength(10);
+        n.setRealTime(true);
+        await n.setSelectionOnly(true);
+        expect((n.lengthS, n.realTime, n.selectionOnly), (10, true, true));
+
+        p = planJson();
+        await n.loadPlan();
+        expect(n.lengthS, 30);
+        expect(n.realTime, isFalse);
+        expect(n.selectionOnly, isFalse);
+      });
     });
   });
 }

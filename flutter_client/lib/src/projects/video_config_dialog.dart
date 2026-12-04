@@ -109,7 +109,8 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           await _run(_n.acceptConsent);
         } else {
           _n.declineConsent();
-          // Declining a preview's consent leaves the options open.
+          // Declining a preview's or a scope switch's consent leaves the
+          // options open.
           if (_n.phase == VideoRequestPhase.declined) {
             _closed = true;
             Navigator.of(context).pop();
@@ -280,7 +281,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
         const SizedBox(height: 8),
         SegmentedButton<int>(
           segments: [
-            for (final s in kVideoLengths)
+            for (final s in plan.lengths)
               ButtonSegment(
                 value: s,
                 label: Column(
@@ -459,11 +460,12 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
   }
 
   /// "Full trip" or "Selection only" with its day count (D12); the latter
-  /// disabled when nothing is selected. Choosing plans the new scope.
+  /// disabled when nothing is selected or the server is older than it
+  /// (review U6R1-4). Choosing plans the new scope.
   Widget _scope(BuildContext context) {
     final theme = Theme.of(context);
     final n = _n.selection?.days.length ?? 0;
-    return SegmentedButton<bool>(
+    final button = SegmentedButton<bool>(
       segments: [
         const ButtonSegment(value: false, label: Text('Full trip')),
         ButtonSegment(
@@ -487,15 +489,40 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           padding: const EdgeInsets.symmetric(horizontal: 8)),
       onSelectionChanged: (s) => _run(() => _n.setSelectionOnly(s.first)),
     );
+    if (_n.plan?.lengthOptions != false) return button;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        button,
+        const SizedBox(height: 4),
+        Text('Selection only needs a newer server.',
+            style: theme.textTheme.bodySmall),
+      ],
+    );
   }
 
   /// The "Real-time" checkbox and, when on, the seconds-per-day stepper and
-  /// the length the plan gives for it (D12).
+  /// the length the plan gives for it (D12). Off, it says why: an older
+  /// server, a plan made without an encrypted trip's tracks (no leg known,
+  /// like the clip counts; review U6R1-1), or nothing dated.
   Widget _realTime(BuildContext context) {
     final theme = Theme.of(context);
     final s = _n.secondsPerDay;
     final steps = kSecondsPerDaySteps;
     final i = steps.indexOf(s);
+    final plan = _n.plan;
+    final String subtitle;
+    if (_n.canRealTime) {
+      subtitle = 'Every day gets the same time.';
+    } else if (plan?.lengthOptions == false) {
+      subtitle = 'Needs a newer server.';
+    } else if ((plan?.legs ?? 0) == 0) {
+      subtitle = "Available once this trip's tracks are decrypted: make a "
+          'preview first.';
+    } else {
+      subtitle = 'Needs dates, and nothing here is dated.';
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -504,11 +531,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           contentPadding: EdgeInsets.zero,
           controlAffinity: ListTileControlAffinity.leading,
           title: const Text('Real-time'),
-          subtitle: Text(
-              _n.canRealTime
-                  ? 'Every day gets the same time.'
-                  : 'Needs dates, and nothing here is dated.',
-              style: theme.textTheme.bodySmall),
+          subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
           value: _n.realTime,
           onChanged:
               _n.canRealTime ? (v) => _n.setRealTime(v ?? false) : null,

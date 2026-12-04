@@ -31,6 +31,10 @@ import 'client.dart';
 /// docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D1).
 const kVideoLengths = [10, 30, 60, 90];
 
+/// The lengths a server older than VIDEO_LENGTH_OPTIONS_PLAN takes: it
+/// refuses 10 s with a 422 (review U6R1-4).
+const _kOlderServerLengths = [30, 60, 90];
+
 /// Real-time seconds per day (VIDEO_LENGTH_OPTIONS_PLAN D3): 0.5 to 10 in
 /// steps of 0.5, as the server's `REAL_TIME_STEPS`.
 final kSecondsPerDaySteps = [for (var k = 1; k <= 20; k++) k / 2];
@@ -98,6 +102,12 @@ class VideoPlan {
   /// server: the client never works a length out itself.
   final Map<String, double?> realTimeLengths;
 
+  /// The server takes 10 s, real-time and "Selection only"
+  /// (VIDEO_LENGTH_OPTIONS_PLAN). False when its plan has neither `days` nor
+  /// `real_time_lengths`: an older server, which would drop `days` and make
+  /// (and charge) a full-trip video, and refuse 10 s (review U6R1-4).
+  final bool lengthOptions;
+
   /// Trip items that can't be animated (no line, no date…).
   final int skipped;
   final VideoQuota quota;
@@ -111,6 +121,7 @@ class VideoPlan {
     required this.clipCounts,
     this.days = 0,
     this.realTimeLengths = const {},
+    this.lengthOptions = true,
     required this.skipped,
     required this.quota,
     required this.resolutions,
@@ -130,6 +141,8 @@ class VideoPlan {
               in ((json['real_time_lengths'] as Map?) ?? const {}).entries)
             e.key.toString(): (e.value as num?)?.toDouble(),
         },
+        lengthOptions:
+            json.containsKey('days') && json.containsKey('real_time_lengths'),
         skipped: (json['skipped'] as List?)?.length ?? 0,
         quota: VideoQuota.fromJson(
             ((json['quota'] as Map?) ?? const {}).cast<String, dynamic>()),
@@ -138,6 +151,10 @@ class VideoPlan {
             (h as num).toInt(),
         ],
       );
+
+  /// The lengths this server takes: [kVideoLengths], without 10 s on an
+  /// older server.
+  List<int> get lengths => lengthOptions ? kVideoLengths : _kOlderServerLengths;
 }
 
 /// A 409 `consent_required`: the trip has encrypted activities the server

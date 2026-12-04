@@ -197,8 +197,9 @@ typedef VideoPreviewSettings = ({
   int height,
 });
 
-/// What the consent step interrupted, to resume once accepted.
-enum _ConsentFor { plan, submit, preview }
+/// What the consent step interrupted, to resume once accepted. [scope] is
+/// the plan of a scope switch, which declining undoes (review U6R1-2).
+enum _ConsentFor { plan, scope, submit, preview }
 
 enum VideoRequestPhase {
   loading,
@@ -282,11 +283,17 @@ class VideoRequestNotifier extends ChangeNotifier {
   /// Only the [selection]'s days (D7).
   bool selectionOnly = false;
 
-  /// A selection with at least one day: "Selection only" can be chosen.
-  bool get canSelectOnly => selection?.days.isNotEmpty == true;
+  /// The server takes 10 s, real-time and "Selection only": assumed until a
+  /// plan says otherwise (review U6R1-4).
+  bool get _lengthOptions => plan?.lengthOptions ?? true;
+
+  /// A selection with at least one day, and a server that takes it:
+  /// "Selection only" can be chosen.
+  bool get canSelectOnly =>
+      _lengthOptions && selection?.days.isNotEmpty == true;
 
   /// The plan has a day axis: real-time can be chosen (D3, review R1-6).
-  bool get canRealTime => (plan?.days ?? 0) > 0;
+  bool get canRealTime => _lengthOptions && (plan?.days ?? 0) > 0;
 
   /// The length of the video these settings make, in seconds; null in
   /// real-time when that pace is over [kVideoMaxLengthS] (or there is no
@@ -343,6 +350,16 @@ class VideoRequestNotifier extends ChangeNotifier {
   /// With [_ConsentFor.preview]: the phase the preview's 409 found, which
   /// accepting or declining puts back (a used-up month stays used up).
   VideoRequestPhase _phaseBeforeConsent = VideoRequestPhase.ready;
+
+  /// With [_ConsentFor.scope]: the dialog before the scope switch, which
+  /// declining puts back; the geometry and the preview stay.
+  ({
+    bool selectionOnly,
+    VideoPlan? plan,
+    VideoRequestPhase phase,
+    QuotaError? quotaError,
+    String? errorMessage,
+  })? _beforeScopeSwitch;
 
   /// How many of [consentIds] have been fetched and decrypted, while
   /// [acceptConsent] runs; null otherwise.
@@ -441,7 +458,9 @@ class VideoRequestNotifier extends ChangeNotifier {
     return data as Map<String, dynamic>;
   }
 
+  /// One of the plan's [VideoPlan.lengths]; anything else is ignored.
   void setLength(int s) {
+    if (plan != null && !plan!.lengths.contains(s)) return;
     lengthS = s;
     notifyListeners();
   }
@@ -474,12 +493,20 @@ class VideoRequestNotifier extends ChangeNotifier {
   /// Switches between the full trip and the selection, and plans the new
   /// scope: its clip counts, days and lengths differ, and so does the
   /// consent it needs (D9) — a 409 then lists only what isn't decrypted yet.
+  /// Declining that consent goes back to the scope there was.
   Future<void> setSelectionOnly(bool on) async {
     if (on && !canSelectOnly) return;
     if (on == selectionOnly) return;
+    _beforeScopeSwitch = (
+      selectionOnly: selectionOnly,
+      plan: plan,
+      phase: phase,
+      quotaError: quotaError,
+      errorMessage: errorMessage,
+    );
     selectionOnly = on;
     quotaError = null;
-    await loadPlan();
+    await _loadPlan(scopeSwitch: true);
   }
 
   void setHeight(int h) {
@@ -507,6 +534,16 @@ class VideoRequestNotifier extends ChangeNotifier {
     plan = p;
     // A scope without a dated leg has no real-time video (review R1-6).
     if (p.days == 0) realTime = false;
+    if (!p.lengthOptions) {
+      // An older server answered: it made this plan for the full trip, and
+      // takes none of the new options (review U6R1-4).
+      selectionOnly = false;
+      realTime = false;
+      if (!p.lengths.contains(lengthS)) {
+        lengthS = p.lengths.reduce(
+            (a, b) => (a - lengthS).abs() <= (b - lengthS).abs() ? a : b);
+      }
+    }
     final allowed = p.resolutions;
     if (height == null || !allowed.contains(height)) {
       height = allowed.isEmpty ? null : allowed.last;
@@ -514,7 +551,11 @@ class VideoRequestNotifier extends ChangeNotifier {
     return p;
   }
 
-  Future<void> loadPlan() async {
+  Future<void> loadPlan() => _loadPlan();
+
+  /// [scopeSwitch]: planning a new scope, whose consent can be declined
+  /// without ending the request.
+  Future<void> _loadPlan({bool scopeSwitch = false}) async {
     errorMessage = null;
     _set(VideoRequestPhase.loading);
     try {
@@ -525,7 +566,7 @@ class VideoRequestNotifier extends ChangeNotifier {
               ? VideoRequestPhase.noneLeft
               : VideoRequestPhase.ready);
     } catch (e) {
-      _fail(e, forSubmit: false);
+      _fail(e, forSubmit: false, scopeSwitch: scopeSwitch);
     }
   }
 
@@ -588,6 +629,8 @@ class VideoRequestNotifier extends ChangeNotifier {
         await submit();
       case _ConsentFor.plan:
         await loadPlan();
+      case _ConsentFor.scope:
+        await _loadPlan(scopeSwitch: true);
       case _ConsentFor.preview:
         // An encrypted trip's plan is empty without its geometry while no
         // video can be made; with it the clip counts are real. The phase
@@ -605,11 +648,23 @@ class VideoRequestNotifier extends ChangeNotifier {
   }
 
   /// Declining ends the request, except for a preview: the dialog goes back
-  /// to where it was and no preview is made.
+  /// to where it was and no preview is made; and for a scope switch: the
+  /// dialog goes back to the scope, plan and phase before it, keeping the
+  /// geometry already consented to and the preview (review U6R1-2).
   void declineConsent() {
     if (_consentFor == _ConsentFor.preview) {
       _setPreview(VideoPreviewPhase.idle);
       _set(_phaseBeforeConsent);
+      return;
+    }
+    final before = _beforeScopeSwitch;
+    // A switch made before any plan has nowhere to go back to.
+    if (_consentFor == _ConsentFor.scope && before?.plan != null) {
+      selectionOnly = before!.selectionOnly;
+      plan = before.plan;
+      quotaError = before.quotaError;
+      errorMessage = before.errorMessage;
+      _set(before.phase);
       return;
     }
     _geometry = null;
@@ -741,7 +796,7 @@ class VideoRequestNotifier extends ChangeNotifier {
     _setPreview(VideoPreviewPhase.error);
   }
 
-  void _fail(Object e, {required bool forSubmit}) {
+  void _fail(Object e, {required bool forSubmit, bool scopeSwitch = false}) {
     if (e is ApiException) {
       final consent = VideoConsentRequired.fromApiException(e);
       if (consent != null) {
@@ -756,7 +811,11 @@ class VideoRequestNotifier extends ChangeNotifier {
           return;
         }
         consentIds = consent.activityIds;
-        _consentFor = forSubmit ? _ConsentFor.submit : _ConsentFor.plan;
+        _consentFor = forSubmit
+            ? _ConsentFor.submit
+            : scopeSwitch
+                ? _ConsentFor.scope
+                : _ConsentFor.plan;
         _set(VideoRequestPhase.consentNeeded);
         return;
       }
