@@ -18,8 +18,8 @@ from datetime import date
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
 from src.models.project import Project
-from src.utils.trip_span import trip_day_one
-from src.video.legs import build_legs
+from src.utils.trip_span import trip_day_one, trip_span
+from src.video.legs import build_legs, item_days
 from src.video.pacing import budget_for_length, length_for_budget
 from src.video.timeline import (
     DEFAULT_FPS,
@@ -45,6 +45,31 @@ MAX_DAYS = 1000
 
 class VideoTooLong(ValueError):
     """A real-time video would be over :data:`MAX_LENGTH_S` (D6)."""
+
+
+class DaysOutsideTrip(ValueError):
+    """A selection names days outside the trip's span (:func:`trip_span`).
+    Refused, not dropped: a day before day one would get screen time and a
+    negative day number, and silently dropping it would render a shorter
+    video than was asked for. :attr:`days` are the offending days, sorted."""
+
+    def __init__(self, days: Tuple[date, ...]):
+        self.days = days
+        super().__init__("not in the trip: " + ", ".join(d.isoformat() for d in days))
+
+
+def days_outside_trip(project: Project, days: Iterable[date]) -> Tuple[date, ...]:
+    """The *days* outside *project*'s span, sorted: all of them when the
+    trip has no date at all. The span is :func:`trip_span`'s, widened to
+    every day an item is on (:func:`item_days`), so a day the map can
+    highlight is never refused even past an explicit ``trip_end``."""
+    start, end = trip_span(project)
+    known = [date.fromisoformat(d) for d in (start, end) if d]
+    known.extend(item_days(project).values())
+    lo = min(known) if known else None
+    hi = max(known) if known else None
+    return tuple(sorted(d for d in set(days)
+                        if lo is None or hi is None or not lo <= d <= hi))
 
 
 def real_time_length(day_count: int, seconds_per_day: float) -> float:
@@ -147,12 +172,18 @@ def timeline_for_options(project: Project, options: VideoOptions,
     scope. Real-time: :func:`build_per_day_timeline` over the day axis, at
     :func:`real_time_length`.
 
-    Raises :class:`NothingToAnimate` when the scope has no leg,
+    Raises :class:`DaysOutsideTrip` when a selected day is outside the
+    trip, in either pacing, before anything else;
+    :class:`NothingToAnimate` when the scope has no leg,
     :class:`NoDates` (real-time) when there is no day axis,
     :class:`VideoTooLong` (real-time) over :data:`MAX_LENGTH_S`, and
     ValueError for a fit length under the minimum.
     """
     days = None if options.days is None else set(options.days)
+    if days is not None:
+        outside = days_outside_trip(project, days)
+        if outside:
+            raise DaysOutsideTrip(outside)
     legset = build_legs(project, geometry, days)
     start = trip_day_one(project)
     if options.pacing == "fit":

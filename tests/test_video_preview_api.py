@@ -21,7 +21,7 @@ import api.video as video_api
 import src.video.job_runner as runner
 from api.deps import get_current_user
 from api.router import app
-from models.project_db import DBVideoJob
+from models.project_db import DBProject, DBVideoJob
 from src.video import paths
 from tests.test_video_api import (  # noqa: F401 — env and fake_broker are fixtures
     SECRET_ENDPOINTS,
@@ -161,6 +161,10 @@ def test_a_real_time_selection_preview_is_stored_like_its_video(env, monkeypatch
     from src.video.options import real_time_length
     seen = _fake_preview_renderer(monkeypatch)
     _run_previews_inline(env, monkeypatch)
+    with Session(env.engine) as sess:                  # 13 June is a rest day of the trip
+        proj = sess.get(DBProject, env.trip_id)
+        proj.trip_end = "2026-06-13"
+        sess.add(proj); sess.commit()
     body = {"pacing": "per_day", "seconds_per_day": 2.5, "days": ["2026-06-10", "2026-06-13"]}
     assert env.client.post("/api/projects/Trip/video", json=body).status_code == 201
     r = env.client.post("/api/projects/Trip/video/preview", json=body)

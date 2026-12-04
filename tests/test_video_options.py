@@ -14,6 +14,7 @@ from src.models.activity import Activity
 from src.models.memory import Memory
 from src.models.project import ConnectingSegment, Project, ProjectItem, SegmentEndpoint
 from src.video.options import (
+    DaysOutsideTrip,
     MAX_DAYS,
     MAX_LENGTH_S,
     REAL_TIME_STEPS,
@@ -186,6 +187,64 @@ def test_per_day_length_comes_from_the_day_axis():
 def test_per_day_over_the_cap_is_refused():
     with pytest.raises(VideoTooLong):
         timeline_for_options(_trip(20), VideoOptions(pacing="per_day", seconds_per_day=10.0))
+
+
+# ── a selection stays inside the trip ───────────────────────────────────────
+
+PACED = [dict(length_s=30), dict(pacing="per_day", seconds_per_day=1.0)]
+
+
+@pytest.mark.parametrize("paced", PACED)
+def test_days_before_the_trip_are_refused_and_named(paced):
+    # The G1 bench on val: a list starting before day one gave the empty days
+    # screen time, numbered "Day -58" (2026-12-04).
+    before = [D0 - timedelta(days=2), D0 - timedelta(days=1)]
+    with pytest.raises(DaysOutsideTrip) as info:
+        timeline_for_options(_trip(10), VideoOptions(days=[*before, D0], **paced))
+    assert info.value.days == tuple(before)
+    assert "2026-04-29" in str(info.value) and "2026-05-01" not in str(info.value)
+
+
+@pytest.mark.parametrize("paced", PACED)
+def test_a_day_after_the_trip_is_refused(paced):
+    last = D0 + timedelta(days=8)                  # _trip(10)'s last ride
+    with pytest.raises(DaysOutsideTrip) as info:
+        timeline_for_options(_trip(10), VideoOptions(days=[last, last + timedelta(days=1)],
+                                                     **paced))
+    assert info.value.days == (last + timedelta(days=1),)
+
+
+def test_rest_days_inside_the_trip_are_kept():
+    tl = timeline_for_options(_trip(10), VideoOptions(pacing="per_day", seconds_per_day=1.0,
+                                                      days=[D0, D0 + timedelta(days=1)]))
+    assert tl.total_s == real_time_length(2, 1.0)
+
+
+def test_the_span_runs_from_trip_start_and_from_a_memory():
+    # A trip_start before the first ride, and a memory two days before it,
+    # both open their days to a selection, numbered from the app's day one.
+    with_start = _trip(4, trip_start="2026-04-20")
+    tl = timeline_for_options(with_start, VideoOptions(
+        pacing="per_day", seconds_per_day=1.0, days=[date(2026, 4, 25), D0]))
+    assert tl.sample(tl.title_s + 0.1).day == 6
+    with_memory = _trip(4, memory_before=True)
+    timeline_for_options(with_memory, VideoOptions(
+        pacing="per_day", seconds_per_day=1.0, days=[D0 - timedelta(days=2), D0]))
+    with pytest.raises(DaysOutsideTrip):
+        timeline_for_options(with_memory, VideoOptions(
+            pacing="per_day", seconds_per_day=1.0, days=[D0 - timedelta(days=3), D0]))
+
+
+def test_an_items_day_past_an_earlier_trip_end_is_kept():
+    # The map highlights every item's day, so a selection can hold one past
+    # an explicit trip_end; refusing it would refuse a selection the app made.
+    project = _trip(10)
+    project.trip_end = (D0 + timedelta(days=2)).isoformat()
+    last = D0 + timedelta(days=8)
+    timeline_for_options(project, VideoOptions(length_s=30, days=[last]))
+    with pytest.raises(DaysOutsideTrip):
+        timeline_for_options(project, VideoOptions(length_s=30,
+                                                   days=[last + timedelta(days=1)]))
 
 
 def test_options_import_no_framework():

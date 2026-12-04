@@ -79,8 +79,11 @@ VIDEO_PREVIEW_PLAN, including E6's consented-geometry exception) apply. New poin
   prod and val; the 1800 s timeout must hold at 1080p (measured at G1). Previews stay
   bounded at 90 s of video time (D11), so their queue time and memory are as today.
 - **Mapbox tiles** grow with length: up to 6,000 per 180 s video (D13). Accepted.
-- **`days` is untrusted input** (E2): at most 1,000 entries, each an ISO date; unknown days
-  are allowed (rest days), duplicates collapse.
+- **`days` is untrusted input** (E2): at most 1,000 entries, each an ISO date; duplicates
+  collapse. A day inside the trip with nothing on it is a rest day; a day outside the trip
+  (before day one or after its last day, `trip_span` widened to every item's day) is
+  refused with 422 `days_outside_trip` naming those days (owner, 2026-12-04, after the
+  G1 bench rendered "Day -58").
 - **Deploy-order window (accepted, as in #518/#519):** during `docker compose up -d` an old
   worker may take a new job; it ignores `pacing`/`days` and renders the full trip at the
   stored `length_s`. The user can make it again.
