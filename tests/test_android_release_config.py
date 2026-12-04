@@ -18,6 +18,9 @@ import pytest
 ANDROID = Path(__file__).resolve().parent.parent / "flutter_client" / "android"
 MAIN_MANIFEST = ANDROID / "app" / "src" / "main" / "AndroidManifest.xml"
 BUILD_GRADLE = ANDROID / "app" / "build.gradle.kts"
+SETTINGS_GRADLE = ANDROID / "settings.gradle.kts"
+GRADLE_PROPERTIES = ANDROID / "gradle.properties"
+WRAPPER_PROPERTIES = ANDROID / "gradle" / "wrapper" / "gradle-wrapper.properties"
 
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 PACKAGE = "com.traxjourney.app"
@@ -134,3 +137,64 @@ def test_release_has_no_cleartext_exemption():
     )
     assert debug_config.is_file()
     assert "networkSecurityConfig" not in MAIN_MANIFEST.read_text(encoding="utf-8")
+
+
+# ── Android toolchain (#665) ─────────────────────────────────────────────────
+# Flutter 3.50 refuses AGP below 9.1.1 and AGP 10, and warns below AGP 9.3.1 /
+# Gradle 9.5.0. The app is on AGP's built-in Kotlin: Flutter has said it will
+# drop support for apps that still apply the Kotlin Gradle plugin (KGP).
+
+def _version(text):
+    return tuple(int(part) for part in text.split("."))
+
+
+def _properties(path):
+    """The key=value pairs of a .properties file, comments skipped."""
+    pairs = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", "!")) or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        pairs[key.strip()] = value.strip()
+    return pairs
+
+
+def test_agp_is_9_at_or_above_9_3_1():
+    settings = SETTINGS_GRADLE.read_text(encoding="utf-8")
+    match = re.search(
+        r'id\("com\.android\.application"\)\s+version\s+"([0-9.]+)"', settings
+    )
+    assert match, "AGP version not found in settings.gradle.kts"
+    version = _version(match.group(1))
+    assert version[0] == 9, f"Flutter 3.50 supports AGP 9.x only, got {match.group(1)}"
+    assert version >= (9, 3, 1), f"Flutter 3.50 warns below AGP 9.3.1, got {match.group(1)}"
+
+
+@pytest.mark.parametrize("path", [SETTINGS_GRADLE, BUILD_GRADLE], ids=lambda p: p.name)
+def test_no_kotlin_gradle_plugin_is_declared(path):
+    """Built-in Kotlin replaces KGP: with it on, AGP 9 refuses a module that applies KGP."""
+    script = path.read_text(encoding="utf-8")
+    assert not re.search(
+        r'id\(\s*"(org\.jetbrains\.kotlin\.android|kotlin-android)"\s*\)', script
+    )
+    assert not re.search(r'kotlin\(\s*"android"\s*\)', script)
+
+
+def test_built_in_kotlin_is_on():
+    assert _properties(GRADLE_PROPERTIES).get("android.builtInKotlin") == "true"
+
+
+def test_gradle_wrapper_is_at_least_9_5_0():
+    url = _properties(WRAPPER_PROPERTIES)["distributionUrl"]
+    match = re.search(r"/gradle-([0-9.]+)-(all|bin)\.zip$", url)
+    assert match, f"unexpected distributionUrl: {url}"
+    assert _version(match.group(1)) >= (9, 5, 0), (
+        f"Flutter 3.50 warns below Gradle 9.5.0, got {match.group(1)}"
+    )
+
+
+def test_gradle_wrapper_pins_the_distribution_hash():
+    """The wrapper refuses a downloaded zip whose SHA-256 differs from this."""
+    checksum = _properties(WRAPPER_PROPERTIES).get("distributionSha256Sum", "")
+    assert re.fullmatch(r"[0-9a-f]{64}", checksum), f"not a SHA-256: {checksum!r}"

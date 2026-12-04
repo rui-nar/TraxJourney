@@ -29,7 +29,7 @@ use `flutter run`, so `r` hot-reloads.
 
 Three things it handles that otherwise waste an afternoon:
 
-- **JDK.** The script finds a JDK 17–25 (the range Gradle 9.3.1 runs on) and
+- **JDK.** The script finds a JDK 17–26 (the range Gradle 9.5.0 runs on) and
   uses it for that run, preferring the version CI builds with. That version is
   in `flutter_client/android/.java-version`, which CI's `setup-java` reads too,
   so change it there only. If `JAVA_HOME` points at a directory that no longer
