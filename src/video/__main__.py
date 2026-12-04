@@ -17,7 +17,7 @@ from datetime import date
 from typing import List, Mapping, Optional
 
 from src.models.project import Project
-from src.video.options import VideoOptions, VideoTooLong, timeline_for_options
+from src.video.options import DaysOutsideTrip, VideoOptions, VideoTooLong, timeline_for_options
 from src.video.pacing import max_clips
 from src.video.timeline import NoDates, NothingToAnimate, Timeline
 
@@ -85,10 +85,11 @@ def options_from_args(ap: argparse.ArgumentParser, args: argparse.Namespace) -> 
 def build_timeline_or_report(project: Project, options: VideoOptions,
                              geometry: Optional[Mapping[int, str]] = None) -> Optional[Timeline]:
     """:func:`timeline_for_options`, or None after printing why there is
-    none: nothing to animate, no dates for real-time, or over the maximum."""
+    none: selected days outside the trip, nothing to animate, no dates for
+    real-time, or over the maximum."""
     try:
         return timeline_for_options(project, options, geometry)
-    except (NothingToAnimate, NoDates, VideoTooLong) as e:
+    except (DaysOutsideTrip, NothingToAnimate, NoDates, VideoTooLong) as e:
         print(str(e), file=sys.stderr)
         return None
 
