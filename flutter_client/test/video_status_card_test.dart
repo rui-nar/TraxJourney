@@ -97,4 +97,79 @@ void main() {
     expect(n.progress, 0.25);
     n.dispose();
   });
+
+  group('retarget (trip rename)', () {
+    test('a running job follows the rename: polls and resumes under the new '
+        'name', () async {
+      final paths = <String>[];
+      final client = ApiClient(httpClient: MockClient((req) async {
+        paths.add(req.url.path);
+        return _json(200, {'status': 'running', 'progress': 0.5});
+      }))
+        ..setToken('jwt');
+      final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
+
+      await n.start(ref: const ProjectRef(name: 'Trip'), jobId: 4);
+      await n.retarget(
+          const ProjectRef(name: 'Trip'), const ProjectRef(name: 'Alps'));
+      paths.clear();
+      await pumpEventQueue(times: 10);
+      expect(paths, isNotEmpty);
+      expect(paths.toSet(), {'/api/projects/Alps/video/4'});
+      n.dispose();
+
+      final prefs = await SharedPreferences.getInstance();
+      final saved =
+          jsonDecode(prefs.getString('video_job_pending')!) as Map<String, dynamic>;
+      expect(saved['name'], 'Alps');
+      expect(saved['jobId'], 4);
+      final resumed = VideoStatusNotifier(
+          client: client, pollInterval: const Duration(hours: 1));
+      await resumed.resume(const ProjectRef(name: 'Alps'));
+      expect(resumed.state, VideoCardState.rendering);
+      resumed.dispose();
+    });
+
+    test('a job of another trip is untouched', () async {
+      final paths = <String>[];
+      final client = ApiClient(httpClient: MockClient((req) async {
+        paths.add(req.url.path);
+        return _json(200, {'status': 'running', 'progress': 0.5});
+      }))
+        ..setToken('jwt');
+      final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
+
+      await n.start(ref: const ProjectRef(name: 'Other'), jobId: 5);
+      await n.retarget(
+          const ProjectRef(name: 'Trip'), const ProjectRef(name: 'Alps'));
+      paths.clear();
+      await pumpEventQueue(times: 10);
+      expect(paths.toSet(), {'/api/projects/Other/video/5'});
+      n.dispose();
+
+      final prefs = await SharedPreferences.getInstance();
+      final saved =
+          jsonDecode(prefs.getString('video_job_pending')!) as Map<String, dynamic>;
+      expect(saved['name'], 'Other');
+      expect(saved['jobId'], 5);
+    });
+
+    test('with no job, nothing happens', () async {
+      var calls = 0;
+      final client = ApiClient(httpClient: MockClient((_) async {
+        calls++;
+        return _json(200, {'status': 'running', 'progress': 0.5});
+      }));
+      final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
+
+      await n.retarget(
+          const ProjectRef(name: 'Trip'), const ProjectRef(name: 'Alps'));
+      await pumpEventQueue(times: 10);
+      expect(n.state, VideoCardState.hidden);
+      expect(calls, 0);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('video_job_pending'), isNull);
+      n.dispose();
+    });
+  });
 }
