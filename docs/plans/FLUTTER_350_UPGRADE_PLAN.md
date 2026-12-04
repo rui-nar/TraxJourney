@@ -178,7 +178,10 @@ REVIEW.md defaults apply, with these additions:
 - **Installed Android builds must upgrade in place.** The APK built after this
   change must install over the current Play/sideloaded release: same
   `applicationId`, same signing key, higher `versionCode`. Anything in the AGP
-  9 migration that could change one of these is a finding at F2 level.
+  9 migration that could change one of these is a finding at F2 level. The
+  release workflow checks all three on the built APK, not only a person
+  installing it (owner decision, review round 1, EQ2): the signing check
+  exists; U1 adds the `applicationId` and `versionCode` check.
 
 ## Boundaries crossed
 
@@ -205,9 +208,29 @@ REVIEW.md defaults apply, with these additions:
   analyze clean. If an import cannot move to material_ui, escalate.
 - Comments that explain *why* a setting exists are rewritten to stay true,
   never deleted (`gradle.properties`, `Dockerfile`, workflows).
-- Local Flutter runs use the 3.50.1 test container with a separate pub cache
-  (`PUB_CACHE=/root/.pub-cache-350`) until U1's rebuild replaces it, and run
-  one heavy command at a time (D10).
+- **Local Flutter 3.50.1 runs (R1-2).** The documented test container mounts
+  the *main* checkout, so a unit never runs Flutter through `/src`. Until the
+  owner rebuilds the container after merge, the 3.50.1 SDK is a scratch copy
+  inside the running `traxjourney-flutter-3.47.1-tests` container:
+  - **SDK:** `/opt/flutter350`. If it is missing, create it with
+    `git clone --depth 1 --branch 3.50.1 https://github.com/flutter/flutter.git /opt/flutter350`.
+  - **Environment for every command:** `PATH=/opt/flutter350/bin:$PATH` and
+    `PUB_CACHE=/root/.pub-cache-350`. The second cache keeps 3.47.1's cache
+    out of it.
+  - **Working directory:** each unit uses its own, `/work350/<unit>` (e.g.
+    `/work350/U3`).
+  - **Sources in:** from the unit's worktree,
+    `tar -C <worktree>/flutter_client -c --exclude=.dart_tool --exclude=build . | docker exec -i traxjourney-flutter-3.47.1-tests tar -x -C /work350/<unit>`.
+  - **Changes out:** a command that changes files (`pub upgrade`, `dart fix`)
+    is followed by
+    `docker exec traxjourney-flutter-3.47.1-tests tar -c -C /work350/<unit> pubspec.yaml pubspec.lock lib test | tar -x -C <worktree>/flutter_client`.
+    Then `git -C <worktree> status` must show only the expected files.
+  - **One heavy command at a time** (D10).
+  - **After a Docker engine crash:** delete `/work350/<unit>`, copy the
+    sources in again, and run `pub get` again. A crash can corrupt both the
+    copy and the pub cache. If it crashes twice on the same command, the unit
+    stops and reports. Its local acceptance then moves to the `flutter` CI
+    job on the integrated branch, which the orchestrator runs.
 
 ## Owner actions
 
@@ -233,14 +256,21 @@ None needs the owner before delivery.
 
 ### Wave 1 — parallel, disjoint files
 
-**U1 — Pin 3.50.1 everywhere and update the toolchain docs**
-- Goal: every Flutter setup in CI and the test container names 3.50.1.
+**U1 — Pin 3.50.1 everywhere, check the release artifacts, update the toolchain docs**
+- Goal: every Flutter setup in CI and the test container names 3.50.1; the
+  validation release builds the App Bundle too; the release APK's identity is
+  checked automatically.
 - Scope: `tools/flutter-test/Dockerfile`, `tools/flutter-test/README.md`,
   `.github/workflows/test.yml`, `.github/workflows/android-release.yml`,
-  `.github/workflows/ios-release.yml`, `.github/workflows/docker-build.yml`.
+  `.github/workflows/ios-release.yml`, `.github/workflows/docker-build.yml`,
+  `tests/test_ci_workflows.py`.
 - Context: `tests/test_ci_workflows.py::test_every_flutter_setup_pins_the_test_containers_flutter`
   and the comment block above it. Example to follow: the commit that pinned
-  3.47.1 (`git log -S"flutter-version: 3.47.1" -- .github/workflows`).
+  3.47.1 (`git log -S"flutter-version: 3.47.1" -- .github/workflows`). For
+  the workflow steps: `android-release.yml`'s "Check the target SDK against
+  Play's requirement" step (an `aapt2 dump badging` check with a `::error::`
+  message), and its "Resolve build version" step for `play_release` and
+  `build_number`.
 - Do:
   1. `ARG FLUTTER_TAG=3.50.1`. Update the Dockerfile comment's "a container on
      3.47.1" example to 3.50.1.
@@ -251,10 +281,28 @@ None needs the owner before delivery.
      machine's Docker engine has crashed on heavy Flutter commands, so run one
      at a time and re-sync `/work` after a crash (its files and pub cache can
      be left corrupted).
-- Acceptance: `uv run pytest tests/test_ci_workflows.py` passes;
-  `git grep -n "3\.47\.1" -- .github tools` returns nothing.
-- Out of scope: changing `channel: stable`, action versions or any job's
-  steps; plan files that mention 3.47.1 (they are history).
+  4. `android-release.yml`, App Bundle on validation (R1-1). The "Build signed
+     App Bundle" step runs on every tag, not only when `play_release` is true,
+     so the validation release proves `bundleRelease` on AGP 9 before a real
+     tag depends on it. The AAB is still attached to the GitHub release, and
+     uploaded to Play, only when `play_release` is true: a validation AAB must
+     never be offered or uploaded (STORE_DISTRIBUTION_PLAN D8). Update the
+     comment in "Resolve build version" that says validation builds stay
+     APK-only.
+  5. `android-release.yml`, APK identity check (EQ2). Add a step after "Verify
+     the APK is release-signed". It reads the built APK with `aapt2 dump
+     badging` and fails with `::error::` unless the package is
+     `com.traxjourney.app` and `versionCode` equals
+     `steps.version.outputs.build_number`. Shape it like the target-SDK step.
+  6. `tests/test_ci_workflows.py`: tests that the App Bundle step has no
+     `play_release` condition; that the AAB attach and the Play upload stay
+     gated on `play_release`; and that the identity step exists, runs before
+     any upload, and names `com.traxjourney.app` and the build number output.
+- Acceptance: `uv run pytest tests/test_ci_workflows.py` passes. `git grep -n
+  "3\.47\.1" -- .github tools` returns exactly one line: the "lagged real
+  stable" history sentence in `tools/flutter-test/README.md` (R1-4).
+- Out of scope: changing `channel: stable` or action versions; any other
+  change to a job's steps; plan files that mention 3.47.1 (they are history).
 - Latitude: none.
 - Escalate if: a workflow sets Flutter up in a way the test does not see; a
   file outside Scope needs the version (X3).
@@ -267,7 +315,8 @@ None needs the owner before delivery.
   `flutter_client/android/app/build.gradle.kts`,
   `flutter_client/android/gradle.properties`,
   `flutter_client/android/gradle/wrapper/gradle-wrapper.properties`,
-  `tests/test_android_release_config.py`.
+  `tests/test_android_release_config.py`, `run-android.ps1`,
+  `docs/ANDROID.md`.
 - Context: D2-D4, the envelope's in-place upgrade rule, Flutter's
   [built-in Kotlin guide](https://docs.flutter.dev/release/breaking-changes/migrate-to-built-in-kotlin/for-app-developers)
   and [minimum versions page](https://docs.flutter.dev/release/breaking-changes/android-build-tool-minimum-versions).
@@ -285,7 +334,12 @@ None needs the owner before delivery.
   3. `gradle.properties`: `android.builtInKotlin=true`;
      `android.newDsl=true` (D4); rewrite the comment block above them to
      describe the current state and cite #665.
-  4. Wrapper: `gradle-9.5.0-all.zip`.
+  4. Wrapper: `gradle-9.5.0-all.zip`. Then update the two places that name
+     the wrapper's Gradle version (R1-5, owner override): the JDK comment in
+     `run-android.ps1` (lines 88-89) and `docs/ANDROID.md` (line 32). Check
+     `$JDK_MIN`/`$JDK_MAX` against the JDK range Gradle 9.5.0 runs on, from
+     Gradle's compatibility matrix, and change the values only if that range
+     moved. Say what the matrix says in the report.
   5. `tests/test_android_release_config.py`: add tests that AGP in
      `settings.gradle.kts` is `9.x` and ≥ 9.3.1, no KGP plugin is declared in
      either file, `android.builtInKotlin=true` is set, and the wrapper is
@@ -398,6 +452,9 @@ None needs the owner before delivery.
   `tests/test_android_release_config.py` covers it. `android.newDsl` is `true`,
   or `false` with the CI error quoted and a follow-up issue open.
 - Third-party widgets follow the app's theme (U4's test).
+- The release workflow builds the App Bundle on the validation tag too, without
+  attaching or uploading it, and fails a release whose APK has the wrong package
+  or `versionCode` (U1).
 - `pubspec.yaml` requires Dart ^3.14.0 and Flutter ≥ 3.50.1; no major-version
   bump is in the diff; a follow-up issue lists the majors D8 left out.
 - A validation release builds the APK and AAB, uploads to TestFlight, and
