@@ -44,3 +44,7 @@ Envelope question (to the owner): an encrypted round-the-world trip can give a c
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Unit review U3 — round 1 — 2026-12-04, reviewed at 9d130c16 (5cd4cead..9d130c16)
+
+No findings, no envelope questions. Clean: the unit review stops (REVIEW.md §6).
