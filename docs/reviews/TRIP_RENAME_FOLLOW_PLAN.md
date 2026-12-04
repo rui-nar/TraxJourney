@@ -82,3 +82,23 @@ Envelope question raised: D5's guards are client `debugPrint` lines with no path
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Unit review U2, round 1 — 2026-12-04, reviewed at d53a68d7 (DELIVERY.md §5 point 3)
+
+### U2R1-1 — A second rename before the trip screen follows the first overwrites the record's `from`
+- Trigger: owner saves rename Trip→Alps, leaves settings before the PUT answers, reopens settings, the first PUT answers while settings is on top, renames again to Beta → record becomes Alps→Beta; AppScreen (URL Trip) never takes it, every request 404s
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: #679's 404 reported again after two renames in a row, or U3's tests show the screen staying on the first name after a second rename
+- Guard: —
+- Override: user: Fix now — same family as R1-1/R2-2/R2-3; small fix in the same function
+- Outcome: open
+
+### U2R1-2 — The R1-3 guard line reports "trip renamed" for an ordinary switch between two own trips
+- Trigger: owner refreshes an activity in own trip A, opens own trip B before the poll resolves → log says "trip renamed from A to B" though nothing was renamed
+- Scores: trigger=concrete, impact=maintainability, detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
