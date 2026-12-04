@@ -21,7 +21,7 @@ void _stubApi(String version, String? minimum) {
     httpClient: MockClient((req) async => http.Response(
         jsonEncode({
           'version': version,
-          if (minimum != null) 'min_client_version': minimum,
+          'min_client_version': ?minimum,
         }),
         200)),
   );

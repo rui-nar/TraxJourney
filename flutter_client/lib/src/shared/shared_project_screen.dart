@@ -501,7 +501,7 @@ class _SharedProjectViewState extends State<_SharedProjectView>
                                 pn.selectionFacet,
                                 pn.styleFacet,
                               ]),
-                              builder: (_, __) => ElevationChart(
+                              builder: (_, _) => ElevationChart(
                                 activities: pn.itemsFacet.activities,
                                 selectedActivityId:
                                     pn.selectionFacet.selectedActivityId,

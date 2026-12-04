@@ -135,10 +135,10 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
           'start_lon': startLon,
           'end_lat': endLat,
           'end_lon': endLon,
-          if (insertAfterIndex != null) 'insert_after_index': insertAfterIndex,
-          if (date != null) 'date': date,
-          if (trainNumber != null) 'train_number': trainNumber,
-          if (hafasProvider != null) 'hafas_provider': hafasProvider,
+          'insert_after_index': ?insertAfterIndex,
+          'date': ?date,
+          'train_number': ?trainNumber,
+          'hafas_provider': ?hafasProvider,
         },
       ) as Map<String, dynamic>;
       final newId = result['id'] as String;
@@ -221,7 +221,7 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
                 'date': date,
                 'start': {'lat': startLat, 'lon': startLon},
                 'end': {'lat': endLat, 'lon': endLon},
-                if (routeMode != null) 'route_mode': routeMode,
+                'route_mode': ?routeMode,
               },
             };
           }()
@@ -239,10 +239,10 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
           'start_lon': startLon,
           'end_lat': endLat,
           'end_lon': endLon,
-          if (date != null) 'date': date,
-          if (trainNumber != null) 'train_number': trainNumber,
-          if (hafasProvider != null) 'hafas_provider': hafasProvider,
-          if (routeMode != null) 'route_mode': routeMode,
+          'date': ?date,
+          'train_number': ?trainNumber,
+          'hafas_provider': ?hafasProvider,
+          'route_mode': ?routeMode,
         },
       );
       final coordsChanged = prevStartLat != startLat || prevStartLon != startLon ||
@@ -320,8 +320,8 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
     _patchSegmentFields(segId, {
       'route_status': 'pending',
       'route_error': null,
-      if (trainNumber != null) 'train_number': trainNumber,
-      if (hafasProvider != null) 'hafas_provider': hafasProvider,
+      'train_number': ?trainNumber,
+      'hafas_provider': ?hafasProvider,
     });
     notifyListeners();
     return pollSegmentResolution(segId);

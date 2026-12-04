@@ -274,7 +274,7 @@ Map<String, Object> _optionsJson(double? secondsPerDay, List<String>? days) => {
         'pacing': 'per_day',
         'seconds_per_day': secondsPerDay,
       },
-      if (days != null) 'days': days,
+      'days': ?days,
     };
 
 /// Plans a video of [lengthS] seconds with the [camera] mode. [geometry] is

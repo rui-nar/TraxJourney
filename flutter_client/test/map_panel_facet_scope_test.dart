@@ -93,7 +93,7 @@ Widget _underRoot(_Panel panel, ProjectNotifier n, AnimatedMapController c,
       home: Scaffold(
         body: ListenableBuilder(
           listenable: n,
-          builder: (_, __) => panel(n, c, autoZoom),
+          builder: (_, _) => panel(n, c, autoZoom),
         ),
       ),
     );
@@ -250,7 +250,7 @@ void _suite(String name, _Panel panel) {
         home: Scaffold(
           body: ValueListenableBuilder<ProjectNotifier>(
             valueListenable: current,
-            builder: (_, n, __) => panel(n, c, false),
+            builder: (_, n, _) => panel(n, c, false),
           ),
         ),
       ));

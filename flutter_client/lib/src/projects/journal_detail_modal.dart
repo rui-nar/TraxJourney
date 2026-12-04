@@ -211,7 +211,7 @@ class _JournalDetailModalState extends State<_JournalDetailModal> {
                 : ListView.separated(
                     padding: EdgeInsets.zero,
                     itemCount: photos.length,
-                    separatorBuilder: (_, __) =>
+                    separatorBuilder: (_, _) =>
                         const Divider(height: 1, color: _kBorder),
                     itemBuilder: (_, i) => _photoCard(photos[i], i, photos.length),
                   ),
@@ -320,7 +320,7 @@ class _JournalDetailModalState extends State<_JournalDetailModal> {
             height: 200,
             fit: BoxFit.cover,
             headers: _authHeaders,
-            errorBuilder: (_, __, ___) => Container(
+            errorBuilder: (_, _, _) => Container(
               height: 200,
               color: _kBgDeep,
               child: const Center(

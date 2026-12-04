@@ -119,7 +119,7 @@ void main() {
         ),
         GoRoute(
             path: '/projects',
-            builder: (_, __) => const Scaffold(body: Text('projects'))),
+            builder: (_, _) => const Scaffold(body: Text('projects'))),
       ]);
 
       await tester.pumpWidget(
@@ -170,7 +170,7 @@ void main() {
         ),
         GoRoute(
             path: '/projects',
-            builder: (_, __) => const Scaffold(body: Text('projects'))),
+            builder: (_, _) => const Scaffold(body: Text('projects'))),
       ]);
 
       await tester.pumpWidget(

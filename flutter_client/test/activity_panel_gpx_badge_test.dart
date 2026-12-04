@@ -19,7 +19,7 @@ void main() {
         'distance': 5000,
         'moving_time': 1800,
         'start_date_local': '2026-06-01T08:00:00',
-        if (source != null) 'source': source,
+        'source': ?source,
       },
     ]);
     n.itemsFacetWriter.setItems([

@@ -430,14 +430,14 @@ class ProjectService {
     Map<String, Map<String, dynamic>>? typeStyles,
   }) async {
     await api.put(ref.path('/track-style'), {
-      if (trackColor != null) 'track_color': trackColor,
+      'track_color': ?trackColor,
       if (trackSecondaryColor != _kUnset) 'track_secondary_color': trackSecondaryColor,
-      if (trackWidth != null) 'track_width': trackWidth,
-      if (alternating != null) 'alternating_track_colors': alternating,
+      'track_width': ?trackWidth,
+      'alternating_track_colors': ?alternating,
       if (elevationChartColor != _kUnset) 'elevation_chart_color': elevationChartColor,
-      if (elevationChartShowLine != null) 'elevation_chart_show_line': elevationChartShowLine,
-      if (colorByType != null) 'color_by_type': colorByType,
-      if (typeStyles != null) 'type_styles': typeStyles,
+      'elevation_chart_show_line': ?elevationChartShowLine,
+      'color_by_type': ?colorByType,
+      'type_styles': ?typeStyles,
     });
   }
 
@@ -488,7 +488,7 @@ class ProjectService {
       ref.path('/activities/$activityId/track'),
       {
         ...payload,
-        if (lockVersion != null) 'lock_version': lockVersion,
+        'lock_version': ?lockVersion,
       },
       timeout: const Duration(minutes: 2),
     );
@@ -602,8 +602,8 @@ class ProjectService {
       {
         'split_index': splitIndex,
         'drop_boundary': dropBoundary,
-        if (payload != null) ...payload,
-        if (lockVersion != null) 'lock_version': lockVersion,
+        ...?payload,
+        'lock_version': ?lockVersion,
       },
       timeout: const Duration(minutes: 2),
     );

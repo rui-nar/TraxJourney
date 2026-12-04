@@ -17,8 +17,8 @@ Future<OnboardingNotifier> _pump(WidgetTester tester) async {
     initialLocation: '/onboarding',
     routes: [
       GoRoute(
-          path: '/onboarding', builder: (_, __) => const OnboardingScreen()),
-      GoRoute(path: '/login', builder: (_, __) => const Text('LOGIN SCREEN')),
+          path: '/onboarding', builder: (_, _) => const OnboardingScreen()),
+      GoRoute(path: '/login', builder: (_, _) => const Text('LOGIN SCREEN')),
     ],
   );
   await tester.pumpWidget(

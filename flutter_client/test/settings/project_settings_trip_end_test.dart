@@ -120,11 +120,11 @@ Future<void> _pumpSettings(WidgetTester tester, ProjectNotifier n) async {
   final router = GoRouter(routes: [
     GoRoute(
       path: '/',
-      builder: (_, __) => const Scaffold(body: Text('home')),
+      builder: (_, _) => const Scaffold(body: Text('home')),
       routes: [
         GoRoute(
           path: 'settings',
-          builder: (_, __) => const ProjectSettingsScreen(projectName: 'Trip'),
+          builder: (_, _) => const ProjectSettingsScreen(projectName: 'Trip'),
         ),
       ],
     ),

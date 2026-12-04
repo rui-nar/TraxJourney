@@ -72,7 +72,7 @@ class VersionText extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<String?>(
         valueListenable: serverVersion,
-        builder: (_, server, __) => Text(
+        builder: (_, server, _) => Text(
           '$prefix${versionLabel(kClientVersion, server, omitUnknownServer: omitUnknownServer)}',
           style: style,
           textAlign: textAlign,

@@ -259,7 +259,7 @@ class BillingService {
     String returnPath = kPlanRoute,
   }) async {
     final data = await _api.post('/api/billing/checkout', {
-      if (plan != null) 'plan': plan,
+      'plan': ?plan,
       'return_path': returnPath,
     }) as Map<String, dynamic>;
     return data['url'] as String? ?? '';

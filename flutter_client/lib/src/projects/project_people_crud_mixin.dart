@@ -63,13 +63,13 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     try {
       final res = await api.post(ref.withOwner('/api/people/'), {
         'project_name': ref.name,
-        if (name != null) 'name': name,
-        if (email != null) 'email': email,
-        if (phone != null) 'phone': phone,
-        if (notes != null) 'notes': notes,
-        if (socials != null) 'socials': socials,
-        if (nationalities != null) 'nationalities': nationalities,
-        if (residence != null) 'residence': residence,
+        'name': ?name,
+        'email': ?email,
+        'phone': ?phone,
+        'notes': ?notes,
+        'socials': ?socials,
+        'nationalities': ?nationalities,
+        'residence': ?residence,
       });
       await reloadDetailsOnly(ref);
       return (res as Map)['id'] as int?;
@@ -239,11 +239,11 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
         'group_id': groupId,
         'date': date,
         'geo_mode': geoMode,
-        if (time != null) 'time': time,
-        if (description != null) 'description': description,
-        if (lat != null) 'lat': lat,
-        if (lon != null) 'lon': lon,
-        if (insertAfterIndex != null) 'insert_after_index': insertAfterIndex,
+        'time': ?time,
+        'description': ?description,
+        'lat': ?lat,
+        'lon': ?lon,
+        'insert_after_index': ?insertAfterIndex,
       });
       await reloadDetailsOnly(ref);
       return true;
@@ -283,10 +283,10 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
         'group_id': groupId,
         'date': date,
         'geo_mode': geoMode,
-        if (time != null) 'time': time,
-        if (description != null) 'description': description,
-        if (lat != null) 'lat': lat,
-        if (lon != null) 'lon': lon,
+        'time': ?time,
+        'description': ?description,
+        'lat': ?lat,
+        'lon': ?lon,
       });
       await reloadDetailsOnly(ref);
       return true;
@@ -396,9 +396,9 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     try {
       final res = await api.post(ref.withOwner('/api/groups/'), {
         'project_name': ref.name,
-        if (name != null) 'name': name,
-        if (nationalities != null) 'nationalities': nationalities,
-        if (socials != null) 'socials': socials,
+        'name': ?name,
+        'nationalities': ?nationalities,
+        'socials': ?socials,
       });
       await reloadDetailsOnly(ref);
       return (res as Map)['id'] as int?;

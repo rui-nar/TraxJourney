@@ -452,7 +452,7 @@ class _MemoryDialogState extends State<MemoryDialog> {
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: _existingPhotos.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (_, i) {
                       final uuid = _existingPhotos[i];
                       final markedForDelete = _photosToDelete.contains(uuid);
@@ -512,7 +512,7 @@ class _MemoryDialogState extends State<MemoryDialog> {
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: _pendingPhotos.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (_, i) {
                       final p = _pendingPhotos[i];
                       return Stack(

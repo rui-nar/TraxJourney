@@ -75,7 +75,7 @@ AuthNotifier _loggedInAuth() {
 
 Widget _app(ProjectsNotifier notifier) {
   final router = GoRouter(routes: [
-    GoRoute(path: '/', builder: (_, __) => const ProjectsScreen()),
+    GoRoute(path: '/', builder: (_, _) => const ProjectsScreen()),
     GoRoute(
       path: '/view',
       builder: (_, state) =>

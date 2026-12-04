@@ -899,7 +899,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           ListenableBuilder(
             listenable: Listenable.merge(
                 [notifier.selectionFacet, notifier.itemsFacet]),
-            builder: (_, __) {
+            builder: (_, _) {
               final active = notifier.selectionFacet.hasActiveFilter;
               return IconButton(
                 icon: Badge(
@@ -1099,7 +1099,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           // ── Auto-sync banner ───────────────────────────────────────────
           Selector<ProjectNotifier, bool>(
             selector: (_, n) => n.pendingSync != null,
-            builder: (context, hasSync, __) {
+            builder: (context, hasSync, _) {
               if (!hasSync) return const SizedBox.shrink();
               final n = context.read<ProjectNotifier>();
               final strava = n.pendingSync!.strava.length;
@@ -1128,7 +1128,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           // ── Offline / stale-cache banner ──────────────────────────────────
           Selector<ProjectNotifier, bool>(
             selector: (_, n) => n.offlineFromCache,
-            builder: (context, offline, __) {
+            builder: (context, offline, _) {
               if (!offline) return const SizedBox.shrink();
               final n = context.read<ProjectNotifier>();
               return MaterialBanner(
@@ -1161,7 +1161,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           // ── Degraded-route upgrade banner (issue #207) ───────────────────
           Selector<ProjectNotifier, bool>(
             selector: (_, n) => n.degradedRouteUpgradeAvailable,
-            builder: (context, hasUpgrade, __) {
+            builder: (context, hasUpgrade, _) {
               if (!hasUpgrade) return const SizedBox.shrink();
               final n = context.read<ProjectNotifier>();
               return MaterialBanner(
@@ -1199,7 +1199,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                 SizedBox(
                   width: _panelWidth,
                   child: Consumer<ProjectNotifier>(
-                    builder: (_, n, __) => ActivityPanel(
+                    builder: (_, n, _) => ActivityPanel(
                       notifier: n,
                       mapController: _mapController,
                       scrollController: _activityScrollController,
@@ -1221,7 +1221,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                       RepaintBoundary(child: kPerfNoMap
                           ? const ColoredBox(color: Color(0xFF334155))
                           : Consumer<ProjectNotifier>(
-                        builder: (_, n, __) => ManageMapPanel(
+                        builder: (_, n, _) => ManageMapPanel(
                           key: _mapPanelKey,
                           notifier: n,
                           mapController: _mapController,
@@ -1251,7 +1251,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                               notifier.selectionFacet,
                               notifier.styleFacet,
                             ]),
-                            builder: (ctx, __) {
+                            builder: (ctx, _) {
                               final selection = notifier.selectionFacet;
                               final selActId = selection.selectedActivityId;
                               final selDay = selection.selectedDay;
@@ -1312,7 +1312,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                 RepaintBoundary(child: kPerfNoMap
                     ? const ColoredBox(color: Color(0xFF334155))
                     : Consumer<ProjectNotifier>(
-                  builder: (_, n, __) => ManageMapPanel(
+                  builder: (_, n, _) => ManageMapPanel(
                     key: _mapPanelKey,
                     notifier: n,
                     mapController: _mapController,
@@ -1344,7 +1344,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                         notifier.selectionFacet,
                         notifier.styleFacet,
                       ]),
-                      builder: (ctx, __) {
+                      builder: (ctx, _) {
                         final selActId =
                             notifier.selectionFacet.selectedActivityId;
                         final selDay = notifier.selectionFacet.selectedDay;
@@ -1372,7 +1372,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                   child: Align(
                     alignment: Alignment.topLeft,
                     child: Consumer<ProjectNotifier>(
-                      builder: (_, n, __) => MobileActivityPanelOverlay(
+                      builder: (_, n, _) => MobileActivityPanelOverlay(
                         notifier: n,
                         mapController: _mapController,
                         height: mapHeight,

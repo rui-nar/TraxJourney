@@ -728,7 +728,7 @@ class _PhotoChip extends StatelessWidget {
               url,
               headers: headers,
               fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => Container(
+              errorBuilder: (_, _, _) => Container(
                 color: cs.surfaceContainerHighest,
                 child: Icon(Icons.image_outlined,
                     size: 22, color: cs.onSurfaceVariant.withValues(alpha: 0.7)),

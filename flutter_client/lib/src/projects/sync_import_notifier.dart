@@ -182,10 +182,10 @@ class SyncImportNotifier extends ChangeNotifier {
             'project_name': ref.name,
             'date': date,
             'geo_mode': (lat != null && lon != null) ? 'custom' : 'start_of_day',
-            if (encName != null) 'name': encName,
-            if (encDescription != null) 'description': encDescription,
-            if (lat != null) 'lat': lat,
-            if (lon != null) 'lon': lon,
+            'name': ?encName,
+            'description': ?encDescription,
+            'lat': ?lat,
+            'lon': ?lon,
           }) as Map<String, dynamic>;
 
           final memId = result['id']?.toString();

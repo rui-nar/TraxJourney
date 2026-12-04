@@ -87,7 +87,7 @@ void main() {
       home: Scaffold(
         body: ListenableBuilder(
           listenable: notifier,
-          builder: (_, __) => MapPanel(
+          builder: (_, _) => MapPanel(
             notifier: notifier,
             mapController: controller,
             basemapUrl: 'https://example.invalid/{z}/{x}/{y}.png',
@@ -135,7 +135,7 @@ void main() {
       home: Scaffold(
         body: ListenableBuilder(
           listenable: notifier,
-          builder: (_, __) => MapPanel(
+          builder: (_, _) => MapPanel(
             notifier: notifier,
             mapController: controller,
             basemapUrl: 'https://example.invalid/{z}/{x}/{y}.png',

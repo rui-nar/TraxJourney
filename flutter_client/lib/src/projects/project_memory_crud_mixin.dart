@@ -119,12 +119,12 @@ mixin ProjectMemoryCrudMixin on ChangeNotifier, ProjectQuotaMixin {
         'project_name': ref.name,
         'date': date,
         'geo_mode': geoMode,
-        if (encName != null) 'name': encName,
-        if (time != null) 'time': time,
-        if (encDescription != null) 'description': encDescription,
-        if (lat != null) 'lat': lat,
-        if (lon != null) 'lon': lon,
-        if (insertAfterIndex != null) 'insert_after_index': insertAfterIndex,
+        'name': ?encName,
+        'time': ?time,
+        'description': ?encDescription,
+        'lat': ?lat,
+        'lon': ?lon,
+        'insert_after_index': ?insertAfterIndex,
       });
       await reloadDetailsOnly(ref);
       return true;
@@ -204,11 +204,11 @@ mixin ProjectMemoryCrudMixin on ChangeNotifier, ProjectQuotaMixin {
       await api.put('/api/memories/$memoryId', {
         'date': date,
         'geo_mode': geoMode,
-        if (encName != null) 'name': encName,
-        if (time != null) 'time': time,
-        if (encDescription != null) 'description': encDescription,
-        if (lat != null) 'lat': lat,
-        if (lon != null) 'lon': lon,
+        'name': ?encName,
+        'time': ?time,
+        'description': ?encDescription,
+        'lat': ?lat,
+        'lon': ?lon,
       });
       // No reload needed — optimistic update already applied above.
       return true;
@@ -348,7 +348,7 @@ mixin ProjectMemoryCrudMixin on ChangeNotifier, ProjectQuotaMixin {
   }) async {
     await api.post('/api/memories/$memoryId/comments', {
       'text': text,
-      if (parentCommentId != null) 'parent_comment_id': parentCommentId,
+      'parent_comment_id': ?parentCommentId,
     });
   }
 

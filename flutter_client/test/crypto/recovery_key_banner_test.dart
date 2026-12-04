@@ -70,12 +70,12 @@ Future<void> _pump(WidgetTester tester, EncryptionService svc) =>
       routerConfig: GoRouter(routes: [
         GoRoute(
           path: '/',
-          builder: (_, __) =>
+          builder: (_, _) =>
               Scaffold(body: RecoveryKeyBanner(service: svc)),
         ),
         GoRoute(
           path: kReplaceRecoveryKeyRoute,
-          builder: (_, __) => const Text('replace screen'),
+          builder: (_, _) => const Text('replace screen'),
         ),
       ]),
     ));

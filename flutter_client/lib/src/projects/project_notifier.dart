@@ -2771,7 +2771,7 @@ class ProjectNotifier extends ChangeNotifier
     notifyListeners();
     try {
       final body = <String, dynamic>{
-        if (autoSyncEnabled != null) 'auto_sync_enabled': autoSyncEnabled,
+        'auto_sync_enabled': ?autoSyncEnabled,
       };
       if (clearLinkedTrip) {
         body['linked_ps_trip_id'] = null;
@@ -3676,9 +3676,9 @@ class ProjectNotifier extends ChangeNotifier
         res = await api.patch(ref.path('/day-meta'), {
           'days': days,
           'delete': delete,
-          if (newSleepingOptions != null) 'sleeping_options': newSleepingOptions,
-          if (newSleepingOptionGroups != null) 'sleeping_option_groups': newSleepingOptionGroups,
-          if (newCounters != null) 'counters': newCounters,
+          'sleeping_options': ?newSleepingOptions,
+          'sleeping_option_groups': ?newSleepingOptionGroups,
+          'counters': ?newCounters,
         });
       } on ApiException catch (e) {
         if (e.statusCode != 405) rethrow;
@@ -3691,9 +3691,9 @@ class ProjectNotifier extends ChangeNotifier
         if (api.tokenUserId != account) return;
         await api.put(ref.path('/day-meta'), {
           'day_meta': merged,
-          if (newSleepingOptions != null) 'sleeping_options': newSleepingOptions,
-          if (newSleepingOptionGroups != null) 'sleeping_option_groups': newSleepingOptionGroups,
-          if (newCounters != null) 'counters': newCounters,
+          'sleeping_options': ?newSleepingOptions,
+          'sleeping_option_groups': ?newSleepingOptionGroups,
+          'counters': ?newCounters,
         });
         return;
       }

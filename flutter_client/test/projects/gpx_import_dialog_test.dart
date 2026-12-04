@@ -62,11 +62,11 @@ Map<String, dynamic> _candidate({
       'polyline': errors.isEmpty ? _outline : null,
       'errors': errors,
       'warnings': warnings,
-      if (timezone != null) 'timezone': timezone,
-      if (startLocal != null) 'start_local': startLocal,
-      if (endLocal != null) 'end_local': endLocal,
-      if (typeExact != null) 'activity_type_exact': typeExact,
-      if (isConnection != null) 'is_connection': isConnection,
+      'timezone': ?timezone,
+      'start_local': ?startLocal,
+      'end_local': ?endLocal,
+      'activity_type_exact': ?typeExact,
+      'is_connection': ?isConnection,
     };
 
 String _inspectBody({

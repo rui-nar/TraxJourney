@@ -39,7 +39,7 @@ class UpgradeImage extends StatelessWidget {
       width: size,
       height: size,
       fit: fit,
-      errorBuilder: (_, __, ___) => placeholder,
+      errorBuilder: (_, _, _) => placeholder,
     );
   }
 }
@@ -441,7 +441,7 @@ Future<void> showCompareDialog(
                     url,
                     headers: headers,
                     fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) =>
+                    errorBuilder: (_, _, _) =>
                         const Center(child: Icon(Icons.broken_image_outlined)),
                   ),
                 ),

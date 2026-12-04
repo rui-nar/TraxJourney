@@ -333,7 +333,7 @@ class _ProjectStatsScreenState extends State<ProjectStatsScreen> {
                     context.select<ProjectNotifier, ProjectNotifier>((n) => n);
                 return ListenableBuilder(
                   listenable: notifier.itemsFacet,
-                  builder: (_, __) => _StatsBody(
+                  builder: (_, _) => _StatsBody(
                     stats: s,
                     projectName: widget.projectName,
                     sleepingOptionGroups:

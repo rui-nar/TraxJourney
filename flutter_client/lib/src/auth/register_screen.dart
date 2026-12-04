@@ -120,7 +120,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                       // ── Error banner ──────────────────────────────────────
                       Consumer<AuthNotifier>(
-                        builder: (_, auth, __) {
+                        builder: (_, auth, _) {
                           if (auth.error == null) return const SizedBox.shrink();
                           return _ErrorBanner(
                             message: auth.error!,
@@ -244,7 +244,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                             // Submit button
                             Consumer<AuthNotifier>(
-                              builder: (_, auth, __) {
+                              builder: (_, auth, _) {
                                 if (auth.isLoading) {
                                   return const SizedBox(
                                     height: 44,

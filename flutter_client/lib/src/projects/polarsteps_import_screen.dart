@@ -99,7 +99,7 @@ class _PolarstepsImportScreenState
           child: ListView.separated(
             shrinkWrap: true,
             itemCount: failures.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
+            separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) {
               final f = failures[i];
               return ListTile(
@@ -379,7 +379,7 @@ class _TripList extends StatelessWidget {
     return ListView.separated(
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount: notifier.trips.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
+      separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (context, i) {
         final trip = notifier.trips[i];
         final name = trip['name'] as String? ?? 'Trip ${i + 1}';
@@ -451,7 +451,7 @@ class _StepList extends StatelessWidget {
         Expanded(
           child: ListView.separated(
             itemCount: notifier.steps.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
+            separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) {
               final ri = notifier.steps.length - 1 - i;
               final step = notifier.steps[ri];
@@ -489,8 +489,8 @@ class _StepList extends StatelessWidget {
                       )
                     : Text(
                         [
-                          if (date != null) date,
-                          if (locationName != null) locationName,
+                          ?date,
+                          ?locationName,
                           if (photos.isNotEmpty)
                             '${photos.length} photo${photos.length > 1 ? 's' : ''}',
                         ].join('  ·  '),
@@ -505,7 +505,7 @@ class _StepList extends StatelessWidget {
                           width: 48,
                           height: 48,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) =>
+                          errorBuilder: (_, _, _) =>
                               const SizedBox(width: 48, height: 48),
                         ),
                       )

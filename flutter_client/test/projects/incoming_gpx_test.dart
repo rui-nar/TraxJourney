@@ -146,7 +146,7 @@ void main() {
         return null;
       },
       routes: [
-        GoRoute(path: '/', builder: (_, __) => const Text('home')),
+        GoRoute(path: '/', builder: (_, _) => const Text('home')),
         GoRoute(
             path: '/share/:token',
             builder: (_, state) => Text('share ${state.pathParameters['token']}')),

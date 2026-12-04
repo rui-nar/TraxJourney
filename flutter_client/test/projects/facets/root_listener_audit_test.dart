@@ -672,7 +672,7 @@ class _Swappable extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
         valueListenable: holder,
-        builder: (_, notifier, __) =>
+        builder: (_, notifier, _) =>
             ChangeNotifierProvider<ProjectNotifier>.value(
                 value: notifier, child: child),
       );
@@ -1166,7 +1166,7 @@ class W extends StatelessWidget {
       await tester.pumpWidget(MaterialApp(
         home: ValueListenableBuilder(
           valueListenable: holder,
-          builder: (_, n, __) => PeopleScreen(notifier: n),
+          builder: (_, n, _) => PeopleScreen(notifier: n),
         ),
       ));
       await tester.pump();

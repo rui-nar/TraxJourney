@@ -81,7 +81,7 @@ Future<void> _pumpMap(WidgetTester tester, ProjectNotifier n) async {
     home: Scaffold(
       body: ListenableBuilder(
         listenable: n,
-        builder: (_, __) => MapPanel(
+        builder: (_, _) => MapPanel(
           notifier: n,
           mapController: controller,
           basemapUrl: 'https://example.invalid/{z}/{x}/{y}.png',

@@ -17,7 +17,7 @@ Map<String, dynamic> _activity({required int id, String? source}) => {
       'name': 'An activity',
       'type': 'Ride',
       'start_date_local': '2026-06-0${id.abs()}T09:00:00',
-      if (source != null) 'source': source,
+      'source': ?source,
     };
 
 ProjectNotifier _notifierWith(List<Map<String, dynamic>> activities) {

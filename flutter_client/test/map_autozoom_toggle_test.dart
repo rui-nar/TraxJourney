@@ -58,7 +58,7 @@ Widget _viewPanel(ProjectNotifier n, AnimatedMapController c, bool autoZoom) =>
       home: Scaffold(
         body: ListenableBuilder(
           listenable: n,
-          builder: (_, __) => MapPanel(
+          builder: (_, _) => MapPanel(
             notifier: n,
             mapController: c,
             basemapUrl: _basemap,
@@ -79,7 +79,7 @@ Widget _managePanel(
       home: Scaffold(
         body: ListenableBuilder(
           listenable: n,
-          builder: (_, __) => ManageMapPanel(
+          builder: (_, _) => ManageMapPanel(
             notifier: n,
             mapController: c,
             basemapUrl: _basemap,

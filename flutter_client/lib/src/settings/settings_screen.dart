@@ -1471,7 +1471,7 @@ class _TileModePanelState extends State<_TileModePanel> {
       icon: Icons.layers_outlined,
       child: ValueListenableBuilder<VectorTileLayerMode>(
         valueListenable: mapTileModeNotifier,
-        builder: (context, mode, __) => Column(
+        builder: (context, mode, _) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SwitchListTile(

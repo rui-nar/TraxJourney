@@ -50,7 +50,7 @@ Future<void> _pumpLogin(WidgetTester tester) async {
   final router = GoRouter(
     initialLocation: '/login',
     routes: [
-      GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
+      GoRoute(path: '/login', builder: (_, _) => const LoginScreen()),
     ],
   );
   await tester.pumpWidget(

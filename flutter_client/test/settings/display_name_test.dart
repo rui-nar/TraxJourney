@@ -67,7 +67,7 @@ void main() {
     final router = GoRouter(routes: [
       GoRoute(
           path: '/',
-          builder: (_, __) => SettingsScreen(service: _FakeSettingsService())),
+          builder: (_, _) => SettingsScreen(service: _FakeSettingsService())),
     ]);
     await tester.pumpWidget(MultiProvider(
       providers: [
