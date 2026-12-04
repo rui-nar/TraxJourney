@@ -6,13 +6,18 @@
 // (docs/plans/VIDEO_PREVIEW_PLAN.md, U4): its messages, deadlines on a fake clock,
 // the out-of-date state, a 360 dp phone, and one consent for preview and video;
 // and the preview when no video can be made, whose consent keeps that (F-a)
-// and brings the real clip counts of an encrypted trip (F2-1).
+// and brings the real clip counts of an encrypted trip (F2-1); and the length
+// options (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6): 10 s, Full trip /
+// Selection only, Real-time with its length line and why it is off, the 90 s
+// preview caption, a declined scope switch, an older server, and the whole
+// dialog on a 360 dp phone.
 //
 // The dialog shows a CircularProgressIndicator while busy, so pumpAndSettle
 // would never return then: fixed frames are pumped instead.
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -28,6 +33,7 @@ import 'package:traxjourney_client/src/projects/video_config_dialog.dart';
 import 'package:traxjourney_client/src/projects/video_consent_dialog.dart';
 import 'package:traxjourney_client/src/projects/video_job_notifier.dart';
 import 'package:traxjourney_client/src/projects/video_preview_image.dart';
+import 'package:traxjourney_client/src/projects/video_selection.dart';
 
 import 'helpers/real_fonts.dart';
 
@@ -41,16 +47,39 @@ const _quotaOne = {'limit': 1, 'used': 0, 'remaining': 1};
 const _quotaNone = {'limit': 1, 'used': 1, 'remaining': 0};
 const _quotaUnlimited = {'limit': null, 'used': 0, 'remaining': null};
 
+/// A real-time video of [days] days at [s] seconds a day, roughly as
+/// `src/video/options.py` computes it: the days' seconds plus about 4 s of
+/// cards, at least 10 s; null over 180 s or with no day.
+double? _realTimeLength(int days, double s) {
+  if (days == 0) return null;
+  final total = max(10.0, days * s + 4.0);
+  return total > 180 ? null : total;
+}
+
+/// `real_time_lengths` for [days] days, every 0.5 s step as the server sends.
+Map<String, double?> _realTimeLengths(int days) => {
+      for (var k = 1; k <= 20; k++)
+        (k / 2).toStringAsFixed(1): _realTimeLength(days, k / 2),
+    };
+
+/// A current server's plan of a 4-day trip. [olderServer]: a server older
+/// than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days` or
+/// `real_time_lengths`.
 Map<String, dynamic> _plan(
         {bool available = true,
         List<int> res = const [720],
-        Map<String, dynamic> quota = _quotaOne}) =>
+        Map<String, dynamic> quota = _quotaOne,
+        bool olderServer = false}) =>
     {
       'available': available,
       'length_s': 60,
       'legs': 4,
       'clips': [],
-      'clip_counts': {'30': 2, '60': 4, '90': 4},
+      'clip_counts': {if (!olderServer) '10': 1, '30': 2, '60': 4, '90': 4},
+      if (!olderServer) ...{
+        'days': 4,
+        'real_time_lengths': _realTimeLengths(4),
+      },
       'skipped': [],
       'consent_required': [],
       'quota': quota,
@@ -88,6 +117,7 @@ void main() {
       Future<http.Response> Function(http.Request) handler,
       {List<Map<String, dynamic>> Function() activities = _activities,
       TrackFetcher? fetchTrack,
+      VideoSelection? selection,
       ThemeData? theme,
       DateTime Function()? now,
       Future<void> Function(Duration)? wait}) async {
@@ -112,6 +142,7 @@ void main() {
                 client: client,
                 reveal: (v) async => v,
                 fetchTrack: fetchTrack,
+                selection: selection,
                 now: now,
                 wait: wait,
               ),
@@ -883,7 +914,9 @@ void main() {
                   : {
                       ...none,
                       'legs': 0,
-                      'clip_counts': {'30': 0, '60': 0, '90': 0},
+                      'clip_counts': {'10': 0, '30': 0, '60': 0, '90': 0},
+                      'days': 0,
+                      'real_time_lengths': _realTimeLengths(0),
                     });
         }
         return server(consentOn: '/video/preview')(req);
@@ -915,6 +948,392 @@ void main() {
       expect(find.byType(VideoConfigDialog), findsOneWidget);
       expect(find.text('Preview'), findsOneWidget);
       expect(sent.where(hasGeometry), isEmpty);
+    });
+  });
+
+  group('length options (VIDEO_LENGTH_OPTIONS_PLAN U6)', () {
+    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0l'
+        'EQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    const selection = (
+      days: {'2026-07-04', '2026-07-01', '2026-07-02'},
+      activityIds: {7},
+    );
+
+    Map<String, dynamic> body(http.Request r) =>
+        jsonDecode(r.body) as Map<String, dynamic>;
+
+    /// A plan with a [days]-day axis; at 1 s a day the real-time video is
+    /// 47 s, at 0.5 s the 10 s minimum, at 1.5 s over the maximum.
+    Map<String, dynamic> plan(
+            {int days = 6, Map<String, double?> lengths = const {}}) =>
+        {
+          ..._plan(),
+          'clip_counts': {'10': 1, '30': 2, '60': 4, '90': 4},
+          'days': days,
+          'real_time_lengths': {
+            '0.5': 10.0,
+            '1.0': 47.0,
+            '1.5': null,
+            ...lengths,
+          },
+        };
+
+    /// [p] for the plan, preview 9 done at once, video 60.
+    Future<http.Response> Function(http.Request) server(
+            [Map<String, dynamic>? p]) =>
+        (req) async {
+          final path = req.url.path;
+          if (path.endsWith('/plan')) return _json(200, p ?? plan());
+          if (path.endsWith('/video/preview')) return _json(201, {'job_id': 9});
+          if (path.endsWith('/video/preview/9/bytes')) {
+            return http.Response.bytes(png, 200,
+                headers: {'content-type': 'image/webp'});
+          }
+          if (path.endsWith('/video/preview/9')) {
+            return _json(200, {'status': 'done'});
+          }
+          return _json(201, {'job_id': 60});
+        };
+
+    Future<void> openWith(WidgetTester tester,
+        Future<http.Response> Function(http.Request) h,
+        {VideoSelection? selection, ThemeData? theme}) async {
+      var t = DateTime.utc(2026, 12, 4);
+      await open(tester, h,
+          selection: selection,
+          theme: theme,
+          now: () => t,
+          wait: (d) {
+            t = t.add(d);
+            return Future<void>.delayed(const Duration(milliseconds: 50));
+          });
+    }
+
+    Future<void> tap(WidgetTester tester, Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await _frames(tester);
+    }
+
+    ButtonStyleButton button(WidgetTester tester, String label) =>
+        tester.widget<ButtonStyleButton>(find.ancestor(
+            of: find.text(label),
+            matching: find.byWidgetPredicate((w) => w is ButtonStyleButton)));
+
+    SegmentedButton<int> lengths(WidgetTester tester) => tester
+        .widget<SegmentedButton<int>>(find.byType(SegmentedButton<int>).first);
+
+    testWidgets('10 s is offered with its clip count and sent', (tester) async {
+      await openWith(tester, server());
+      expect(find.text('10 s'), findsOneWidget);
+      expect(find.text('1 clip'), findsOneWidget);
+      await tap(tester, find.text('10 s'));
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(body(sent.last)['length_s'], 10);
+      expect(body(sent.last).containsKey('days'), isFalse);
+      expect(body(sent.last).containsKey('pacing'), isFalse);
+    });
+
+    testWidgets('"Selection only" is disabled with nothing selected',
+        (tester) async {
+      await openWith(tester, server());
+      final scope = tester
+          .widget<SegmentedButton<bool>>(find.byType(SegmentedButton<bool>));
+      expect(scope.segments.last.enabled, isFalse);
+      await tap(tester, find.text('Selection only'));
+      expect(sent, hasLength(1), reason: 'no new plan');
+    });
+
+    testWidgets('"Selection only" shows the day count, re-plans and sends '
+        'the days', (tester) async {
+      await openWith(tester, server(), selection: selection);
+      expect(find.text('3 days'), findsOneWidget);
+      await tap(tester, find.text('Selection only'));
+      expect(sent, hasLength(2));
+      const sorted = ['2026-07-01', '2026-07-02', '2026-07-04'];
+      expect(body(sent.last)['days'], sorted);
+
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(sent.last.url.path, '/api/projects/Trip/video');
+      expect(body(sent.last)['days'], sorted);
+      expect(startedJob, 60);
+    });
+
+    testWidgets('a selection with nothing to animate can go back to the '
+        'full trip', (tester) async {
+      await openWith(tester, (req) async {
+        if (body(req).containsKey('days')) {
+          return _json(422, {'detail': 'Nothing in the selected days can be '
+              'animated'});
+        }
+        return _json(200, plan());
+      }, selection: selection);
+      await tap(tester, find.text('Selection only'));
+      expect(find.text('Nothing in the selected days can be animated'),
+          findsOneWidget);
+      await tap(tester, find.text('Full trip'));
+      expect(body(sent.last).containsKey('days'), isFalse);
+      expect(find.widgetWithText(FilledButton, 'Create video'), findsOneWidget);
+      expect(button(tester, 'Create video').onPressed, isNotNull);
+    });
+
+    testWidgets('real-time: length line for a normal, minimum and too-long '
+        'value; lengths greyed; sent with the pace', (tester) async {
+      await openWith(tester, server());
+      expect(lengths(tester).onSelectionChanged, isNotNull);
+
+      await tap(tester, find.text('Real-time'));
+      expect(find.text('1 s per day'), findsOneWidget);
+      expect(find.text('Video length: 47 s'), findsOneWidget);
+      expect(lengths(tester).onSelectionChanged, isNull);
+      expect(sent, hasLength(1), reason: 'the plan answers both pacings');
+
+      await tap(tester, find.byTooltip('Fewer seconds per day'));
+      expect(find.text('0.5 s per day'), findsOneWidget);
+      expect(find.text('Video length: 10 s (minimum)'), findsOneWidget);
+      final fewer = tester.widget<IconButton>(find.ancestor(
+          of: find.byIcon(Icons.remove), matching: find.byType(IconButton)));
+      expect(fewer.onPressed, isNull, reason: '0.5 s is the smallest step');
+
+      await tap(tester, find.byTooltip('More seconds per day'));
+      await tap(tester, find.byTooltip('More seconds per day'));
+      expect(find.text('1.5 s per day'), findsOneWidget);
+      expect(find.text('Too long — max 180 s'), findsOneWidget);
+      expect(button(tester, 'Create video').onPressed, isNull);
+      expect(button(tester, 'Preview').onPressed, isNull);
+
+      await tap(tester, find.byTooltip('Fewer seconds per day'));
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(body(sent.last)['pacing'], 'per_day');
+      expect(body(sent.last)['seconds_per_day'], 1.0);
+    });
+
+    testWidgets('real-time is disabled on an undated trip', (tester) async {
+      await openWith(tester, server(plan(days: 0)));
+      final box = tester.widget<CheckboxListTile>(find.byType(CheckboxListTile));
+      expect(box.onChanged, isNull);
+      expect(find.text('Needs dates, and nothing here is dated.'),
+          findsOneWidget);
+    });
+
+    testWidgets('the preview says it shows the first 90 s of a longer video',
+        (tester) async {
+      await openWith(tester, server(plan(lengths: {'1.0': 120.0})));
+      await tap(tester, find.text('90 s'));
+      expect(find.text('Preview shows the first 90 s'), findsNothing);
+      await tap(tester, find.text('Real-time'));
+      expect(find.text('Preview shows the first 90 s'), findsOneWidget);
+    });
+
+    testWidgets('the preview goes out of date on real-time, its pace and '
+        'the scope', (tester) async {
+      await openWith(tester, server(), selection: selection);
+      await tap(tester, find.text('Preview'));
+      expect(find.text('Low-resolution preview'), findsOneWidget);
+      const stale = 'Preview is for the previous settings';
+
+      await tap(tester, find.text('Real-time'));
+      expect(find.text(stale), findsOneWidget);
+      await tap(tester, find.text('Real-time'));
+      expect(find.text(stale), findsNothing);
+
+      await tap(tester, find.text('Real-time'));
+      await tap(tester, find.text('Preview'));
+      expect(find.text(stale), findsNothing);
+      await tap(tester, find.byTooltip('Fewer seconds per day'));
+      expect(find.text(stale), findsOneWidget);
+      await tap(tester, find.byTooltip('More seconds per day'));
+      expect(find.text(stale), findsNothing);
+
+      await tap(tester, find.text('Selection only'));
+      expect(find.text(stale), findsOneWidget);
+      await tap(tester, find.text('Full trip'));
+      expect(find.text(stale), findsNothing);
+    });
+
+    const undated = 'Needs dates, and nothing here is dated.';
+    const notDecrypted = "Available once this trip's tracks are decrypted: "
+        'make a preview first.';
+
+    CheckboxListTile realTimeBox(WidgetTester tester) =>
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile));
+
+    testWidgets('real-time on an encrypted trip planned without its tracks '
+        'says to make a preview first, then is offered (review U6R1-1)',
+        (tester) async {
+      // No video left: the server plans without asking consent, so it knows
+      // no leg and no day; the preview's consent brings the real plan.
+      final full = {...plan(), 'quota': _quotaNone};
+      await openWith(tester, (req) async {
+        final path = req.url.path;
+        if (req.method == 'POST' && !hasGeometry(req)) {
+          if (path.endsWith('/plan')) {
+            return _json(200, {
+              ...full,
+              'legs': 0,
+              'days': 0,
+              'clip_counts': {'10': 0, '30': 0, '60': 0, '90': 0},
+              'real_time_lengths': {'1.0': null},
+            });
+          }
+          if (path.endsWith('/video/preview')) {
+            return _json(409, {
+              'detail': {
+                ...(_consent409['detail'] as Map),
+                'quota': _quotaNone,
+                'available': true,
+              }
+            });
+          }
+        }
+        if (path.endsWith('/plan')) return _json(200, full);
+        return server()(req);
+      });
+      expect(realTimeBox(tester).onChanged, isNull);
+      expect(find.text(notDecrypted), findsOneWidget);
+      expect(find.text(undated), findsNothing);
+
+      await tap(tester, find.text('Preview'));
+      expect(find.byType(VideoConsentDialog), findsOneWidget);
+      await tester.tap(find.text('Send and continue'));
+      await _frames(tester);
+      expect(realTimeBox(tester).onChanged, isNotNull);
+      expect(find.text('Every day gets the same time.'), findsOneWidget);
+    });
+
+    testWidgets('a dated plan without days still says nothing is dated '
+        '(review U6R1-1)', (tester) async {
+      await openWith(tester, server(plan(days: 0)));
+      expect(find.text(undated), findsOneWidget);
+      expect(find.text(notDecrypted), findsNothing);
+    });
+
+    testWidgets('declining the consent of a switch to the full trip keeps '
+        'the selection and its preview (review U6R1-2)', (tester) async {
+      // Rendering is down, so the plan asks no consent; the selection's
+      // preview asks for activity 7. Rendering then comes back, and the
+      // full trip's plan asks for 8 as well.
+      var available = false;
+      await openWith(tester, (req) async {
+        final path = req.url.path;
+        if (req.method == 'POST' &&
+            (available || path.endsWith('/video/preview'))) {
+          final b = body(req);
+          final scope = b['days'] == null ? ['7', '8'] : ['7'];
+          final have = ((b['decrypted_geometry'] as Map?) ?? const {}).keys;
+          final missing = [
+            for (final id in scope)
+              if (!have.contains(id)) int.parse(id),
+          ];
+          if (missing.isNotEmpty) {
+            return _json(409, {
+              'detail': {
+                ...(_consent409['detail'] as Map),
+                'consent_required': missing,
+                'quota': _quotaOne,
+                'available': true,
+              }
+            });
+          }
+        }
+        if (path.endsWith('/plan')) {
+          return _json(200, {...plan(), 'available': available});
+        }
+        return server()(req);
+      }, selection: selection);
+      await tap(tester, find.text('Selection only'));
+      await tap(tester, find.text('Preview'));
+      await tester.tap(find.text('Send and continue'));
+      await _frames(tester);
+      expect(find.text('Low-resolution preview'), findsOneWidget);
+
+      available = true;
+      await tap(tester, find.text('Full trip'));
+      expect(find.byType(VideoConsentDialog), findsOneWidget);
+      await tester.tap(find.text('Decline'));
+      await _frames(tester);
+
+      expect(find.byType(VideoConfigDialog), findsOneWidget);
+      final scope = tester
+          .widget<SegmentedButton<bool>>(find.byType(SegmentedButton<bool>));
+      expect(scope.selected, {true});
+      expect(find.text('Low-resolution preview'), findsOneWidget);
+      for (final r
+          in sent.where((r) => r.method == 'POST' && hasGeometry(r))) {
+        expect((body(r)['decrypted_geometry'] as Map).keys, ['7']);
+      }
+    });
+
+    testWidgets('an older server: no 10 s, "Selection only" and real-time '
+        'off, and nothing new sent (review U6R1-4)', (tester) async {
+      await openWith(tester, server(_plan(olderServer: true)),
+          selection: selection);
+      expect(find.text('10 s'), findsNothing);
+      expect(find.text('30 s'), findsOneWidget);
+      final scope = tester
+          .widget<SegmentedButton<bool>>(find.byType(SegmentedButton<bool>));
+      expect(scope.segments.last.enabled, isFalse);
+      expect(find.text('Selection only needs a newer server.'), findsOneWidget);
+      expect(realTimeBox(tester).onChanged, isNull);
+      expect(find.text('Needs a newer server.'), findsOneWidget);
+
+      await tap(tester, find.text('Selection only'));
+      await tap(tester, find.text('Real-time'));
+      await tap(tester, find.text('Preview'));
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(startedJob, 60);
+      final posts = sent.where((r) => r.method == 'POST').toList();
+      expect(posts, hasLength(3), reason: 'plan, preview and video');
+      for (final r in posts) {
+        for (final k in ['pacing', 'seconds_per_day', 'days']) {
+          expect(body(r).containsKey(k), isFalse, reason: '${r.url} $k');
+        }
+      }
+    });
+
+    group('on a 360 dp phone', () {
+      setUpAll(loadRealFonts);
+
+      testWidgets('scope, lengths and the real-time stepper fit',
+          (tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await openWith(tester, server(), selection: selection,
+            theme: ThemeData(fontFamily: kFontFamily));
+        await tap(tester, find.text('Real-time'));
+        await tap(tester, find.byTooltip('More seconds per day'));
+        expect(tester.takeException(), isNull);
+
+        final dialog = tester.getRect(find.byType(AlertDialog));
+        for (final f in [
+          find.byType(SegmentedButton<bool>),
+          find.byType(SegmentedButton<int>).first,
+          find.text('Too long — max 180 s'),
+          find.byTooltip('More seconds per day'),
+        ]) {
+          await tester.ensureVisible(f);
+          await _frames(tester);
+          final r = tester.getRect(f);
+          expect(r.left, greaterThanOrEqualTo(dialog.left), reason: '$f');
+          expect(r.right, lessThanOrEqualTo(dialog.right), reason: '$f');
+        }
+        for (final label in ['Selection only', '10 s', '1 clip', '3 days']) {
+          final paragraph =
+              tester.renderObject<RenderParagraph>(find.text(label));
+          expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+          final singleLine = TextPainter(
+            text: TextSpan(text: label, style: paragraph.text.style),
+            textDirection: TextDirection.ltr,
+            textScaler: paragraph.textScaler,
+          )..layout();
+          expect(paragraph.size.height,
+              moreOrLessEquals(singleLine.height, epsilon: 0.5),
+              reason: '"$label" wrapped onto more than one line');
+        }
+      });
     });
   });
 }

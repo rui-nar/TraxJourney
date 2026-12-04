@@ -4,7 +4,9 @@
 /// create. Renders a [VideoRequestNotifier] and runs
 /// its consent step (D2) through [showVideoConsentDialog]. A Preview button
 /// shows a low-resolution animation of the chosen settings first
-/// (docs/plans/VIDEO_PREVIEW_PLAN.md, U4).
+/// (docs/plans/VIDEO_PREVIEW_PLAN.md, U4). Above the length, "Full trip" or
+/// "Selection only"; under it, a "Real-time" pace in seconds per day with
+/// the length it gives (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D12).
 ///
 /// Pops itself when the job has started (handing the id to [onStarted]) or
 /// when the user declines consent. It can't be closed while the job is being
@@ -21,11 +23,16 @@ import '../core/project_ref.dart';
 import 'video_consent_dialog.dart';
 import 'video_job_notifier.dart';
 import 'video_preview_image.dart';
+import 'video_selection.dart';
 
 class VideoConfigDialog extends StatefulWidget {
   final ProjectRef projectRef;
   final List<Map<String, dynamic>> Function() activities;
   final void Function(int jobId) onStarted;
+
+  /// What the trip view had selected (see [videoSelection]); null disables
+  /// "Selection only".
+  final VideoSelection? selection;
 
   /// Injectable for tests; production uses the shared [api] singleton.
   final ApiClient? client;
@@ -41,6 +48,7 @@ class VideoConfigDialog extends StatefulWidget {
     required this.projectRef,
     required this.activities,
     required this.onStarted,
+    this.selection,
     this.client,
     this.reveal,
     this.fetchTrack,
@@ -59,6 +67,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
     client: widget.client,
     reveal: widget.reveal,
     fetchTrack: widget.fetchTrack,
+    selection: widget.selection,
     now: widget.now,
     wait: widget.wait,
   );
@@ -100,7 +109,8 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           await _run(_n.acceptConsent);
         } else {
           _n.declineConsent();
-          // Declining a preview's consent leaves the options open.
+          // Declining a preview's or a scope switch's consent leaves the
+          // options open.
           if (_n.phase == VideoRequestPhase.declined) {
             _closed = true;
             Navigator.of(context).pop();
@@ -203,6 +213,12 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // A selection the server refuses (nothing to animate on those
+            // days) can still go back to the full trip.
+            if (_n.selectionOnly) ...[
+              _scope(context),
+              const SizedBox(height: 16),
+            ],
             _notice(context, Icons.error_outline,
                 _n.errorMessage ?? 'Something went wrong.',
                 color: theme.colorScheme.error),
@@ -259,11 +275,13 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _scope(context),
+        const SizedBox(height: 16),
         Text('Length', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
         SegmentedButton<int>(
           segments: [
-            for (final s in kVideoLengths)
+            for (final s in plan.lengths)
               ButtonSegment(
                 value: s,
                 label: Column(
@@ -279,8 +297,11 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           ],
           selected: {_n.lengthS},
           showSelectedIcon: false,
-          onSelectionChanged: (s) => _n.setLength(s.first),
+          // Real-time sets the length from the days instead (D12).
+          onSelectionChanged:
+              _n.realTime ? null : (s) => _n.setLength(s.first),
         ),
+        _realTime(context),
         const SizedBox(height: 16),
         Text('Resolution', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
@@ -390,6 +411,11 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           icon: const Icon(Icons.play_circle_outline),
           label: const Text('Preview'),
         ),
+        if (_n.previewIsPartial) ...[
+          const SizedBox(height: 4),
+          Text('Preview shows the first $kPreviewMaxLengthS s',
+              style: theme.textTheme.bodySmall),
+        ],
         if (status != null) ...[
           const SizedBox(height: 8),
           if (_n.previewInFlight)
@@ -431,6 +457,133 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
         ],
       ],
     );
+  }
+
+  /// "Full trip" or "Selection only" with its day count (D12); the latter
+  /// disabled when nothing is selected or the server is older than it
+  /// (review U6R1-4). Choosing plans the new scope.
+  Widget _scope(BuildContext context) {
+    final theme = Theme.of(context);
+    final n = _n.selection?.days.length ?? 0;
+    final button = SegmentedButton<bool>(
+      segments: [
+        const ButtonSegment(value: false, label: Text('Full trip')),
+        ButtonSegment(
+          value: true,
+          enabled: _n.canSelectOnly,
+          label: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Selection only'),
+              if (n > 0)
+                Text('$n day${n == 1 ? '' : 's'}',
+                    style: theme.textTheme.labelSmall),
+            ],
+          ),
+        ),
+      ],
+      selected: {_n.selectionOnly},
+      showSelectedIcon: false,
+      // Narrower padding keeps "Selection only" on one line at 360 dp.
+      style: SegmentedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 8)),
+      onSelectionChanged: (s) => _run(() => _n.setSelectionOnly(s.first)),
+    );
+    if (_n.plan?.lengthOptions != false) return button;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        button,
+        const SizedBox(height: 4),
+        Text('Selection only needs a newer server.',
+            style: theme.textTheme.bodySmall),
+      ],
+    );
+  }
+
+  /// The "Real-time" checkbox and, when on, the seconds-per-day stepper and
+  /// the length the plan gives for it (D12). Off, it says why: an older
+  /// server, a plan made without an encrypted trip's tracks (no leg known,
+  /// like the clip counts; review U6R1-1), or nothing dated.
+  Widget _realTime(BuildContext context) {
+    final theme = Theme.of(context);
+    final s = _n.secondsPerDay;
+    final steps = kSecondsPerDaySteps;
+    final i = steps.indexOf(s);
+    final plan = _n.plan;
+    final String subtitle;
+    if (_n.canRealTime) {
+      subtitle = 'Every day gets the same time.';
+    } else if (plan?.lengthOptions == false) {
+      subtitle = 'Needs a newer server.';
+    } else if ((plan?.legs ?? 0) == 0) {
+      subtitle = "Available once this trip's tracks are decrypted: make a "
+          'preview first.';
+    } else {
+      subtitle = 'Needs dates, and nothing here is dated.';
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('Real-time'),
+          subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
+          value: _n.realTime,
+          onChanged:
+              _n.canRealTime ? (v) => _n.setRealTime(v ?? false) : null,
+        ),
+        if (_n.realTime) ...[
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Fewer seconds per day',
+                icon: const Icon(Icons.remove),
+                onPressed:
+                    i > 0 ? () => _n.setSecondsPerDay(steps[i - 1]) : null,
+              ),
+              Text('${_secondsText(s)} per day',
+                  style: theme.textTheme.bodyMedium),
+              IconButton(
+                tooltip: 'More seconds per day',
+                icon: const Icon(Icons.add),
+                onPressed: i >= 0 && i < steps.length - 1
+                    ? () => _n.setSecondsPerDay(steps[i + 1])
+                    : null,
+              ),
+            ],
+          ),
+          _lengthLine(context),
+        ],
+      ],
+    );
+  }
+
+  /// The real-time video's length, from the plan: "47 s", "10 s (minimum)",
+  /// or too long, when Create and Preview are off (D6).
+  Widget _lengthLine(BuildContext context) {
+    final theme = Theme.of(context);
+    final length = _n.videoLengthS;
+    if (length == null) {
+      return Text('Too long — max $kVideoMaxLengthS s',
+          style: theme.textTheme.bodyMedium
+              ?.copyWith(color: theme.colorScheme.error));
+    }
+    final minimum = length <= kVideoLengths.first;
+    return Text(
+        'Video length: ${_secondsText(length)}${minimum ? ' (minimum)' : ''}',
+        style: theme.textTheme.bodyMedium);
+  }
+
+  /// "47 s", "0.5 s", "12.3 s": whole seconds without a decimal.
+  static String _secondsText(double s) {
+    final whole = s.roundToDouble();
+    return (s - whole).abs() < 0.05
+        ? '${whole.toInt()} s'
+        : '${s.toStringAsFixed(1)} s';
   }
 
   /// The line under the Preview button, or null when there is nothing to say.
