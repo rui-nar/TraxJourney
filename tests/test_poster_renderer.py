@@ -29,7 +29,7 @@ from src.poster.card_layout import card_width_px, layout_card, mm_to_px
 from src.poster.card_placement import Rect
 from src.models.journal import JournalEntry
 from src.models.memory import Memory
-from src.models.project import Project
+from src.models.project import DayMeta, Project
 from src.poster.poster_renderer import (
     _MISSING_BASEMAP_COLOR,
     _PAGE_MARGIN_MM,
@@ -1354,6 +1354,14 @@ class TestTripSummaryBlocks:
         project.trip_start = "2024-05-30"
         blocks = _trip_summary_blocks(project, _trip_span(project))
         assert blocks[1]["text"] == "30 May 2024 – 3 Jun 2024"
+
+    def test_a_day_note_after_the_last_activity_extends_the_period_end(self, make_activity):
+        """With no trip_end the period runs to the latest day note, the same
+        span the app counts days over (review I1-2)."""
+        project = _summary_project(make_activity)
+        project.day_meta["2024-06-10"] = DayMeta(journal="rest day")
+        blocks = _trip_summary_blocks(project, _trip_span(project))
+        assert blocks[1]["text"] == "1 Jun 2024 – 10 Jun 2024"
 
     def test_totals_reuse_the_per_card_km_and_m_formatting(self, make_activity):
         """Same block kinds as a memory card, so the units come out of the same

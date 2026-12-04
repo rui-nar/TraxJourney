@@ -107,6 +107,9 @@ VIDEO_PREVIEW_PLAN, including E6's consented-geometry exception) apply. New poin
   list, and the day-share image (it was on the previous activity's day); `dayForSelection`
   follows. Posters count day 1 with the same shared helper, so a poster's "Day N" on a trip
   without `trip_start` whose earliest date is a day note shifts too.
+- **Poster summary period (review I1-2):** on a poster of a trip without `trip_end` (or
+  `trip_start`), the summary card's period end (or start) now reaches the latest (or
+  earliest) day note or encounter, the same span the app counts days over.
 - **No deployment change, no Upgrade-Note.**
 
 ## Conventions
