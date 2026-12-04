@@ -98,3 +98,34 @@ Envelope: plan §Review envelope (REVIEW.md defaults, E5 suspended by owner deci
 - Guard: —
 - Override: user: Fix now — one more line on the R2-3 list
 - Outcome: fixed in plan (app_screen.dart:752 added to U2 step 1 reload list)
+
+## Round 4 — 2026-12-04, reviewed at ec46e29f (fixes since 97ee8a14; owner-authorised 4th round)
+
+### R4-1 — U2's restored `'project':\|?project=` grep also matches the activity CAS bodies in encryption_migration.dart, a U4 file
+- Trigger: U2 implementer runs the grep → `'project': tripName` at encryption_migration.dart:569, 645, 884, 900 match; file only in U4's Scope → U2 escalates, or edits U4's CAS bodies with no test
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed in plan (U2 grep excludes encryption_migration.dart, which is U4's)
+
+Found by the orchestrator running every unit's acceptance grep against the code (triage-only mode):
+
+### R4-2 — The log-level allowlist in api/middleware.py names poster polling by its `{name}` template; no unit owns the file
+- Trigger: U6 renames the poster route parameter to {trip_id} → route_template() returns '/api/projects/{trip_id}/poster/{job_id}', not in DEBUG_ROUTE_TEMPLATES → every poster poll logs at INFO again; also tests/test_metrics_endpoint.py:149, tests/test_request_context.py:245, docs/METRICS.md:68, docs/LOGGING.md:88 cite the `{name}` template
+- Scores: trigger=concrete, impact=maintainability (triager corrected from degraded-ux), detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed in plan (U6 Scope + step 5: middleware allowlist, two tests, METRICS/LOGGING docs; DEBUG-level test)
+
+### R4-3 — U6's `{name}` acceptance grep can never pass: it matches f-strings and docstrings that are not routes
+- Trigger: U6 converts every route, runs the grep → still matches api/activities.py:2074 (validator field-name f-string), api/projects.py:111 (name-taken 409 message, kept by D8) and docstring route lists → U6 escalates or rewrites unrelated code
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed in plan (U6 grep limited to route decorators; step 6 docstring route lists)

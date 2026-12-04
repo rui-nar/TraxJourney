@@ -484,8 +484,10 @@ container.
     `test/core/app_router_redirect_test.dart` (old URL),
     `test/core/last_opened_project_test.dart`, and a projects-screen create
     test.
-  - `grep -rn "'project':\|?project=" flutter_client/lib` finds nothing,
-    except in the D5 redirect.
+  - `grep -rn "'project':\|?project=" flutter_client/lib
+    --exclude=encryption_migration.dart` finds nothing, except in the D5
+    redirect. The activity CAS bodies in `encryption_migration.dart` are
+    U4's (review R4-1).
 - **Out of scope:**
   - request bodies and queries that carry the name: U4;
   - device keys, caches, status cards and the #679 code: U5.
@@ -680,7 +682,14 @@ container.
       `api/encounters.py`
     - `api/polarsteps.py`, `api/strava.py`
     - `api/geo.py`: its three routes only
-  - every test file under `tests/` that builds a trip URL, body or query
+  - the route lists in the module docstrings of the files above
+  - `api/middleware.py`: the `DEBUG_ROUTE_TEMPLATES` entry for poster polling
+    only (review R4-2)
+  - `docs/METRICS.md` and `docs/LOGGING.md`: their `/api/projects/{name}`
+    examples only
+  - every test file under `tests/` that builds a trip URL, body or query, or
+    asserts a `/api/projects/{name}` route template
+    (`test_metrics_endpoint.py`, `test_request_context.py`)
 - **Context:**
   - Conventions;
   - `resolve_trip` (U1);
@@ -696,10 +705,21 @@ container.
   4. Polarsteps (R1-2 guard): add `_log.warning` in the
      `except HTTPException: proj = None` branch, with the user id and the
      `for_trip` value.
+  5. `api/middleware.py`: the poster-polling entry in `DEBUG_ROUTE_TEMPLATES`
+     becomes `/api/projects/{trip_id}/poster/{job_id}`. Update the
+     route-template assertions in `test_metrics_endpoint.py` and
+     `test_request_context.py`, and the examples in `docs/METRICS.md` and
+     `docs/LOGGING.md` (review R4-2).
+  6. Update the route lists in the module docstrings of the converted files
+     (review R4-3).
 - **Acceptance:**
   - `uv run python -m pytest` is green.
-  - Over the `api/` files in Scope,
-    `grep -n "resolve_project\|OwnerParam\|{name}"` finds nothing.
+  - Over the `api/` files in Scope, `grep -n "resolve_project\|OwnerParam"`
+    finds nothing, and `grep -n "@router\..*{name}"` finds no route
+    definition. Other `{name}` f-strings are not routes and stay, such as the
+    name-taken 409 message (D8) and a validator's field name (review R4-3).
+  - New test (R4-2): a poll of `/api/projects/<trip_id>/poster/<job_id>` is
+    logged at DEBUG, not INFO.
   - New test, one per route module: a renamed trip still answers on its
     `trip_id`, and a stranger gets 404.
   - New test (R1-2 guard): import a Polarsteps step, then call
