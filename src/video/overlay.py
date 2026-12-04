@@ -437,7 +437,7 @@ class Overlay:
         self.faint_w = max(1, round(h / 270))
         self.line_w = max(2, round(h / 160))
         self.casing_w = max(1, round(h / 540))
-        self.marker_d = max(10, round(h * 0.075))
+        self.marker_d = max(5, round(h * 0.0375))
         self.margin = max(4, round(h * 0.03))
         self.hud_px = max(8, round(h * 0.032))
         self.hud = _stack("bold", self.hud_px)

@@ -240,6 +240,20 @@ def _check_pacing(decoded):
     assert sum(d for _, d, _ in decoded) == LENGTH_S * 1000
 
 
+# libwebp's animation encoder treats a pixel as unchanged when it moves by less
+# than a quality-derived margin, about 10 levels per channel at quality 50
+# (renderer.PREVIEW_KEY_FRAMES), and merges a frame with no other change into
+# the one before. Bit-identical frames merged until the marker was halved
+# (2026-12-04): its 7 px sprite moving less than a pixel in overview mode now
+# changes 1-3 pixels by at most 5 levels, and libwebp merges those frames too.
+# A merge may only hide a change within that margin, never a visible one.
+WEBP_MERGE_MAX_LEVEL = 10
+
+
+def _max_level_diff(a, b) -> int:
+    return max(hi for _, hi in ImageChops.difference(a, b).getextrema())
+
+
 def _distance(a, b) -> float:
     return sum(ImageStat.Stat(ImageChops.difference(a, b)).mean) / 3
 
@@ -248,8 +262,8 @@ def _distance(a, b) -> float:
 def test_the_webp_decodes_to_its_pre_encode_frames(mode, tmp_path, monkeypatch):
     """Each decoded frame is nearest to the pre-encode frame at its own start
     time and within the codec tolerance of it; every pre-encode frame libwebp
-    merged into a longer one is bit-identical to the one kept, so a merge
-    never hides a real change."""
+    merged into a longer one is within libwebp's margin of the one kept
+    (WEBP_MERGE_MAX_LEVEL), so a merge never hides a visible change."""
     _, pre, out = _write(mode, tmp_path, monkeypatch)
     assert len(pre) == PREVIEW_FRAMES
     decoded = _decode(out)
@@ -264,11 +278,15 @@ def test_the_webp_decodes_to_its_pre_encode_frames(mode, tmp_path, monkeypatch):
     for start, duration, image in decoded:
         k = start // renderer.PREVIEW_FRAME_MS
         span = range(k, k + duration // renderer.PREVIEW_FRAME_MS)
-        assert all(raw[j] == raw[k] for j in span), f"{mode}: merge over {span}"
+        assert all(_max_level_diff(pre[j], pre[k]) <= WEBP_MERGE_MAX_LEVEL for j in span), \
+            f"{mode}: merge over {span}"
 
         own = _distance(image, pre[k])
+        # Frames within libwebp's margin of pre[k] are the same frame to it.
         others = min((_distance(image, pre[j]) for data, j in distinct.items()
-                      if data != raw[k]), default=math.inf)
+                      if data != raw[k]
+                      and _max_level_diff(pre[j], pre[k]) > WEBP_MERGE_MAX_LEVEL),
+                     default=math.inf)
         assert own <= others, f"{mode} frame at {start} ms is nearer another frame"
         mean, far = _differs(image, pre[k])
         assert mean <= WEBP_CODEC_MEAN_TOLERANCE, f"{mode} frame {k}: codec mean {mean:.2f}"
