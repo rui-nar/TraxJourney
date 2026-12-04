@@ -5,12 +5,16 @@ candidate encoder settings — and dump frames for the sharpness comparison
     python -m src.video.bench --project "Tour de France" --owner 3 \\
         --length 90 --height 1080 [--camera variable] [--crf 20] \\
         [--tune animation] [--dump-frames 450,1350,2250] [--out DIR] \\
-        [--profile FILE] [--seconds-per-day 1.5] [--days 2026-07-04,2026-07-05]
+        [--profile FILE] [--seconds-per-day 1.5] [--days 2026-07-04,2026-07-05] \\
+        [--framing trip] [--context faded]
 
 ``--seconds-per-day`` renders a real-time video, whose length is computed
 from the days (up to 180 s), and ``--days`` only the days given — the
 options of docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, through the timeline
-builder and tile budget a real job uses.
+builder and tile budget a real job uses. With ``--camera overview`` and
+``--days``, ``--framing trip`` frames the whole trip and ``--context faded``
+draws the rest of it faded (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md); like
+the API, the bench refuses them with another camera.
 
 Reads the database named by ``DATABASE_URL`` and fetches basemap tiles with
 the server's ``MAPBOX_TOKEN``, exactly like a real render does — nothing here
@@ -106,6 +110,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "gate's ms-per-frame figures come from a run without this flag")
     args = ap.parse_args(argv)
     options = options_from_args(ap, args)
+    if args.camera != "overview" and (options.framing, options.context) != ("selection", "none"):
+        ap.error("--framing and --context need --camera overview")
 
     configure_logging(level=env_level())
 
