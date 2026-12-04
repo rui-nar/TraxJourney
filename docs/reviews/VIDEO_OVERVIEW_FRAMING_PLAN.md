@@ -52,3 +52,16 @@ No findings, no envelope questions. Clean: the unit review stops (REVIEW.md §6)
 ## Gates
 
 G1 — 2026-12-04: owner judged the faded trip too faded → G1-1: `_CONTEXT_ALPHA` 48 → 64. Framing and timing not reported yet.
+
+## Unit review U4 — round 1 — 2026-12-05, reviewed at 12676b50 (be18c425..12676b50)
+
+### U4R1-1 — The one-world clamp in tripBoundsOf can produce a box a hair wider than 360 in doubles, which the server refuses
+- Trigger: owner of an encrypted trip whose out-of-selection encrypted activities wind eastward more than 360°, with the unwrapped west edge roughly between 64°E and 180°, picks Overview + Selection only + Whole trip and accepts the extent consent → for some west values fl(west + 360) − west rounds to 360 + 2^-44, the server's `> 360` check answers 422, and Whole trip can't be used on that trip.
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: R2-1's triggers (a 422 from either trip_bounds check reported or logged, or U4 edited again); fix both together in tripBoundsOf — shift the clamped box so west lies in [−180, 180), then step east down until east − west ≤ 360 in doubles (or give the server's width check a tolerance); tests with west near 170 and −175.
+- Guard: —
+- Override: —
+- Outcome: open
+
+No Fix now decision: the unit review stops (REVIEW.md §6).
