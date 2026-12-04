@@ -34,6 +34,60 @@ core, and each one buffers frames. On a 10-core host that took about 560 MB
 at 1080p on its own, and four threads still keep up with the frames Python
 draws.
 
+## Lengths, pacing and selection
+
+(docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md.) A request carries three choices,
+parsed into one `VideoOptions` (`src/video/options.py`). The API and the worker
+both build the timeline with `timeline_for_options`, so the length the API
+stores is the one the worker renders (D10).
+
+- **Fit pacing** (`pacing: "fit"`, the default): `length_s` is 10, 30, 60 or
+  90 s, and the clips share it by √(real duration). The title and end cards
+  scale with the clip budget *B*: title `min(2.5, B / 7.5)`, end
+  `min(3.0, B / 5)`. A 10 s video has a 1.0 s title, a 1.5 s end card and up
+  to 5 clips. 30, 60 and 90 s are unchanged (D1, D2).
+- **Real-time** (`pacing: "per_day"`, `seconds_per_day` from 0.5 to 10 in
+  steps of 0.5): every day of the **day axis** gets exactly that many seconds.
+  The axis is every day from the first dated leg to the last, or the selected
+  days. Legs play in day order. Inside a day they share its time in
+  proportion to their real duration. A day with no leg is a rest day: the
+  marker holds, the date ticker shows the day, and the speed badge is hidden.
+  The length is computed (`real_time_length`): days × *s* plus the cards, at
+  least 10 s and at most **180 s** (D3–D6). The camera's clips are grouped as in
+  fit pacing, then merged to at least `MIN_CLIP_S`, on a linear clock.
+- **Selection** (`days`, a list of ISO dates, at most 1,000): only the items
+  whose day is one of them are drawn. An item's day follows the map's rule,
+  `item_days` (D7, D8). Days not in the list are jumped. "Day N" still counts
+  from the trip's day 1, as the app does (`trip_day_one`).
+
+**Plan, create and preview.** `POST …/video/plan` answers both pacings at
+once: `clip_counts` for 10/30/60/90 s, `days` (the axis length, 0 when no leg
+is dated) and `real_time_lengths` (`{"0.5": 12.0, …, "10.0": null}`, `null`
+over 180 s). It never refuses a real-time choice. Create and preview return
+422 `video_too_long` over 180 s and 422 `no_dates` with no dated leg. Both
+checks run before any row is written or any quota is used. `request_json`
+stores `length_s` (the computed total in real-time), `pacing`,
+`seconds_per_day`, sorted `days`, and the size and camera. A row without
+`pacing` (written before these options existed) renders as fit pacing, the
+full trip.
+
+**Consent for a selection (D9).** On an encrypted trip, the 409 lists only
+the encrypted activities on the selected days. A decrypted line sent for any
+other activity of the trip is checked as usual. It is then dropped before
+`geometry.json` is written, so it is neither drawn nor stored.
+
+**Preview.** A preview renders the same options. It stops after the video's
+first **90 s** (720 frames at 8 fps), so a 180 s video's preview costs a 90 s
+preview's time, memory and tile budget (D11).
+
+**Tile budget.** `max_tiles_for(length_s)` (`camera.py`) is 3,000 up to 90 s
+and grows in proportion above: 6,000 at 180 s. A long video keeps a 90 s
+video's basemap detail and fixed zoom (D13). The renderer and the bench pass
+it to `plan_bands`, and `fixed_zoom` uses it.
+
+The bench and `python -m src.video` take `--length`, `--seconds-per-day` and
+`--days 2026-07-04,2026-07-05`.
+
 ## Camera (`src/video/camera.py`)
 
 `camera_path(timeline, fps, size, mode)` offers four camera values
@@ -59,7 +113,8 @@ returned frame by frame:
   cross-fade), the highest `z` at which (a) `z` is at most the floor of the
   median `CLIP_FILL` fit zoom of the relevant followed sub-legs — every one of
   them for `fixed_strict`, only those not fast at `z` for `fixed` — and (b)
-  the path's estimated tiles stay within `MAX_TILES`, else the floor.
+  the path's estimated tiles stay within `max_tiles_for` the video's length,
+  else the floor.
   `fixed`'s floor is 4; `fixed_strict`'s is 2, raised so a frame never spans
   more than 180° of longitude: `max(2, ceil(log2(width / 256)))` (3 at
   1920 px, 2 at 320 px).
@@ -84,7 +139,7 @@ returned frame by frame:
   and dropped after its last, so memory depends on a few frames of map, not
   on the trip's extent.
 - **Tile budget.** The planned tile count is checked before frame 1 against
-  `MAX_TILES` (3000). If the plan is over budget, the highest band is lowered
+  `max_tiles_for` the video's length (3000 up to 90 s). If the plan is over budget, the highest band is lowered
   one level at a time until the plan fits: coarser tiles, scaled up. The
   camera's framing never changes, and the render never fails for the budget.
 - **Prefetching.** Because every sheet is planned before frame 1, the order

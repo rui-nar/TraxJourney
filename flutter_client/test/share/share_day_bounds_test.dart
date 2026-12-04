@@ -77,6 +77,42 @@ void main() {
       expect(pts, contains(const LatLng(6.0, 5.0)));
     });
 
+    test('a dateless segment after a dated segment is on that segment\'s day (plan D8)',
+        () {
+      final geo = {
+        'features': [
+          activityFeature('1', [
+            [1.0, 2.0],
+          ]),
+          segmentFeature('train', [
+            [3.0, 4.0],
+          ]),
+          segmentFeature('transfer', [
+            [5.0, 6.0],
+          ]),
+        ],
+      };
+      final activities = [
+        {'id': 1, 'start_date_local': '2026-05-01T09:00:00'},
+      ];
+      final items = [
+        {'item_type': 'activity', 'activity_id': 1},
+        {'item_type': 'segment', 'segment': {'id': 'train', 'date': '2026-05-03'}},
+        {'item_type': 'segment', 'segment': {'id': 'transfer'}},
+      ];
+
+      expect(
+        dayRoutePoints(
+            geo: geo, items: items, activities: activities, date: '2026-05-03'),
+        [const LatLng(4.0, 3.0), const LatLng(6.0, 5.0)],
+      );
+      expect(
+        dayRoutePoints(
+            geo: geo, items: items, activities: activities, date: '2026-05-01'),
+        [const LatLng(2.0, 1.0)],
+      );
+    });
+
     test('returns empty when nothing matches the date', () {
       final geo = {
         'features': [

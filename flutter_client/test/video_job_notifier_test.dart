@@ -4,10 +4,15 @@
 // above all that decrypted geometry leaves the device only after consent —
 // and the preview flow (docs/plans/VIDEO_PREVIEW_PLAN.md, U4) on a fake clock,
 // including when no video can be made, the phase a preview's consent step
-// puts back (F-a) and the plan it reloads with the geometry (F2-1).
+// puts back (F-a) and the plan it reloads with the geometry (F2-1); and the
+// length options (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6): 10 s, real-time,
+// selection only, consent geometry kept to the request's scope (D9), a
+// declined scope switch's consent, a declined full trip that still offers the
+// selection (review I1-1), and an older server without them.
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -15,9 +20,11 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:traxjourney_client/src/api/client.dart';
+import 'package:traxjourney_client/src/api/video_api.dart' show kVideoLengths;
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/map/polyline_decoder.dart';
 import 'package:traxjourney_client/src/projects/video_job_notifier.dart';
+import 'package:traxjourney_client/src/projects/video_selection.dart';
 
 http.Response _json(int status, Object body) => http.Response(
       jsonEncode(body),
@@ -29,14 +36,38 @@ const quotaOne = {'limit': 1, 'used': 0, 'remaining': 1};
 const quotaNone = {'limit': 1, 'used': 1, 'remaining': 0};
 const quotaUnlimited = {'limit': null, 'used': 3, 'remaining': null};
 
+/// A real-time video of [days] days at [s] seconds a day, roughly as
+/// `src/video/options.py` computes it: the days' seconds plus about 4 s of
+/// cards, at least 10 s; null over 180 s or with no day.
+double? realTimeLength(int days, double s) {
+  if (days == 0) return null;
+  final total = max(10.0, days * s + 4.0);
+  return total > 180 ? null : total;
+}
+
+/// `real_time_lengths` for [days] days, every 0.5 s step as the server sends.
+Map<String, double?> realTimeLengthsFor(int days) => {
+      for (var k = 1; k <= 20; k++)
+        (k / 2).toStringAsFixed(1): realTimeLength(days, k / 2),
+    };
+
+/// A current server's plan of a 3-day trip. [olderServer]: a server older
+/// than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days` or
+/// `real_time_lengths`.
 Map<String, dynamic> planJson(
-        {bool available = true, Map<String, dynamic> quota = quotaOne}) =>
+        {bool available = true,
+        Map<String, dynamic> quota = quotaOne,
+        bool olderServer = false}) =>
     {
       'available': available,
       'length_s': 60,
       'legs': 3,
       'clips': [],
-      'clip_counts': {'30': 2, '60': 3, '90': 3},
+      'clip_counts': {if (!olderServer) '10': 1, '30': 2, '60': 3, '90': 3},
+      if (!olderServer) ...{
+        'days': 3,
+        'real_time_lengths': realTimeLengthsFor(3),
+      },
       'skipped': [],
       'consent_required': [],
       'quota': quota,
@@ -50,7 +81,9 @@ Map<String, dynamic> emptyPlanJson(
     {
       ...planJson(available: available, quota: quota),
       'legs': 0,
-      'clip_counts': {'30': 0, '60': 0, '90': 0},
+      'clip_counts': {'10': 0, '30': 0, '60': 0, '90': 0},
+      'days': 0,
+      'real_time_lengths': realTimeLengthsFor(0),
     };
 
 Map<String, dynamic> consent409With(
@@ -240,7 +273,7 @@ void main() {
       await n.loadPlan();
       expect(n.phase, VideoRequestPhase.ready);
       expect(n.height, 720);
-      expect(n.plan!.clipCounts, {30: 2, 60: 3, 90: 3});
+      expect(n.plan!.clipCounts, {10: 1, 30: 2, 60: 3, 90: 3});
       expect(n.plan!.quota.remaining, 1);
       expect(sent.single.url.path, '/api/projects/Trip/video/plan');
       expect(body(sent.single).containsKey('decrypted_geometry'), isFalse);
@@ -1140,6 +1173,449 @@ void main() {
       gate.complete();
       await running;
       expect(sent.where((r) => r.method == 'GET'), isEmpty);
+    });
+  });
+
+  group('length, real-time and selection (VIDEO_LENGTH_OPTIONS_PLAN U6)', () {
+    late List<http.Request> sent;
+
+    Map<String, dynamic> body(http.Request r) =>
+        jsonDecode(r.body) as Map<String, dynamic>;
+
+    bool isPlan(http.Request r) => r.url.path.endsWith('/video/plan');
+    bool isCreate(http.Request r) => r.url.path == '/api/projects/Trip/video';
+    bool isPreviewCreate(http.Request r) =>
+        r.url.path == '/api/projects/Trip/video/preview';
+
+    /// Activity 7 is on 2026-07-01, 8 on 2026-07-03; both encrypted.
+    const selection = (days: {'2026-07-01'}, activityIds: {7});
+
+    /// A plan for [days] days whose real-time lengths are [lengths].
+    Map<String, dynamic> planWith(
+            {int days = 3, Map<String, double?> lengths = const {}}) =>
+        {
+          ...planJson(),
+          'clip_counts': {'10': 1, '30': 2, '60': 3, '90': 3},
+          'days': days,
+          'real_time_lengths': {
+            for (final s in [for (var k = 1; k <= 20; k++) k / 2])
+              s.toStringAsFixed(1): null,
+            '1.0': 10.0 + 3 * 1.0,
+            ...lengths,
+          },
+        };
+
+    /// Serves [plan]; previews done at once. When [encrypted], a POST
+    /// without geometry for every encrypted activity in its scope (7 for a
+    /// selection of 2026-07-01, else 7 and 8) is a 409 listing the missing
+    /// ones, as the server's `_consent` does (D9).
+    Future<http.Response> Function(http.Request) server(
+            {Map<String, dynamic>? plan, bool encrypted = false}) =>
+        (req) async {
+          final path = req.url.path;
+          if (req.method == 'POST' && encrypted) {
+            final b = body(req);
+            final scope = b['days'] == null ? ['7', '8'] : ['7'];
+            final have = ((b['decrypted_geometry'] as Map?) ?? const {}).keys;
+            final missing = [
+              for (final id in scope)
+                if (!have.contains(id)) int.parse(id),
+            ];
+            if (missing.isNotEmpty) {
+              return _json(409, {
+                'detail': {
+                  ...(consent409['detail'] as Map),
+                  'consent_required': missing,
+                }
+              });
+            }
+          }
+          if (isPlan(req)) return _json(200, plan ?? planWith());
+          if (path.endsWith('/video/preview')) return _json(201, {'job_id': 9});
+          if (path.endsWith('/video/preview/9/bytes')) {
+            return http.Response.bytes([1, 2, 3], 200,
+                headers: {'content-type': 'image/webp'});
+          }
+          if (path.endsWith('/video/preview/9')) {
+            return _json(200, {'status': 'done'});
+          }
+          return _json(201, {'job_id': 40});
+        };
+
+    VideoRequestNotifier notifier(
+        Future<http.Response> Function(http.Request) handler,
+        {VideoSelection? selection, TrackFetcher? fetchTrack}) {
+      sent = [];
+      final client = ApiClient(httpClient: MockClient((req) async {
+        sent.add(req);
+        return handler(req);
+      }))
+        ..setToken('jwt');
+      return VideoRequestNotifier(
+        ref: const ProjectRef(name: 'Trip'),
+        activities: activities,
+        client: client,
+        reveal: fakeReveal,
+        fetchTrack: fetchTrack ?? fakeFetch([]),
+        selection: selection,
+        wait: (_) async {},
+      );
+    }
+
+    const optionKeys = ['pacing', 'seconds_per_day', 'days'];
+
+    test('by default no request carries pacing, seconds_per_day or days',
+        () async {
+      final n = notifier(server(), selection: selection);
+      await n.loadPlan();
+      await n.preview();
+      await n.submit();
+      for (final r in [
+        sent.firstWhere(isPlan),
+        sent.firstWhere(isPreviewCreate),
+        sent.firstWhere(isCreate),
+      ]) {
+        for (final k in optionKeys) {
+          expect(body(r).containsKey(k), isFalse, reason: '${r.url} $k');
+        }
+      }
+    });
+
+    test('10 s is offered and sent', () async {
+      final n = notifier(server());
+      await n.loadPlan();
+      expect(kVideoLengths, [10, 30, 60, 90]);
+      expect(n.plan!.clipCounts[10], 1);
+      n.setLength(10);
+      await n.submit();
+      expect(body(sent.firstWhere(isCreate))['length_s'], 10);
+    });
+
+    test('real-time sends pacing and seconds_per_day, without re-planning',
+        () async {
+      final n = notifier(server(plan: planWith(lengths: {'1.5': 14.5})));
+      await n.loadPlan();
+      n.setRealTime(true);
+      n.setSecondsPerDay(1.5);
+      expect(sent.where(isPlan), hasLength(1));
+      expect(n.videoLengthS, 14.5);
+      await n.preview();
+      await n.submit();
+      for (final r in [
+        sent.firstWhere(isPreviewCreate),
+        sent.firstWhere(isCreate),
+      ]) {
+        expect(body(r)['pacing'], 'per_day');
+        expect(body(r)['seconds_per_day'], 1.5);
+        expect(body(r).containsKey('days'), isFalse);
+      }
+    });
+
+    test('seconds per day only takes the 0.5 s steps from 0.5 to 10', () {
+      final n = notifier(server());
+      n.setSecondsPerDay(0.25);
+      n.setSecondsPerDay(10.5);
+      expect(n.secondsPerDay, 1.0);
+      n.setSecondsPerDay(10.0);
+      expect(n.secondsPerDay, 10.0);
+    });
+
+    test('selection only re-plans with the sorted days and sends them',
+        () async {
+      final n = notifier(server(),
+          selection: (days: {'2026-07-03', '2026-07-01'}, activityIds: {7, 8}));
+      await n.loadPlan();
+      expect(n.canSelectOnly, isTrue);
+      await n.setSelectionOnly(true);
+      expect(sent.where(isPlan), hasLength(2));
+      expect(body(sent.last)['days'], ['2026-07-01', '2026-07-03']);
+      await n.preview();
+      await n.submit();
+      expect(body(sent.firstWhere(isPreviewCreate))['days'],
+          ['2026-07-01', '2026-07-03']);
+      expect(body(sent.firstWhere(isCreate))['days'],
+          ['2026-07-01', '2026-07-03']);
+      expect(body(sent.firstWhere(isCreate)).containsKey('pacing'), isFalse);
+    });
+
+    test('without a selection "Selection only" cannot be chosen', () async {
+      final n = notifier(server());
+      await n.loadPlan();
+      expect(n.canSelectOnly, isFalse);
+      await n.setSelectionOnly(true);
+      expect(n.selectionOnly, isFalse);
+      expect(sent.where(isPlan), hasLength(1));
+    });
+
+    test('real-time is unavailable on an undated trip, and turned off when '
+        'a scope has no day axis', () async {
+      var days = 3;
+      final n = notifier((req) async => _json(200, planWith(days: days)),
+          selection: selection);
+      await n.loadPlan();
+      n.setRealTime(true);
+      expect(n.realTime, isTrue);
+
+      days = 0;
+      await n.setSelectionOnly(true);
+      expect(n.canRealTime, isFalse);
+      expect(n.realTime, isFalse);
+      n.setRealTime(true);
+      expect(n.realTime, isFalse);
+    });
+
+    test('a real-time length over the maximum makes nothing', () async {
+      final n = notifier(server(plan: planWith(lengths: {'2.0': null})));
+      await n.loadPlan();
+      n.setRealTime(true);
+      n.setSecondsPerDay(2.0);
+      expect(n.videoLengthS, isNull);
+      expect(n.canSubmit, isFalse);
+      expect(n.canPreview, isFalse);
+      await n.submit();
+      await n.preview();
+      expect(sent.where((r) => !isPlan(r)), isEmpty);
+    });
+
+    test("a 422 video_too_long shows the server's message", () async {
+      final n = notifier((req) async => isPlan(req)
+          ? _json(200, planWith())
+          : _json(422, {
+              'detail': {
+                'code': 'video_too_long',
+                'message': 'A real-time video can last at most 180 s.',
+                'max_length_s': 180,
+              }
+            }));
+      await n.loadPlan();
+      n.setRealTime(true);
+      await n.submit();
+      expect(n.phase, VideoRequestPhase.error);
+      expect(n.errorMessage, 'A real-time video can last at most 180 s.');
+    });
+
+    test('the preview is partial over 90 s', () async {
+      final n = notifier(server(plan: planWith(lengths: {'4.0': 120.0})));
+      await n.loadPlan();
+      n.setLength(90);
+      expect(n.previewIsPartial, isFalse);
+      n.setRealTime(true);
+      n.setSecondsPerDay(4.0);
+      expect(n.previewIsPartial, isTrue);
+    });
+
+    test('the preview goes out of date on real-time, seconds per day and '
+        'scope', () async {
+      final n = notifier(server(plan: planWith(lengths: {'2.0': 16.0})),
+          selection: selection);
+      await n.loadPlan();
+      await n.preview();
+      expect(n.previewOutOfDate, isFalse);
+
+      n.setRealTime(true);
+      expect(n.previewOutOfDate, isTrue);
+      n.setRealTime(false);
+      expect(n.previewOutOfDate, isFalse);
+      // The pace only matters in real-time.
+      n.setSecondsPerDay(2.0);
+      expect(n.previewOutOfDate, isFalse);
+
+      n.setRealTime(true);
+      await n.preview();
+      expect(n.previewOutOfDate, isFalse);
+      n.setSecondsPerDay(1.0);
+      expect(n.previewOutOfDate, isTrue);
+      n.setSecondsPerDay(2.0);
+      expect(n.previewOutOfDate, isFalse);
+
+      await n.setSelectionOnly(true);
+      expect(n.previewOutOfDate, isTrue);
+      await n.setSelectionOnly(false);
+      expect(n.previewOutOfDate, isFalse);
+    });
+
+    test('switching to the full trip after consenting to a selection asks '
+        'only for the new ids', () async {
+      final m = notifier(server(encrypted: true), selection: selection);
+      await m.setSelectionOnly(true);
+      expect(m.phase, VideoRequestPhase.consentNeeded);
+      expect(m.consentIds, [7]);
+      await m.acceptConsent();
+      expect(m.phase, VideoRequestPhase.ready);
+      expect((body(sent.last)['decrypted_geometry'] as Map).keys, ['7']);
+
+      await m.setSelectionOnly(false);
+      expect(m.phase, VideoRequestPhase.consentNeeded);
+      expect(m.consentIds, [8], reason: '7 is already decrypted');
+      await m.acceptConsent();
+      expect(m.phase, VideoRequestPhase.ready);
+      await m.submit();
+      expect(
+          (body(sent.firstWhere(isCreate))['decrypted_geometry'] as Map).keys,
+          unorderedEquals(['7', '8']));
+    });
+
+    test('a selection request carries no geometry for activities outside '
+        'the selected days (review R1-1)', () async {
+      final n = notifier(server(encrypted: true), selection: selection);
+      await n.loadPlan();
+      await n.acceptConsent();
+      expect(n.consentedCount, 2);
+
+      await n.setSelectionOnly(true);
+      expect(n.phase, VideoRequestPhase.ready);
+      expect(n.consentedCount, 1);
+      await n.preview();
+      await n.submit();
+      for (final r in [
+        sent.lastWhere(isPlan),
+        sent.firstWhere(isPreviewCreate),
+        sent.firstWhere(isCreate),
+      ]) {
+        expect((body(r)['decrypted_geometry'] as Map).keys, ['7'],
+            reason: '${r.url}');
+      }
+    });
+
+    test('declining the consent a switch to the full trip asks for goes back '
+        'to the selection, keeping its geometry and preview (review U6R1-2)',
+        () async {
+      final n = notifier(server(encrypted: true), selection: selection);
+      await n.setSelectionOnly(true);
+      await n.acceptConsent();
+      await n.preview();
+      expect(n.previewBytes, isNotNull);
+      final plan = n.plan;
+
+      await n.setSelectionOnly(false);
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      expect(n.consentIds, [8]);
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.ready);
+      expect(n.selectionOnly, isTrue);
+      expect(n.plan, same(plan));
+      expect(n.consentedCount, 1);
+      expect(n.previewBytes, isNotNull);
+      expect(n.previewOutOfDate, isFalse);
+
+      // The selection's geometry is still there for the video.
+      await n.submit();
+      final create = body(sent.firstWhere(isCreate));
+      expect((create['decrypted_geometry'] as Map).keys, ['7']);
+      expect(create['days'], ['2026-07-01']);
+    });
+
+    test("declining the full trip's consent offers the selection, whose "
+        'consent asks only for its days (review I1-1)', () async {
+      final n = notifier(server(encrypted: true), selection: selection);
+      await n.loadPlan();
+      expect(n.consentIds, [7, 8]);
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.fullTripDeclined);
+      expect(sent, hasLength(1));
+
+      await n.setSelectionOnly(true);
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      expect(n.consentIds, [7]);
+      expect(body(sent.last)['days'], ['2026-07-01']);
+      // Declining that too goes back to the scope choice (review U6R1-2).
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.fullTripDeclined);
+      expect(n.selectionOnly, isFalse);
+
+      await n.setSelectionOnly(true);
+      await n.acceptConsent();
+      expect(n.phase, VideoRequestPhase.ready);
+      await n.submit();
+      final create = body(sent.firstWhere(isCreate));
+      expect((create['decrypted_geometry'] as Map).keys, ['7']);
+      expect(create['days'], ['2026-07-01']);
+      expect(sent.where((r) => r.method == 'POST' && body(r)['days'] == null),
+          hasLength(1),
+          reason: 'only the first plan was for the full trip');
+    });
+
+    test("declining the selection's consent after a full trip this device "
+        "can't decrypt goes back to that error (review I1-1)", () async {
+      final n = notifier(server(encrypted: true),
+          selection: selection,
+          fetchTrack: fakeFetch([], {
+            8: {
+              ...stored8(),
+              'map': {'summary_polyline': 'v1.other.key'},
+            },
+          }));
+      await n.loadPlan();
+      await n.acceptConsent();
+      expect(n.phase, VideoRequestPhase.error);
+      final message = n.errorMessage;
+
+      await n.setSelectionOnly(true);
+      expect(n.consentIds, [7]);
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.error);
+      expect(n.errorMessage, message);
+      expect(n.selectionOnly, isFalse);
+      expect(sent.where((r) => body(r).containsKey('decrypted_geometry')),
+          isEmpty);
+    });
+
+    test("without a selection, declining the full trip's consent still ends "
+        'the request (review I1-1)', () async {
+      final n = notifier(server(encrypted: true));
+      await n.loadPlan();
+      n.declineConsent();
+      expect(n.phase, VideoRequestPhase.declined);
+      expect(sent, hasLength(1));
+    });
+
+    group('an older server, whose plan has no days or real_time_lengths '
+        '(review U6R1-4)', () {
+      test('offers no 10 s, selection only or real-time, and no request '
+          'carries pacing, seconds_per_day or days', () async {
+        final n = notifier(server(plan: planJson(olderServer: true)),
+            selection: selection);
+        await n.loadPlan();
+        expect(n.plan!.lengths, [30, 60, 90]);
+        expect(n.canSelectOnly, isFalse);
+        expect(n.canRealTime, isFalse);
+
+        n.setLength(10);
+        expect(n.lengthS, 60);
+        n.setRealTime(true);
+        expect(n.realTime, isFalse);
+        await n.setSelectionOnly(true);
+        expect(n.selectionOnly, isFalse);
+        expect(sent.where(isPlan), hasLength(1));
+
+        await n.preview();
+        await n.submit();
+        expect(sent.where(isPreviewCreate), hasLength(1));
+        expect(sent.where(isCreate), hasLength(1));
+        for (final r in sent.where((r) => r.method == 'POST')) {
+          for (final k in optionKeys) {
+            expect(body(r).containsKey(k), isFalse, reason: '${r.url} $k');
+          }
+        }
+      });
+
+      test('10 s falls back to 30 s, and selection only and real-time turn '
+          'off', () async {
+        var p = planWith();
+        final n =
+            notifier((req) async => _json(200, p), selection: selection);
+        await n.loadPlan();
+        n.setLength(10);
+        n.setRealTime(true);
+        await n.setSelectionOnly(true);
+        expect((n.lengthS, n.realTime, n.selectionOnly), (10, true, true));
+
+        p = planJson(olderServer: true);
+        await n.loadPlan();
+        expect(n.lengthS, 30);
+        expect(n.realTime, isFalse);
+        expect(n.selectionOnly, isFalse);
+      });
     });
   });
 }

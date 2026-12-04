@@ -96,9 +96,19 @@ GAP_FRAMES = 15
 SHEET_MAX_FRAMES = 12
 MARGIN_PX = 2
 MAX_TILES = 3000
+# Videos up to this long get MAX_TILES; a longer one gets proportionally more
+# (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D13).
+MAX_TILES_LENGTH_S = 90.0
 
 Size = Tuple[int, int]
 View = Tuple[float, float, float]   # (x, y, zoom), x/y in world units [0, 1]
+
+
+def max_tiles_for(length_s: float) -> int:
+    """The tile budget of a *length_s*-second video (D13): :data:`MAX_TILES`
+    up to :data:`MAX_TILES_LENGTH_S`, in proportion above, so a 180 s video
+    keeps the basemap detail and fixed zoom of a 90 s one with 6,000."""
+    return int(round(MAX_TILES * max(1.0, length_s / MAX_TILES_LENGTH_S)))
 
 
 class Shot(NamedTuple):
@@ -263,9 +273,10 @@ def _zoom_plan(levels: Sequence[float], ramp: int) -> List[float]:
 
 def is_followed(sub: TimedLeg) -> bool:
     """Whether the camera follows the marker along *sub*: not when it is
-    drawn at once, nor when it is too short to follow. The mode floors hold
-    only while a sub-leg is followed."""
-    return not sub.instant and sub.end_s - sub.start_s >= FOLLOW_MIN_S
+    drawn at once, nor when it is too short to follow, nor on a rest day,
+    where the marker holds still (see :func:`_clip_aims`). The mode floors
+    hold only while a sub-leg is followed."""
+    return not sub.idle and not sub.instant and sub.end_s - sub.start_s >= FOLLOW_MIN_S
 
 
 Aim = Tuple[Optional[Tuple[float, float]], float, bool]
@@ -315,10 +326,15 @@ def _clip_aims(clip: TimedClip, size: Size, fixed: Optional[_Fixed] = None) -> L
     When the clip doesn't fit in :data:`OVERVIEW_FILL` of the frame at Z, a
     run not followed chases the marker at its level instead, rather than
     leave it off-screen — unless it moves too fast or jumps too often to
-    chase (:func:`_can_chase`)."""
+    chase (:func:`_can_chase`).
+
+    An idle sub (a rest day of a real-time video) takes the aim of the sub
+    before it in the clip, else of the one after: the target holds and the
+    framing doesn't change, so no cut falls inside a rest day."""
     box = _bbox(_world_points(sub.leg for sub in clip.subs))
     cx, cy, fit = _fit_box(box, size, CLIP_FILL)
     followed = [is_followed(sub) for sub in clip.subs]
+    idle = [sub.idle for sub in clip.subs]
     if fixed is None:
         level = [min(MAX_ZOOM, max(fit, mode_min_zoom(sub.leg.mode))) for sub in clip.subs]
         fast: Sequence[bool] = [False] * len(clip.subs)
@@ -329,15 +345,19 @@ def _clip_aims(clip: TimedClip, size: Size, fixed: Optional[_Fixed] = None) -> L
         level = [fit if f else float(fixed.z) for f in fast]
         whole = float(fixed.z)
         chase = _fit_box(box, size, OVERVIEW_FILL)[2] < fixed.z
-    aims: List[Aim] = []
+    aims: List[Optional[Aim]] = []
     i = 0
     while i < len(clip.subs):
+        if idle[i]:
+            aims.append(None)
+            i += 1
+            continue
         if followed[i]:
             aims.append((None, level[i], fast[i]))
             i += 1
             continue
         j = i
-        while j < len(clip.subs) and not followed[j]:
+        while j < len(clip.subs) and not followed[j] and not idle[j]:
             j += 1
         after = next((k for k in range(j, len(clip.subs)) if followed[k]), None)
         before = next((k for k in range(i - 1, -1, -1) if followed[k]), None)
@@ -354,7 +374,11 @@ def _clip_aims(clip: TimedClip, size: Size, fixed: Optional[_Fixed] = None) -> L
             aim = (None, aim[1], aim[2])
         aims.extend([aim] * (j - i))
         i = j
-    return aims
+    first = next(aim for aim in aims if aim is not None)    # every clip has a leg
+    out: List[Aim] = []
+    for aim in aims:
+        out.append(aim if aim is not None else out[-1] if out else first)
+    return out
 
 
 def overview(timeline: Timeline, size: Size) -> View:
@@ -456,6 +480,8 @@ def _follow(timeline: Timeline, fps: int, size: Size,
         target[n - 1][:2], (*target[n][:2], min(zoom[n - 1], zoom[n])), size) > CUT]
 
     # Follow: a critically damped spring on the centre, reset on every cut.
+    # On a rest day the marker holds and so does the camera, where it is;
+    # the leash still keeps the marker close should the zoom ramp up.
     follow: List[View] = []
     x = y = vx = vy = 0.0
     cut_set = set(cuts)
@@ -463,6 +489,9 @@ def _follow(timeline: Timeline, fps: int, size: Size,
         tx, ty, _ = target[n]
         if n == 0 or n in cut_set:
             x, y, vx, vy = tx, ty, 0.0, 0.0
+        elif samples[n].idle:
+            vx = vy = 0.0
+            x, y, _ = _leash((x, y, zoom[n]), (tx, ty), LEASH, size)
         else:
             x, vx = _spring(x, vx, tx, dt)
             y, vy = _spring(y, vy, ty, dt)
@@ -556,10 +585,11 @@ def fixed_zoom(timeline: Timeline, size: Size, mode: str) -> int:
 
     - ``"fixed"``: is at most the floor of the median ``CLIP_FILL`` fit zoom
       of the followed sub-legs not fast at z, and whose path — the fast ones
-      at their clip's fit — needs at most :data:`MAX_TILES` tiles;
+      at their clip's fit — needs at most :func:`max_tiles_for` the
+      timeline's length tiles;
     - ``"fixed_strict"``: is at most the floor of the median fit zoom of all
       followed sub-legs, at which none is fast, and whose path needs at most
-      :data:`MAX_TILES` tiles;
+      :func:`max_tiles_for` the timeline's length tiles;
 
     else the floor. A trip with no followed sub-leg takes the median over
     its clips' fit zooms instead, the view it shows in variable mode."""
@@ -586,6 +616,7 @@ def _fixed_zoom(timeline: Timeline, size: Size, mode: str) -> int:
     clip_fits = [_fit(_world_points(sub.leg for sub in clip.subs), size, CLIP_FILL)[2]
                  for clip in timeline.clips]
     floor = fixed_floor(mode, size)
+    budget = max_tiles_for(timeline.total_s)
     for z in range(FIXED_TOP_ZOOM, floor - 1, -1):
         fast = {key for key, v in speeds.items() if _is_fast(v, z)}
         if mode == "fixed_strict":
@@ -598,7 +629,7 @@ def _fixed_zoom(timeline: Timeline, size: Size, mode: str) -> int:
                 continue      # every followed sub-leg is fast at z
         if z > math.floor(statistics.median(pool or clip_fits)):
             continue
-        if estimate_tiles(_fixed_path(timeline, timeline.fps, size, mode, z), size) > MAX_TILES:
+        if estimate_tiles(_fixed_path(timeline, timeline.fps, size, mode, z), size) > budget:
             continue
         return z
     return floor

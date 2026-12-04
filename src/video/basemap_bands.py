@@ -41,7 +41,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from PIL import Image
 
 from src.poster.tile_stitcher import TileFetcher, render_basemap, tile_range_for_bounds
-from src.video.camera import TILE_SIZE, Shot, lonlat_to_world, world_to_lonlat
+from src.video.camera import TILE_SIZE, Shot, lonlat_to_world, max_tiles_for, world_to_lonlat
 
 Size = Tuple[int, int]
 
@@ -57,7 +57,9 @@ GAP_FRAMES = 15
 SHEET_MAX_FRAMES = 12
 # Extra pixels around each viewport, for the resampling filter's support.
 MARGIN_PX = 2
-# The default job tile budget: Mapbox bills per tile.
+# The default job tile budget: Mapbox bills per tile. A video over 90 s gets
+# :func:`max_tiles_for` its length (defined in camera.py, which must not load
+# Pillow; docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D13).
 MAX_TILES = 3000
 
 
@@ -195,7 +197,8 @@ def _plan(shots: Sequence[Shot], size: Size, max_band: Optional[int]) -> BandPla
 
 
 def plan_bands(shots: Sequence[Shot], size: Size, max_tiles: int = MAX_TILES) -> BandPlan:
-    """The sheets for *shots*, within *max_tiles* tiles when any cap allows:
+    """The sheets for *shots*, within *max_tiles* tiles (a video's budget is
+    :func:`max_tiles_for` its length) when any cap allows:
     each step over budget lowers the highest band by one. At band 0 the whole
     world is one tile, so the loop ends; the last plan is used even if it is
     still over, rather than failing the render."""

@@ -21,6 +21,8 @@ from src.video.pacing import (
     TITLE_S,
     Clip,
     SqrtBudgetPolicy,
+    budget_for_length,
+    card_times,
     clip_budget_s,
     group_clips,
     max_clips,
@@ -192,6 +194,41 @@ def test_undated_segment_takes_the_previous_leg_date():
 
 def test_max_clips_per_length():
     assert [max_clips(t) for t in (30, 60, 90)] == [16, 36, 56]
+    assert max_clips(10) == 5
+
+
+def test_cards_scale_with_the_budget():
+    assert card_times(budget_for_length(10)) == pytest.approx((1.0, 1.5))
+    assert budget_for_length(10) == pytest.approx(7.5)
+    for total in (30, 60, 90):
+        assert card_times(budget_for_length(total)) == (TITLE_S, END_S)
+        assert budget_for_length(total) == pytest.approx(total - 5.5)
+
+
+def test_budget_and_cards_add_up_to_every_length():
+    for k in range(20, 361):  # 10 .. 180 s in 0.5 s steps
+        total = k / 2
+        budget = budget_for_length(total)
+        title, end = card_times(budget)
+        assert budget + title + end == pytest.approx(total)
+
+
+def test_ten_second_timeline_samples_scaled_cards():
+    d = date(2026, 5, 1)
+    legs = [_leg(i, real_s=3600, day=d + timedelta(days=i), lon0=float(i)) for i in range(8)]
+    tl = build_timeline(LegSet(tuple(legs), ()), 10, start_date=d)
+    assert (tl.title_s, tl.end_s) == pytest.approx((1.0, 1.5))
+    assert tl.sample(1.0 - 1e-9).kind == "title"
+    assert tl.sample(1.0).kind == "clip"
+    assert tl.sample(8.5 - 1e-9).kind == "clip"
+    assert tl.sample(8.5).kind == "end"
+    assert len(tl.clips) <= 5
+
+
+def test_build_timeline_refuses_under_ten_seconds():
+    legs = [_leg(0)]
+    with pytest.raises(ValueError):
+        build_timeline(LegSet(tuple(legs), ()), 9.5)
 
 
 def test_same_mode_same_date_legs_merge():

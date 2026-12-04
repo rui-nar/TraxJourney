@@ -81,17 +81,23 @@ def _zigzag(rng: random.Random, lat: float, lon: float, n: int):
 
 def dense_trip() -> Project:
     """D5's dense trip: a ride, a run and a hike of 3,000 points each with a
-    drifting heading, each from where the last ended, then a 300-point
-    zig-zag walk."""
+    drifting heading, each from where the last ended, then a 1,000-point
+    zig-zag walk.
+
+    The walk is on the hike's day, so the two make one clip and the walk is
+    too brief in it to be followed: as a clip of its own it would be too fast
+    to follow at 320×180, and ``"fixed_strict"`` would zoom out until nothing
+    is clipped. Its 1,000 points give overview, with the 10 s video's 1.5 s
+    end card, enough sharp joints for the joints test's no-joints control."""
     rng = random.Random(525)
     ride = _track(rng, 45.0, 6.0, 3000)
     run = _track(rng, *ride[-1], 3000)
     hike = _track(rng, *run[-1], 3000)
-    walk = _zigzag(rng, *hike[-1], 300)
+    walk = _zigzag(rng, *hike[-1], 1000)
     activities = [_activity(1, "Ride", date(2026, 5, 1), ride),
                   _activity(2, "Run", date(2026, 5, 2), run),
                   _activity(3, "Hike", date(2026, 5, 3), hike),
-                  _activity(4, "Walk", date(2026, 5, 4), walk)]
+                  _activity(4, "Walk", date(2026, 5, 3), walk)]
     return Project(name="Dense", activities=activities,
                    items=[ProjectItem(item_type="activity", activity_id=a.id) for a in activities])
 

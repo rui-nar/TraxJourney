@@ -2,17 +2,24 @@
 merged into each.
 
     python -m src.video --project "Tour de France" --owner 3 --length 60
+    python -m src.video --project "Tour de France" --owner 3 --seconds-per-day 1.5 \\
+        --days 2026-07-04,2026-07-05,2026-07-09
 
+``--seconds-per-day`` makes a real-time video, whose length is computed;
+``--days`` animates only those days (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md).
 Reads the database named by ``DATABASE_URL``, like the app does.
 """
 from __future__ import annotations
 
 import argparse
 import sys
-from typing import List, Optional
+from datetime import date
+from typing import List, Mapping, Optional
 
+from src.models.project import Project
+from src.video.options import VideoOptions, VideoTooLong, timeline_for_options
 from src.video.pacing import max_clips
-from src.video.timeline import NothingToAnimate, Timeline, timeline_for_project
+from src.video.timeline import NoDates, NothingToAnimate, Timeline
 
 
 def _hours(seconds: float) -> str:
@@ -32,6 +39,9 @@ def format_timeline(timeline: Timeline) -> str:
             f"{c.duration_s:5.2f} s  {c.clip.mode:<6}  real {_hours(c.clip.real_s)}  "
             f"{len(c.clip.legs)} leg(s)")
         for sub in c.subs:
+            if sub.idle:
+                lines.append(f"    {sub.idle_day}  rest day  {sub.end_s - sub.start_s:5.2f} s")
+                continue
             leg = sub.leg
             lines.append(
                 f"    {leg.date or '----------'}  {leg.mode:<6} {leg.km:8.1f} km  "
@@ -45,13 +55,52 @@ def format_timeline(timeline: Timeline) -> str:
     return "\n".join(lines)
 
 
+def add_option_args(ap: argparse.ArgumentParser) -> None:
+    """``--length``, ``--seconds-per-day`` and ``--days``: the
+    :class:`VideoOptions` a request carries, for this tool and the bench."""
+    ap.add_argument("--length", type=float, default=60.0,
+                    help="video length in seconds (fit pacing; ignored in real-time)")
+    ap.add_argument("--seconds-per-day", type=float, default=None,
+                    help="real-time pacing: seconds per day, 0.5 to 10 in steps of 0.5; "
+                         "the length is computed from the days")
+    ap.add_argument("--days", default=None,
+                    help="comma-separated days (YYYY-MM-DD) to animate; default: the full trip")
+
+
+def options_from_args(ap: argparse.ArgumentParser, args: argparse.Namespace) -> VideoOptions:
+    """The :class:`VideoOptions` of :func:`add_option_args`' flags; an
+    invalid combination exits with argparse's usage error."""
+    try:
+        days = None if args.days is None else tuple(
+            date.fromisoformat(d.strip()) for d in args.days.split(",") if d.strip())
+        if args.seconds_per_day is not None:
+            return VideoOptions(pacing="per_day", seconds_per_day=args.seconds_per_day,
+                                days=days)
+        return VideoOptions(length_s=args.length, days=days)
+    except ValueError as e:
+        ap.error(str(e))
+        raise  # unreachable: ap.error exits
+
+
+def build_timeline_or_report(project: Project, options: VideoOptions,
+                             geometry: Optional[Mapping[int, str]] = None) -> Optional[Timeline]:
+    """:func:`timeline_for_options`, or None after printing why there is
+    none: nothing to animate, no dates for real-time, or over the maximum."""
+    try:
+        return timeline_for_options(project, options, geometry)
+    except (NothingToAnimate, NoDates, VideoTooLong) as e:
+        print(str(e), file=sys.stderr)
+        return None
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m src.video", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", required=True, help="trip name")
     ap.add_argument("--owner", required=True, type=int, help="owner's user_info id")
-    ap.add_argument("--length", type=float, default=60.0, help="video length in seconds")
+    add_option_args(ap)
     args = ap.parse_args(argv)
+    options = options_from_args(ap, args)
 
     # Imported here, not at the top: models.db builds its engine on import.
     from models.db import get_session
@@ -63,10 +112,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if project is None:
         print(f"no trip {args.project!r} for owner {args.owner}", file=sys.stderr)
         return 1
-    try:
-        timeline = timeline_for_project(project, args.length)
-    except NothingToAnimate:
-        print("nothing to animate", file=sys.stderr)
+    timeline = build_timeline_or_report(project, options)
+    if timeline is None:
         return 1
     print(format_timeline(timeline))
     return 0
