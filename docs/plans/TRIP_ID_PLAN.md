@@ -413,11 +413,11 @@ container.
       writers, 404 handling and `resolveRoleFor` uses only
     - `project_stats_screen.dart`: constructor params and its
       `resolveRoleFor` use
-    - `project_settings_screen.dart`,
-      `strava_import_screen.dart`, `polarsteps_import_screen.dart`:
-      constructor params only
+    - `project_settings_screen.dart`: constructor params only
+    - `strava_import_screen.dart`, `polarsteps_import_screen.dart`:
+      constructor params and the post-import reload only
   - `flutter_client/lib/src/photos/album_upgrade_screen.dart`: constructor
-    params only
+    params and the post-import reload only
   - the join-trip screen
   - every test file that only needs its `ProjectRef(...)` construction, its
     mocked `/api/projects/<name>` URL or its `?project=` route string
@@ -444,8 +444,14 @@ container.
      - `ProjectListEntry.ref` reads `trip_id`;
      - D9b: a ref built from a URL has the owner and role unknown, distinct
        from "own"; the permission getters answer least-privileged while
-       unknown; `resolveRoleFor` is deleted, and its callers in Scope use the
-       known ref or wait for the load.
+       unknown; the callers of `resolveRoleFor` in Scope stop using it and use
+       the known ref or wait for the load. The method itself stays until U4
+       removes its last two callers, the import notifiers (review R2-1).
+     - Post-import reloads (review R2-3): `app_screen.dart:774`,
+       `polarsteps_import_screen.dart:57`, `strava_import_screen.dart:122` and
+       `album_upgrade_screen.dart:51-65` call `load()` with the notifier's
+       `ref` when it holds the same trip id, and with the widget's URL-built
+       ref otherwise. A known owner and role are then not reset to unknown.
   2. Router:
      - every listed route reads `trip` and passes a trip id to its screen;
      - a URL with `project` and no `trip` redirects to `/projects` with D5's
@@ -468,14 +474,17 @@ container.
      - the old-URL redirect and its message;
      - last-opened dropping an id-less value;
      - create navigating by the returned id;
-     - the D11 404 redirect for an own trip and a shared trip.
+     - the D11 404 redirect for an own trip and a shared trip;
+     - after an import on an own trip, the reload keeps the owner's role:
+       `canManageTrip` stays true throughout (R2-3).
 - **Acceptance:**
   - `flutter analyze` is clean, and `flutter test` is green in the container.
   - The new tests pass: `test/core/project_ref_test.dart`,
     `test/core/app_router_redirect_test.dart` (old URL),
     `test/core/last_opened_project_test.dart`, and a projects-screen create
     test.
-  - `grep -rn "'project':\|?project=" flutter_client/lib` finds nothing,
+  - `grep -rn "  - `grep -rn "resolveRoleFor" flutter_client/lib` finds nothing.
+'project':\|?project=" flutter_client/lib` finds nothing,
     except in the D5 redirect.
 - **Out of scope:**
   - request bodies and queries that carry the name: U4;
@@ -526,12 +535,16 @@ container.
      `_refresh_share_tiles_once` queries by id.
   4. Route jobs run by `project_id`. The migration drops
      `routejob.project_name`; its downgrade restores it from `project.name`.
-  5. Add a test: a stats refresh and a route resolve queued before a rename
+  5. In `api/project_shared.py`, delete the uncalled name-based
+     `_get_project_row` wrapper and its `resolve_project` import (review
+     R2-2).
+  6. Add a test: a stats refresh and a route resolve queued before a rename
      complete against the renamed trip.
 - **Acceptance:**
   - `uv run python -m pytest` is green.
   - The new rename-then-job tests pass.
   - `alembic heads` shows one head.
+  - `grep -rn "resolveRoleFor" flutter_client/lib` finds nothing.
   - `grep -rn "project_name" src/jobs/route_jobs.py` finds nothing.
 - **Out of scope:** route paths and parameters, which are U6.
 - **Latitude:** local design.
@@ -552,6 +565,8 @@ container.
     - `polarsteps_import_notifier.dart`, `strava_import_notifier.dart`,
       `sync_import_notifier.dart`
   - `flutter_client/lib/src/crypto/encryption_migration.dart`
+  - `flutter_client/lib/src/core/project_ref.dart`: deleting `resolveRoleFor`
+    only (review R2-1)
   - their tests
 - **Context:** Conventions; the client current-state list of URLs that bypass
   `path()`. Follow how `ref.path()` is already used in the same files.
@@ -562,13 +577,15 @@ container.
   3. D9b, for the Polarsteps and sync import notifiers: ownership comes from
      the server. Use the ref when its owner is known; otherwise fetch the
      trip's `/meta` and use its `owner_id` before encrypting anything. If
-     that fails, the import fails; it never falls back to "owner".
+     that fails, the import fails; it never falls back to "owner". Then delete
+     `ProjectRef.resolveRoleFor`, which has no callers left (review R2-1).
   4. Update the tests and add one per changed request asserting the new field.
      Add a test: a companion imports into an encrypted owner's trip opened
      from a URL, and sends exactly what it sends today when the URL carries
      the owner, never an envelope under its own key.
 - **Acceptance:**
   - `flutter analyze` is clean, and `flutter test` is green.
+  - `grep -rn "resolveRoleFor" flutter_client/lib` finds nothing.
   - `grep -rn "project_name\|'project':\|name=\${" ` over the Scope files finds
     nothing trip-related.
 - **Out of scope:** the files in U2 and U5.
@@ -670,8 +687,8 @@ container.
   1. Convert each route from `resolve_project(name, owner)` to
      `resolve_trip(trip_id)`, and change its path, body and query as in
      Conventions.
-  2. Convert the module-local wrappers (`_get_project_row`,
-     `_get_project_id`, `_load`) to take a trip id.
+  2. Convert the module-local wrappers (`_get_project_id` in `groups.py` and
+     `people.py`, `_load` in `video.py`) to take a trip id.
   3. Update the tests to build URLs from the `trip_id` their fixture created.
   4. Polarsteps (R1-2 guard): add `_log.warning` in the
      `except HTTPException: proj = None` branch, with the user id and the
@@ -709,7 +726,8 @@ container.
   path pattern.
 - **Do:**
   1. Delete `resolve_project`, `OwnerParam` and the name-based
-     `_get_project_row`.
+     `_get_project_row` in `src/project/repo_core.py` (the `api/project_shared.py`
+     one is gone in U3).
   2. Keep the per-owner name lookups that D8 needs (review R1-4):
      - `name_taken` for the create, rename and import name checks;
      - the import `on_conflict=replace` lookup of the trip to replace.

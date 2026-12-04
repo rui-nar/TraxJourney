@@ -40,3 +40,32 @@ Envelope: plan §Review envelope (REVIEW.md defaults, E5 suspended by owner deci
 - Guard: —
 - Override: —
 - Outcome: fixed in plan (U3 step 1 `name_taken`; U7 step 2)
+
+## Round 2 — 2026-12-04, reviewed at b896ca1e (fixes since 0fddef9c)
+
+### R2-1 — U2 deletes `resolveRoleFor` in wave 1, but two callers are in files only U4 (wave 2) may touch
+- Trigger: U2 implementer deletes resolveRoleFor as instructed → flutter analyze fails on polarsteps_import_notifier.dart:249 and sync_import_notifier.dart:120 (U4's files) → U2 escalates, or patches the two `owned =` lines that pick the encrypting key with no instruction or test
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed in plan (U2 keeps resolveRoleFor; U4 step 3 deletes it, project_ref.dart added to U4 Scope)
+
+### R2-2 — The restructure dropped `api/project_shared.py` from cleanup; its name-based wrapper belongs to no unit and U7's grep cannot pass
+- Trigger: U7 runs `grep resolve_project|OwnerParam api src` → matches project_shared.py:19 (import) and :28-29 (uncalled `_get_project_row` wrapper) → file not in U7 Scope → X3 escalation in the last unit
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed in plan (U3 step 5 deletes the wrapper; U6 step 2 and U7 step 1 corrected)
+
+### R2-3 — Post-import reloads pass the URL-built ref, so a known owner and role go back to unknown on each reload
+- Trigger: an owner finishes a GPX/Strava/Polarsteps/album import → screen calls notifier.load(widget.projectRef) → load() sets ref to the URL-built ref with unknown owner/role → owner controls drop to least-privileged until /meta answers; an encrypted owner's memory save in that window is refused 409
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local (caller-side fix), confidence=verified (triager)
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed in plan (U2 step 1 post-import reloads use the notifier ref for the same trip id; U2 test)
