@@ -7,7 +7,7 @@
 /// share this instead of copying it a fifth/sixth time.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class SaveErrorBanner extends StatelessWidget {
   final String message;

@@ -4,7 +4,7 @@
 // (see ProjectListEntry in core/project_ref.dart); the "Shared With Me"
 // section only renders when at least one such entry is present.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:traxjourney_client/src/auth/auth_notifier.dart';

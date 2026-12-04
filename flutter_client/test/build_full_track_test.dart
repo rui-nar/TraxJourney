@@ -18,7 +18,7 @@ void main() {
   ) =>
       {
         'id': id,
-        if (profile != null) 'elevation_profile': profile,
+        'elevation_profile': ?profile,
       };
 
   Map<String, dynamic> geoFeature(dynamic activityId, List<List<num>> coords) => {

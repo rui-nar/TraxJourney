@@ -25,7 +25,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.1
+          flutter-version: 3.50.1
 
       # The `validation` tag is floating (re-pushed to a new commit each time),
       # so `github.ref_name` alone is always just "validation" — giving no way

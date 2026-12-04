@@ -45,9 +45,7 @@ Map<String, dynamic> _userMap({String email = 'restored@example.com'}) => {
 /// driven explicitly per test.
 class _FakeAuthService extends AuthService {
   _FakeAuthService(this.token,
-      {Future<Map<String, dynamic>>? getMeFuture, Object? getMeError})
-      : _getMeFuture = getMeFuture,
-        _getMeError = getMeError;
+      {this._getMeFuture, this._getMeError});
 
   final String token;
   final Future<Map<String, dynamic>>? _getMeFuture;

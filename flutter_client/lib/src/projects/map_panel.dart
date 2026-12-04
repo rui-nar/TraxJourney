@@ -5,7 +5,7 @@ import 'dart:typed_data' show Uint8List;
 import 'dart:ui' as ui show Path, PathFillType;
 
 import 'package:flutter/foundation.dart' show compute;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:http/http.dart' as http;
@@ -1887,7 +1887,7 @@ class _MapPanelState extends State<MapPanel>
             if (_vectorStyle != null)
               ValueListenableBuilder<VectorTileLayerMode>(
                 valueListenable: mapTileModeNotifier,
-                builder: (_, tileMode, __) => VectorTileLayer(
+                builder: (_, tileMode, _) => VectorTileLayer(
                   // Keyed by mode: VectorTileLayer caches rasterised tiles
                   // internally, so it has to be rebuilt from scratch rather
                   // than updated in place when the mode changes.
@@ -1966,7 +1966,7 @@ class _MapPanelState extends State<MapPanel>
             // when the segment dialog updates coordinates — not the whole map.
             ValueListenableBuilder<List<GeoPoint>?>(
               valueListenable: notifier.previewArcNotifier,
-              builder: (_, arc, __) {
+              builder: (_, arc, _) {
                 if (arc == null) return const SizedBox.shrink();
                 return PolylineLayer(
                   polylines: [
@@ -1982,7 +1982,7 @@ class _MapPanelState extends State<MapPanel>
             // Elevation cursor — driven by chart hover/tap and by map taps.
             ValueListenableBuilder<GeoPoint?>(
               valueListenable: notifier.elevationCursorNotifier,
-              builder: (_, cursor, __) {
+              builder: (_, cursor, _) {
                 if (cursor == null) return const SizedBox.shrink();
                 return MarkerLayer(
                   markers: [
@@ -2811,7 +2811,7 @@ class ManageMapPanelState extends State<ManageMapPanel>
             if (_vectorStyle != null)
               ValueListenableBuilder<VectorTileLayerMode>(
                 valueListenable: mapTileModeNotifier,
-                builder: (_, tileMode, __) => VectorTileLayer(
+                builder: (_, tileMode, _) => VectorTileLayer(
                   // Keyed by mode: VectorTileLayer caches rasterised tiles
                   // internally, so it has to be rebuilt from scratch rather
                   // than updated in place when the mode changes.
@@ -2857,7 +2857,7 @@ class ManageMapPanelState extends State<ManageMapPanel>
             ...polarstepsOverlayLayers(notifier),
             ValueListenableBuilder<List<GeoPoint>?>(
               valueListenable: notifier.previewArcNotifier,
-              builder: (_, arc, __) {
+              builder: (_, arc, _) {
                 if (arc == null) return const SizedBox.shrink();
                 return PolylineLayer(
                   polylines: [
@@ -2872,7 +2872,7 @@ class ManageMapPanelState extends State<ManageMapPanel>
             ),
             ValueListenableBuilder<GeoPoint?>(
               valueListenable: notifier.elevationCursorNotifier,
-              builder: (_, cursor, __) {
+              builder: (_, cursor, _) {
                 if (cursor == null) return const SizedBox.shrink();
                 return MarkerLayer(
                   markers: [

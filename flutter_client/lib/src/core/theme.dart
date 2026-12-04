@@ -7,7 +7,7 @@
 // can force light/dark independent of the system preference.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'design_tokens.dart' show kFontFamily;
 

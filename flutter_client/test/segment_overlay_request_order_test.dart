@@ -46,7 +46,7 @@ Map<String, dynamic> _serverSeg(List<List<num>> coords,
         'segment_id': 's1',
         'route_mode': 'rail',
         'route_status': status,
-        if (hash != null) 'route_hash': hash,
+        'route_hash': ?hash,
       },
     };
 

@@ -34,6 +34,9 @@ final class _FakePlatformFile extends PlatformFile {
   Future<int> length() async => _bytes.length;
 
   @override
+  int? lengthSync() => _bytes.length;
+
+  @override
   Future<Uint8List> readAsBytes() async {
     if (unreadable) throw Exception('file is gone');
     return _bytes;

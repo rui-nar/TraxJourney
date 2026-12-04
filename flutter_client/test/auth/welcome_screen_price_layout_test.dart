@@ -4,7 +4,7 @@
 // about where real text wraps. The page is laid out in the real fonts
 // (test/helpers/real_fonts.dart), so the layout below is the one a reader gets.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/core/theme.dart';

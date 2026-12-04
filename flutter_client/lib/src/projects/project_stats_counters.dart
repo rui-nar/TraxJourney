@@ -181,7 +181,7 @@ class _CounterChart extends StatelessWidget {
         barWidth: 2,
         dotData: FlDotData(
           show: true,
-          getDotPainter: (_, __, ___, ____) => FlDotCirclePainter(
+          getDotPainter: (_, _, _, _) => FlDotCirclePainter(
             radius: 3.5,
             color: color,
             strokeWidth: 0,

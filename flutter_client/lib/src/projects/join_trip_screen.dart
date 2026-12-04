@@ -10,7 +10,7 @@
 /// `/login?return_to=/join/{token}` so the link survives the login round-trip.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 

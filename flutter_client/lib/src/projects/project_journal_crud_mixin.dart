@@ -111,12 +111,12 @@ mixin ProjectJournalCrudMixin on ChangeNotifier, ProjectQuotaMixin {
         'project_name': ref.name,
         'date': date,
         'geo_mode': geoMode,
-        if (time != null) 'time': time,
-        if (encDescription != null) 'description': encDescription,
-        if (lat != null) 'lat': lat,
-        if (lon != null) 'lon': lon,
-        if (insertAfterIndex != null) 'insert_after_index': insertAfterIndex,
-        if (clientToken != null) 'client_token': clientToken,
+        'time': ?time,
+        'description': ?encDescription,
+        'lat': ?lat,
+        'lon': ?lon,
+        'insert_after_index': ?insertAfterIndex,
+        'client_token': ?clientToken,
       });
       await reloadDetailsOnly(ref);
       return true;
@@ -190,10 +190,10 @@ mixin ProjectJournalCrudMixin on ChangeNotifier, ProjectQuotaMixin {
       await api.put('/api/journal/$journalId', {
         'date': date,
         'geo_mode': geoMode,
-        if (time != null) 'time': time,
-        if (encDescription != null) 'description': encDescription,
-        if (lat != null) 'lat': lat,
-        if (lon != null) 'lon': lon,
+        'time': ?time,
+        'description': ?encDescription,
+        'lat': ?lat,
+        'lon': ?lon,
       });
       await reloadDetailsOnly(ref);
       return true;

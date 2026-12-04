@@ -2,7 +2,7 @@
 /// (issue #421), so a self-hosted server's users read that server's pages.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/core/legal_links.dart';

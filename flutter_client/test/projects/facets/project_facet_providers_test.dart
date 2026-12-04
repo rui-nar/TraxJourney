@@ -3,7 +3,7 @@
 // following it across account changes, and inside a ViewScreen the view
 // notifier's.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';

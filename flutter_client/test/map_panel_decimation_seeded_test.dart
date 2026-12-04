@@ -15,7 +15,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -81,7 +81,7 @@ Future<void> _pumpMap(WidgetTester tester, ProjectNotifier n) async {
     home: Scaffold(
       body: ListenableBuilder(
         listenable: n,
-        builder: (_, __) => MapPanel(
+        builder: (_, _) => MapPanel(
           notifier: n,
           mapController: controller,
           basemapUrl: 'https://example.invalid/{z}/{x}/{y}.png',

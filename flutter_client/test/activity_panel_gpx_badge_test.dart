@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:traxjourney_client/src/projects/activity_panel.dart';
@@ -19,7 +19,7 @@ void main() {
         'distance': 5000,
         'moving_time': 1800,
         'start_date_local': '2026-06-01T08:00:00',
-        if (source != null) 'source': source,
+        'source': ?source,
       },
     ]);
     n.itemsFacetWriter.setItems([

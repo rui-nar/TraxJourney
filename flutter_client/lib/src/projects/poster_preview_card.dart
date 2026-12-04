@@ -14,7 +14,7 @@
 /// mirror `PosterTheme` in `src/poster/theme.py` — keep the two in sync.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The app's brand orange (`ACCENT` in `theme.py`), shared by both themes.
 const Color _kAccent = Color(0xFFFC4C02);

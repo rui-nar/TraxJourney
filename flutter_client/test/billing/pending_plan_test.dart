@@ -6,7 +6,7 @@
 /// opened this issue about the plan UI in the first place.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/billing/billing_service.dart';
 import 'package:traxjourney_client/src/billing/plan_widgets.dart';

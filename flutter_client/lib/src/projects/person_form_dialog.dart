@@ -10,7 +10,7 @@
 /// with the group modal (issue #50).
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/design_tokens.dart';
 import 'nationality_field.dart';

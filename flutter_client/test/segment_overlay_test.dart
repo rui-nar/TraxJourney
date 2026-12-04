@@ -68,8 +68,8 @@ Map<String, dynamic> _serverSeg(String id, {String? status, int? hash}) =>
         'type': 'segment',
         'segment_id': id,
         'route_mode': 'rail',
-        if (status != null) 'route_status': status,
-        if (hash != null) 'route_hash': hash,
+        'route_status': ?status,
+        'route_hash': ?hash,
       };
 
 int _drawnPoints(List<dynamic> merged) =>

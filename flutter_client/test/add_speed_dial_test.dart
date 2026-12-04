@@ -1,7 +1,7 @@
 // Behaviour of the add-FAB speed dial: collapsed by default, fans the actions
 // out on tap, and firing one runs its callback and collapses again.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/projects/add_speed_dial.dart';
 

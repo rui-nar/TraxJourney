@@ -5,7 +5,7 @@
 /// getter (via a GlobalKey) at save time.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Social networks offered in the "+" picker. Stored lower-case; the value is a
 /// free handle or profile URL. Extensible — add a code here and a label below.

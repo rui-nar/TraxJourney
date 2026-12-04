@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
@@ -52,7 +52,7 @@ Map<String, dynamic> _scan({
   int? unreadable,
 }) =>
     {
-      if (unreadable != null) 'unreadable_photos': unreadable,
+      'unreadable_photos': ?unreadable,
       'id': id,
       'album_id': album,
       'album_name': 'Japan',
@@ -67,7 +67,7 @@ Map<String, dynamic> _scan({
       'apply_stopped_reason': reason,
       'created_at': 1.0,
       'completed_at': null,
-      if (summary != null) 'summary': summary,
+      'summary': ?summary,
     };
 
 Map<String, dynamic> _row(
@@ -216,17 +216,17 @@ Future<void> _pumpApp(WidgetTester tester, {Duration pollInterval = const Durati
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final router = GoRouter(routes: [
-    GoRoute(path: '/', builder: (_, __) => const AlbumUpgradeScreen(projectName: 'Trip')),
+    GoRoute(path: '/', builder: (_, _) => const AlbumUpgradeScreen(projectName: 'Trip')),
     GoRoute(
         path: '/settings',
-        builder: (_, __) => Scaffold(
+        builder: (_, _) => Scaffold(
                 body: Column(children: [
               const Text('settings page'),
               Builder(
                   builder: (ctx) =>
                       TextButton(onPressed: () => ctx.pop(), child: const Text('back from settings'))),
             ]))),
-    GoRoute(path: '/settings/plan', builder: (_, __) => const Scaffold(body: Text('plan page'))),
+    GoRoute(path: '/settings/plan', builder: (_, _) => const Scaffold(body: Text('plan page'))),
   ]);
   await tester.pumpWidget(MultiProvider(
     providers: [

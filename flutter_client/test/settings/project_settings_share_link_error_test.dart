@@ -7,7 +7,7 @@
 
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
@@ -72,11 +72,11 @@ void main() {
     final router = GoRouter(routes: [
       GoRoute(
         path: '/',
-        builder: (_, __) => const Scaffold(body: Text('home')),
+        builder: (_, _) => const Scaffold(body: Text('home')),
         routes: [
           GoRoute(
             path: 'settings',
-            builder: (_, __) => const ProjectSettingsScreen(projectName: 'Trip'),
+            builder: (_, _) => const ProjectSettingsScreen(projectName: 'Trip'),
           ),
         ],
       ),

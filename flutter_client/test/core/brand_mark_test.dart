@@ -7,7 +7,7 @@
 // radius too small for its chord, a zero-length gradient axis, a negative
 // sigma) rather than degrading quietly.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/core/brand_mark.dart';
 

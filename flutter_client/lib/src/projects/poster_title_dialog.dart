@@ -6,7 +6,7 @@
 /// `onConfirm`, with an options class carrying a `toJson()`.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'map_panel.dart' show kA0PortraitAspect;
 

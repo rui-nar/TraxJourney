@@ -4,7 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -67,11 +67,11 @@ Future<({IncomingGpx holder, GoRouter router})> _pump(
   final router = GoRouter(initialLocation: kIncomingGpxRoute, routes: [
     GoRoute(
         path: kIncomingGpxRoute,
-        builder: (_, __) => TripPickerScreen(incoming: holder)),
+        builder: (_, _) => TripPickerScreen(incoming: holder)),
     GoRoute(
         path: '/app',
         builder: (_, state) => Text('trip ${state.uri.query}')),
-    GoRoute(path: '/projects', builder: (_, __) => const Text('trips')),
+    GoRoute(path: '/projects', builder: (_, _) => const Text('trips')),
   ]);
   await tester.pumpWidget(MultiProvider(
     providers: [

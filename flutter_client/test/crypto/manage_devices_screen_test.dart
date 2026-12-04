@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:cryptography_plus/cryptography_plus.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/crypto/e2ee_crypto.dart';
 import 'package:traxjourney_client/src/crypto/encryption_service.dart';

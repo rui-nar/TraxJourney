@@ -155,7 +155,7 @@ class MembersService {
   }) async {
     final data = await _api.post(ref.path('/members/invite'), {
       'role': role,
-      if (email != null) 'email': email,
+      'email': ?email,
     }) as Map<String, dynamic>;
     return (
       token: data['token'] as String? ?? '',

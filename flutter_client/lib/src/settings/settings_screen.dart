@@ -1,7 +1,7 @@
 import 'dart:async' show StreamSubscription;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -1471,7 +1471,7 @@ class _TileModePanelState extends State<_TileModePanel> {
       icon: Icons.layers_outlined,
       child: ValueListenableBuilder<VectorTileLayerMode>(
         valueListenable: mapTileModeNotifier,
-        builder: (context, mode, __) => Column(
+        builder: (context, mode, _) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SwitchListTile(

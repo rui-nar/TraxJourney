@@ -15,7 +15,7 @@ void main() {
       {'item_type': 'activity', 'activity_id': id};
   Map<String, dynamic> segItem(int id, {String? date}) => {
         'item_type': 'segment',
-        'segment': {'id': id, if (date != null) 'date': date},
+        'segment': {'id': id, 'date': ?date},
       };
 
   test('buckets activities by their own day', () {

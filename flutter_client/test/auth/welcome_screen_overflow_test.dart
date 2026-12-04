@@ -9,7 +9,7 @@
 // up to 2x; at 3x only headings are held to that, since a long body word can
 // be wider than a phone's column with nowhere else to go.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/core/theme.dart';

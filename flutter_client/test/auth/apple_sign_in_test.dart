@@ -9,7 +9,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -86,11 +86,11 @@ Future<void> _pumpLogin(WidgetTester tester) async {
   final router = GoRouter(
     initialLocation: '/login',
     routes: [
-      GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
+      GoRoute(path: '/login', builder: (_, _) => const LoginScreen()),
       // A Scaffold, so a snackbar raised on the way out still shows.
       GoRoute(
           path: '/projects',
-          builder: (_, __) => const Scaffold(body: Text('PROJECTS'))),
+          builder: (_, _) => const Scaffold(body: Text('PROJECTS'))),
     ],
   );
   await tester.pumpWidget(

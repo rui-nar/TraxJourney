@@ -4,7 +4,7 @@
 /// Settings plan actions while a themeless test suite stayed green (#153).
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/billing/billing_service.dart';
 import 'package:traxjourney_client/src/billing/plan_picker.dart';
