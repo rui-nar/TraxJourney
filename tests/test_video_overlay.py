@@ -386,6 +386,114 @@ def test_overlay_timing_at_the_overview_1080p():
     print(f"\nBENCH overlay at overview 1080p: {elapsed / len(states) * 1000:.1f} ms/frame")
 
 
+# ── the faded rest of the trip (VIDEO_OVERVIEW_FRAMING_PLAN U2, D4) ──────────
+
+BASE_RGB = (90, 110, 90)
+
+
+def _world_box(*legs):
+    xs, ys = zip(*(lonlat_to_world(lon, lat) for leg in legs for lon, lat in leg.points()))
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _context_legs(ov: Overlay, strokes):
+    """One leg per stroke of frame pixels ((x0, y0), (x1, y1)) at *ov*'s
+    overview shot."""
+    shot = ov.overview_shot()
+    scale = TILE_SIZE * 2 ** shot.zoom
+    cx, cy = lonlat_to_world(shot.lon, shot.lat)
+
+    def lonlat(p):
+        return world_to_lonlat(cx + (p[0] - ov.size[0] / 2) / scale,
+                               cy + (p[1] - ov.size[1] / 2) / scale)
+    return tuple(_ride_trip([lonlat(a), lonlat(b)]).legs[0] for a, b in strokes)
+
+
+def test_without_a_context_the_overlay_has_no_faded_layer(monkeypatch):
+    tl = _ride_trip([(-0.8, 0.0), (0.8, 0.3)])
+    ov = Overlay(tl, (320, 180), "Trip", camera="overview")
+    assert ov.context is None
+
+    def refuse(*args):
+        raise AssertionError("no context, no layer")
+    monkeypatch.setattr(Overlay, "_build_context", refuse)
+    base = Image.new("RGB", (320, 180), BASE_RGB)
+    for state in (tl.sample(0.0), ov._clip_states()[-1], tl.sample(tl.total_s)):
+        ov.draw(base.copy(), ov.overview_shot(), state)
+
+
+def test_the_faded_trip_is_lighter_than_the_basemap_and_fainter_than_the_route():
+    size = (1280, 720)
+    selection = [(-0.8, 0.3), (0.8, 0.3)]
+    tl = _ride_trip(selection)
+    context = _context_legs(Overlay(tl, size, "Trip", camera="overview"),
+                            [((100, 600), (1180, 600))])
+    tl.context = context
+    ov = Overlay(tl, size, "Trip", camera="overview")
+    shot = ov.overview_shot()
+    state = ov._clip_states()[0]                         # the route barely begun
+    frame = ov.draw(Image.new("RGB", size, BASE_RGB), shot, state)
+
+    project = _to_frame(ov)
+    sx, sy = project(0.0, 0.3)
+    faint = frame.getpixel((round(sx), int(sy)))          # the selection, untravelled
+    faded = frame.getpixel((640, 600))
+    assert all(b < f < s for b, f, s in zip(BASE_RGB, faded, faint))
+    # Half the faint line's alpha over the basemap, white.
+    for b, f in zip(BASE_RGB, faded):
+        assert abs(f - (b + (255 - b) * overlay_module._CONTEXT_ALPHA / 255)) <= 2
+
+
+def test_the_faded_layer_is_built_once_over_a_videos_frames(monkeypatch):
+    size = (320, 180)
+    tl = _ride_trip([(-0.8, 0.0), (0.8, 0.3)])
+    ov0 = Overlay(tl, size, "Trip", camera="overview")
+    tl.context = _context_legs(ov0, [((20, 150), (300, 150))])
+    ov = Overlay(tl, size, "Trip", camera="overview")
+    builds = []
+    original = Overlay._build_context
+    monkeypatch.setattr(Overlay, "_build_context",
+                        lambda self, shot: builds.append(shot) or original(self, shot))
+    shot = ov.overview_shot()
+    base = Image.new("RGB", size, BASE_RGB)
+    states = [tl.sample(tl.total_s * k / 40) for k in range(41)]
+    assert {s.kind for s in states} >= {"title", "clip", "end"}
+    for state in states:
+        ov.draw(base.copy(), shot, state)
+    assert len(builds) == 1
+
+
+def test_the_hud_never_covers_the_selection_to_spare_the_faded_trip():
+    size = (1280, 720)
+    tl = _ride_trip([(-0.8, 0.0), (0.0, 0.45), (0.8, -0.45)])
+    baseline = Overlay(tl, size, "Trip", camera="overview")
+    assert not baseline.route_over_hud and baseline.hud_corners != USUAL_CORNERS
+    w, h = size
+    # A faded stroke through every corner the selection leaves clear.
+    strokes = [((0, 20), (400, 20)), ((0, 40), (400, 40)), ((0, 60), (400, 60)),
+               ((w - 400, 20), (w, 20)), ((w - 400, 40), (w, 40)),
+               ((w - 400, 60), (w, 60)), ((0, h - 60), (400, h - 60)),
+               ((0, h - 40), (400, h - 40)), ((0, h - 20), (400, h - 20))]
+    tl.context = _context_legs(baseline, strokes)
+    ov = Overlay(tl, size, "Trip", camera="overview")
+    assert ov.hud_corners != USUAL_CORNERS
+    assert not ov.route_over_hud
+    assert _hidden(ov) == []
+
+
+def test_the_hud_avoids_the_faded_trip_when_a_corner_is_free_of_both():
+    size = (1280, 720)
+    tl = _ride_trip([(-0.8, -0.02), (0.8, 0.02)])
+    baseline = Overlay(tl, size, "Trip", camera="overview")
+    assert baseline.hud_corners == USUAL_CORNERS          # every corner is clear
+    h = size[1]
+    tl.context = _context_legs(baseline, [((0, h - y), (400, h - y)) for y in (20, 35, 50, 65)])
+    ov = Overlay(tl, size, "Trip", camera="overview")
+    assert set(ov.hud_corners.values()) == {"tl", "tr", "br"}
+    assert not ov.route_over_hud
+    assert _hidden(ov) == []
+
+
 @pytest.mark.parametrize("size,d", [((1920, 1080), 40), ((1280, 720), 27), ((320, 180), 7)])
 def test_the_marker_is_3_75_percent_of_the_frame_height(size, d):
     """Half the 7.5 % it was before 2026-12-04 (owner): the disc's diameter,
