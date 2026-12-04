@@ -17,6 +17,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -46,16 +47,39 @@ const _quotaOne = {'limit': 1, 'used': 0, 'remaining': 1};
 const _quotaNone = {'limit': 1, 'used': 1, 'remaining': 0};
 const _quotaUnlimited = {'limit': null, 'used': 0, 'remaining': null};
 
+/// A real-time video of [days] days at [s] seconds a day, roughly as
+/// `src/video/options.py` computes it: the days' seconds plus about 4 s of
+/// cards, at least 10 s; null over 180 s or with no day.
+double? _realTimeLength(int days, double s) {
+  if (days == 0) return null;
+  final total = max(10.0, days * s + 4.0);
+  return total > 180 ? null : total;
+}
+
+/// `real_time_lengths` for [days] days, every 0.5 s step as the server sends.
+Map<String, double?> _realTimeLengths(int days) => {
+      for (var k = 1; k <= 20; k++)
+        (k / 2).toStringAsFixed(1): _realTimeLength(days, k / 2),
+    };
+
+/// A current server's plan of a 4-day trip. [olderServer]: a server older
+/// than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days` or
+/// `real_time_lengths`.
 Map<String, dynamic> _plan(
         {bool available = true,
         List<int> res = const [720],
-        Map<String, dynamic> quota = _quotaOne}) =>
+        Map<String, dynamic> quota = _quotaOne,
+        bool olderServer = false}) =>
     {
       'available': available,
       'length_s': 60,
       'legs': 4,
       'clips': [],
-      'clip_counts': {'30': 2, '60': 4, '90': 4},
+      'clip_counts': {if (!olderServer) '10': 1, '30': 2, '60': 4, '90': 4},
+      if (!olderServer) ...{
+        'days': 4,
+        'real_time_lengths': _realTimeLengths(4),
+      },
       'skipped': [],
       'consent_required': [],
       'quota': quota,
@@ -890,7 +914,9 @@ void main() {
                   : {
                       ...none,
                       'legs': 0,
-                      'clip_counts': {'30': 0, '60': 0, '90': 0},
+                      'clip_counts': {'10': 0, '30': 0, '60': 0, '90': 0},
+                      'days': 0,
+                      'real_time_lengths': _realTimeLengths(0),
                     });
         }
         return server(consentOn: '/video/preview')(req);
@@ -1240,7 +1266,8 @@ void main() {
 
     testWidgets('an older server: no 10 s, "Selection only" and real-time '
         'off, and nothing new sent (review U6R1-4)', (tester) async {
-      await openWith(tester, server(_plan()), selection: selection);
+      await openWith(tester, server(_plan(olderServer: true)),
+          selection: selection);
       expect(find.text('10 s'), findsNothing);
       expect(find.text('30 s'), findsOneWidget);
       final scope = tester

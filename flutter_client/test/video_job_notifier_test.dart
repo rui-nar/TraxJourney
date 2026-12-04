@@ -11,6 +11,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -34,14 +35,38 @@ const quotaOne = {'limit': 1, 'used': 0, 'remaining': 1};
 const quotaNone = {'limit': 1, 'used': 1, 'remaining': 0};
 const quotaUnlimited = {'limit': null, 'used': 3, 'remaining': null};
 
+/// A real-time video of [days] days at [s] seconds a day, roughly as
+/// `src/video/options.py` computes it: the days' seconds plus about 4 s of
+/// cards, at least 10 s; null over 180 s or with no day.
+double? realTimeLength(int days, double s) {
+  if (days == 0) return null;
+  final total = max(10.0, days * s + 4.0);
+  return total > 180 ? null : total;
+}
+
+/// `real_time_lengths` for [days] days, every 0.5 s step as the server sends.
+Map<String, double?> realTimeLengthsFor(int days) => {
+      for (var k = 1; k <= 20; k++)
+        (k / 2).toStringAsFixed(1): realTimeLength(days, k / 2),
+    };
+
+/// A current server's plan of a 3-day trip. [olderServer]: a server older
+/// than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days` or
+/// `real_time_lengths`.
 Map<String, dynamic> planJson(
-        {bool available = true, Map<String, dynamic> quota = quotaOne}) =>
+        {bool available = true,
+        Map<String, dynamic> quota = quotaOne,
+        bool olderServer = false}) =>
     {
       'available': available,
       'length_s': 60,
       'legs': 3,
       'clips': [],
-      'clip_counts': {'30': 2, '60': 3, '90': 3},
+      'clip_counts': {if (!olderServer) '10': 1, '30': 2, '60': 3, '90': 3},
+      if (!olderServer) ...{
+        'days': 3,
+        'real_time_lengths': realTimeLengthsFor(3),
+      },
       'skipped': [],
       'consent_required': [],
       'quota': quota,
@@ -55,7 +80,9 @@ Map<String, dynamic> emptyPlanJson(
     {
       ...planJson(available: available, quota: quota),
       'legs': 0,
-      'clip_counts': {'30': 0, '60': 0, '90': 0},
+      'clip_counts': {'10': 0, '30': 0, '60': 0, '90': 0},
+      'days': 0,
+      'real_time_lengths': realTimeLengthsFor(0),
     };
 
 Map<String, dynamic> consent409With(
@@ -245,7 +272,7 @@ void main() {
       await n.loadPlan();
       expect(n.phase, VideoRequestPhase.ready);
       expect(n.height, 720);
-      expect(n.plan!.clipCounts, {30: 2, 60: 3, 90: 3});
+      expect(n.plan!.clipCounts, {10: 1, 30: 2, 60: 3, 90: 3});
       expect(n.plan!.quota.remaining, 1);
       expect(sent.single.url.path, '/api/projects/Trip/video/plan');
       expect(body(sent.single).containsKey('decrypted_geometry'), isFalse);
@@ -1481,7 +1508,8 @@ void main() {
         '(review U6R1-4)', () {
       test('offers no 10 s, selection only or real-time, and no request '
           'carries pacing, seconds_per_day or days', () async {
-        final n = notifier(server(plan: planJson()), selection: selection);
+        final n = notifier(server(plan: planJson(olderServer: true)),
+            selection: selection);
         await n.loadPlan();
         expect(n.plan!.lengths, [30, 60, 90]);
         expect(n.canSelectOnly, isFalse);
@@ -1517,7 +1545,7 @@ void main() {
         await n.setSelectionOnly(true);
         expect((n.lengthS, n.realTime, n.selectionOnly), (10, true, true));
 
-        p = planJson();
+        p = planJson(olderServer: true);
         await n.loadPlan();
         expect(n.lengthS, 30);
         expect(n.realTime, isFalse);
