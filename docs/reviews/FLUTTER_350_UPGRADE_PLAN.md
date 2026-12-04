@@ -88,3 +88,7 @@ Envelope: the plan's `## Review envelope` section, plus REVIEW.md defaults
 ### Envelope questions (owner)
 - EQ3: the envelope says the workflow checks "same signing key" on the built APK, but the existing step only rejects a debug-signed APK; it does not compare the certificate with the release key. Is "not debug-signed" the intended automated gate, with key identity left to the owner's install test, or should the step compare against the release certificate's SHA-256 fingerprint?
   - Decision (owner, 2026-12-04): no fingerprint check. The automated gate is "not unsigned, not debug-signed"; key identity stays with the owner's install-over test. The envelope wording is corrected to say so.
+
+## Round 3 — 2026-12-04, reviewed at a465ca89 (fixes since 8caa5b8e)
+
+No findings, no envelope questions. The review stops here (§6: a round with no Fix now decision).
