@@ -130,23 +130,44 @@ class _TraxJourneyAppState extends State<TraxJourneyApp> {
     final themeMode = context.watch<ThemeNotifier>().mode;
     // Router is created once and reused — recreating it would destroy nav stack.
     _router ??= buildRouter(context);
-    return MaterialApp.router(
+    return buildAppShell(routerConfig: _router!, themeMode: themeMode);
+  }
+}
+
+/// The app's [MaterialApp.router] around [routerConfig].
+///
+/// Apart from [TraxJourneyApp] only so a test can pump this exact
+/// configuration with routes of its own (test/app/material_ui_bridge_test.dart).
+MaterialApp buildAppShell({
+  required RouterConfig<Object> routerConfig,
+  required ThemeMode themeMode,
+}) =>
+    MaterialApp.router(
       title: kAppName,
       scaffoldMessengerKey: scaffoldMessengerKey,
       theme: lightTheme,
       darkTheme: darkTheme,
       themeMode: themeMode,
-      routerConfig: _router!,
-      // Wraps every page: SplashGate holds the brand splash over the app until
-      // the persisted session has been restored; VersionGate detects a stale
+      routerConfig: routerConfig,
+      // Wraps every page. MaterialUiCompatibilityBridge, outermost, hands the
+      // theme to widgets from packages that still import the SDK's
+      // material.dart (fl_chart, flutter_colorpicker, flutter_map, file_picker's
+      // web UI): their Theme.of cannot see a material_ui theme, so without the
+      // bridge they fall back to Material's default colours and fonts, with no
+      // error (#665). SplashGate holds the brand splash over the app until the
+      // persisted session has been restored; VersionGate detects a stale
       // cached web bundle (client APP_VERSION != deployed /api/version) and
       // surfaces a Reload prompt.
-      builder: (context, child) => SplashGate(
-        child: VersionGate(child: child ?? const SizedBox.shrink()),
+      // The bridge is deprecated by design; the ignore is the material_ui
+      // guide's recommended form, and goes with the bridge in the
+      // bridge-removal follow-up to #665.
+      // ignore: deprecated_member_use
+      builder: (context, child) => MaterialUiCompatibilityBridge(
+        child: SplashGate(
+          child: VersionGate(child: child ?? const SizedBox.shrink()),
+        ),
       ),
       // Visual UI/raster bars alongside the console percentiles — dev only.
       showPerformanceOverlay: kPerfTiming,
       debugShowCheckedModeBanner: false,
     );
-  }
-}
