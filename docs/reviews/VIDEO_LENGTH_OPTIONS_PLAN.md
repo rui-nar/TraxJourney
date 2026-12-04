@@ -280,3 +280,34 @@ Triage approved by the orchestrator under the owner's delegation of 2026-12-03. 
 | U6f | Fixes U6R1-1/2/4 | Opus | S5 | 1 | — | yes | U6R2-1 |
 | I1a | Fix I1-1 (consent order) | Opus | S5 | 1 | — | yes | I2-1 |
 | I1b | Record I1-2 (poster period) | Sonnet | — | 1 | — | yes | — |
+
+## Gates
+
+**G1 — passed 2026-12-04**, on val at v0.55.0 (bench, 1080p, "Trip 2026 - test", 174 days at
+1 s/day = 179.5 s, 5385 frames):
+
+| Camera | elapsed_s | setup_s | ms/frame | tiles | peak RSS renderer / ffmpeg | prefetch misses |
+|---|---|---|---|---|---|---|
+| variable | 847.42 | 5.93 | 157.4 | 3405 | 546 / 329 MB | 0 |
+| fixed | 789.62 | 18.82 | 146.6 | 5305 | 533 / 449 MB | 0 |
+
+Both under half the 1800 s timeout and within `max_tiles_for(180)` = 6000. A 10 s video
+rendered in 40.7 s (300 frames, 175 tiles). Owner's eyes: the fixed video's map as sharp as
+the variable one's (no band visibly lowered), the 10 s title card readable, rest days hold
+the marker still while the date ticks.
+
+Found on the way:
+- **G1-1 (fixed, PR #672, v0.55.1):** a selection's days got screen time even outside the
+  trip. A bench day list starting two months before day one rendered 59 empty days from
+  "Day -58". The app can't send such days; the API and the bench took them. Owner decision:
+  refuse with 422 `days_outside_trip` naming the days. Plan E2 note narrowed to match.
+  Traces to U3 (`day_axis` takes the selection as given) and the plan's E2 note ("unknown days
+  are allowed").
+- **G1-2 (open, owner deciding):** `--camera fixed` looks like variable zoom on a real-time
+  video. By design (VIDEO_CAMERA_QUALITY_PLAN D3): `fixed` pulls out to the clip's fit for a
+  leg faster than 1.5 frame widths/s, and at 1 s/day nearly every day's leg is that fast.
+  `fixed_strict` (the dialog's switch off) holds one zoom. Options put to the owner: accept;
+  raise the pan limit in real-time mode only; a day-based zoom (needs a plan).
+
+**G2 — passed 2026-12-04**, on val, web and Android: a selection-only real-time preview and
+video over non-consecutive days, and a 10 s video.
