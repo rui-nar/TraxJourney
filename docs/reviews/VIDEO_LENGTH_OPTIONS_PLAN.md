@@ -190,7 +190,7 @@ Envelope questions raised: (a) is a new client against a server without U5 (stor
 - Trigger: encrypted activity added or re-dated on another device after the trip loaded; Selection only → accept → same 409 again
 - Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
 - Decision: Defer (D10)
-- Revisit when: a user reports repeated consent prompts on a selection video; the server's and the client's in-scope encrypted sets differ on fresh data; or the owner rejects U6R1-4 (old-server trigger returns)
+- Revisit when: a user reports repeated consent prompts on a selection video; the server's and the client's in-scope encrypted sets differ on fresh data; the owner confirms envelope question (a) or a store build ships before the U5 server deploy (I2-1 is a second route); fix together with I2-1 (one check in _fail)
 - Guard: —
 - Override: —
 - Outcome: open
@@ -232,7 +232,7 @@ Envelope questions raised: the seconds-per-day steps, the 180 s cap and the 90 s
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (984f8936)
 
 ### I1-2 — Poster summary period now follows trip_span (day notes and encounters), unlisted in Boundaries crossed
 - Trigger: trip without trip_end, a day note after the last activity → poster period "1 May – 20 May" instead of "1 May – 12 May"
@@ -241,7 +241,7 @@ Envelope questions raised: the seconds-per-day steps, the 180 s cap and the 90 s
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (27558d4b)
 
 ### I1-3 — No test pins that the strict float seconds_per_day accepts a JSON integer (Flutter web sends 1.0 as 1)
 - Trigger: none found — pydantic v2 strict float accepts an int (checked in the test venv: `{"s": 1}` → 1.0)
@@ -251,3 +251,32 @@ Envelope questions raised: the seconds-per-day steps, the 180 s cap and the 90 s
 - Guard: —
 - Override: —
 - Outcome: rejected
+
+## Integrated review — round 2 — 2026-12-04, reviewed at 822e8872 (67561463..822e8872)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-03. Flagged to the owner: I2-1 and U6R1-3 share one S/local fix in `_fail`; an override to Fix now would start round 3 (the last before the cap).
+
+### I2-1 — Against an older server, Selection only from fullTripDeclined (or the error view) loops on consent for an encrypted trip
+- Trigger: store build against a server without U5, encrypted trip, decline the full-trip consent, choose Selection only → old server ignores days, 409 lists activities outside the selection; the client never sends them (D9), so every accept gets the same 409
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: the owner confirms envelope question (a), or a store build ships before the U5 server deploy; any report of repeated consent prompts on a selection video; whenever U6R1-3 is fixed (same change)
+- Guard: —
+- Override: —
+- Outcome: open
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | 10 s cards and budget | Sonnet | — | 1 | X3 (fixture length) → X1 → Opus (U1b) | no | — |
+| U1b | Route-clip fixtures for 10 s | Opus | X1 | 1 | — | yes | — |
+| U2 | One day rule (item_days, trip_span) client and server | Opus | S3 | 1 | — | yes | I1-2 |
+| U3 | Options, per-day timeline and pacing | Opus | S4 | 1 | — | yes | U5R1-1 |
+| U4 | Camera and overlay on rest days, tile budget | Opus | — (owner override from Sonnet) | 1 | — | yes | — |
+| U5 | API, renderer, bench, docs | Opus | S4 | 1 | — | yes | U5R1-1 |
+| U5g | Guard for U5R1-1 | Sonnet | — | 1 | — | yes | — |
+| U6 | Dialog: 10 s, Real-time, Full trip / Selection only | Opus | S5 | 1 | — | yes | U6R1-1, U6R1-2, U6R1-3, U6R1-4, U6R2-1, I1-1, I2-1 |
+| U6f | Fixes U6R1-1/2/4 | Opus | S5 | 1 | — | yes | U6R2-1 |
+| I1a | Fix I1-1 (consent order) | Opus | S5 | 1 | — | yes | I2-1 |
+| I1b | Record I1-2 (poster period) | Sonnet | — | 1 | — | yes | — |
