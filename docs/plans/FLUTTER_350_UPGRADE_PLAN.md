@@ -166,11 +166,23 @@ validation release, not local builds. Units whose acceptance needs CI say so.
 
 REVIEW.md defaults apply, with these additions:
 
-- **Build toolchain supply chain.** New trusted inputs: Flutter 3.50.1 from
-  its git tag, AGP 9.3.1 from Google's Maven repository, Gradle 9.5.0 from
-  services.gradle.org, material_ui from pub.dev. Every one is pinned to an
-  exact version (the pub lock file carries hashes). A floating version
-  anywhere is a finding. A compromised upstream release is out of envelope.
+- **Build toolchain supply chain.** New trusted inputs: Flutter 3.50.1, AGP
+  9.3.1 from Google's Maven repository, Gradle 9.5.0 from services.gradle.org,
+  material_ui from pub.dev. Every one is pinned to an exact version. A
+  floating version anywhere is a finding. A compromised upstream release is
+  out of envelope. What counts as pinned (owner decision, review round 1,
+  EQ1):
+  - **Flutter.** The test container uses the git tag; CI uses an exact
+    `flutter-version`, which `tests/test_ci_workflows.py` holds equal to the
+    tag. `subosito/flutter-action@v2` floats on its major tag, like every
+    action in this repo, and that convention is out of scope.
+  - **Pub packages.** Pinned by `pubspec.lock`, which carries exact versions
+    and hashes. A caret range in `pubspec.yaml` is not floating.
+    `--enforce-lockfile` in CI is a repo-wide change, out of scope.
+  - **Gradle distribution.** Pinned by version, and also by
+    `distributionSha256Sum` in the wrapper properties (U2).
+  - **AGP and other Maven artifacts.** Pinned by version only. Gradle
+    dependency verification is out of scope.
 - **Visual regressions are in scope.** The material_ui switch can change how
   a widget looks with no compile error (D6). A plausible path to a screen
   losing its theme, colours or fonts is a finding, even without a test that
@@ -334,7 +346,10 @@ None needs the owner before delivery.
   3. `gradle.properties`: `android.builtInKotlin=true`;
      `android.newDsl=true` (D4); rewrite the comment block above them to
      describe the current state and cite #665.
-  4. Wrapper: `gradle-9.5.0-all.zip`. Then update the two places that name
+  4. Wrapper: `gradle-9.5.0-all.zip`, with `distributionSha256Sum=` set to
+     the SHA-256 Gradle publishes for that exact zip (from
+     `https://services.gradle.org/distributions/gradle-9.5.0-all.zip.sha256`,
+     the `-all` file, not `-bin`) (EQ1). Then update the two places that name
      the wrapper's Gradle version (R1-5, owner override): the JDK comment in
      `run-android.ps1` (lines 88-89) and `docs/ANDROID.md` (line 32). Check
      `$JDK_MIN`/`$JDK_MAX` against the JDK range Gradle 9.5.0 runs on, from
@@ -342,7 +357,8 @@ None needs the owner before delivery.
      moved. Say what the matrix says in the report.
   5. `tests/test_android_release_config.py`: add tests that AGP in
      `settings.gradle.kts` is `9.x` and ≥ 9.3.1, no KGP plugin is declared in
-     either file, `android.builtInKotlin=true` is set, and the wrapper is
+     either file, `android.builtInKotlin=true` is set, the wrapper sets a 64-hex
+     `distributionSha256Sum`, and the wrapper is
      9.5.0 or later. Keep every existing test unchanged.
   6. Integration check (with U1 and U3 in, see Definition of done): the
      `android` CI job builds the debug APK. If it fails on `newDsl=true` in a

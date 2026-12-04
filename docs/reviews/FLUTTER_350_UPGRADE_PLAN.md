@@ -61,6 +61,6 @@ Envelope: the plan's `## Review envelope` section, plus REVIEW.md defaults
 
 ### Envelope questions (owner)
 - EQ1: do `material_ui: ^1.12.0` (exact only through pubspec.lock; CI runs `pub get` without `--enforce-lockfile`), a Gradle wrapper with no `distributionSha256Sum`, and Flutter in CI coming from `subosito/flutter-action@v2` rather than its git tag count as "floating" under the plan's supply-chain rule?
-  - Decision: pending (owner asked for elaboration).
+  - Decision (owner, 2026-12-04, after elaboration): (a) not floating: pubspec.lock pins exact versions and hashes, and --enforce-lockfile is repo-wide and out of scope; (b) U2 adds distributionSha256Sum to the wrapper, and Maven dependency verification is out of scope; (c) the Flutter version is exact (container tag; CI flutter-version held equal by a test), so the envelope wording is corrected and the action major-tag convention is out of scope.
 - EQ2: the in-place upgrade rule is F2-level, but only the owner's manual install checks `applicationId`/`versionCode` on the AGP 9 APK. Is that the intended gate, or should the envelope require an automated check on the built APK?
   - Decision (owner, 2026-12-04): add the automated check — U1 adds an `aapt2 dump badging` step that fails unless the package is com.traxjourney.app and versionCode equals the build number; the envelope now says so.
