@@ -92,3 +92,29 @@ Envelope: the plan's `## Review envelope` section, plus REVIEW.md defaults
 ## Round 3 — 2026-12-04, reviewed at a465ca89 (fixes since 8caa5b8e)
 
 No findings, no envelope questions. The review stops here (§6: a round with no Fix now decision).
+
+## Integrated review, round 1 — 2026-12-04, reviewed at 26187358 (3a9024d7..26187358, DELIVERY.md §5 point 2)
+
+Reviewer (Fable) read the infra diff (workflows, Dockerfile/README, Android Gradle files, pubspec.yaml, run-android.ps1, docs/ANDROID.md, Python tests) and the substantive client commits (c25d3a2c, efe063ac, c4643168) in full, and checked the mechanical commits (18547629 import rewrite, 9d17942c Dart 3.14 lint fixes) and pubspec.lock for behaviour changes. Owner decisions taken during delivery were given as settled context.
+
+No findings, no envelope questions. The review stops here (§6: a round with no Fix now decision).
+
+## Delivery
+
+Feature branch `feat/665-flutter-3.50`, cut from the plan head 87720fd0; draft PR #673. Unit worktrees were created by hand from the feature head (not `isolation: worktree`).
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Pin 3.50.1 in CI and the test container; AAB on validation; APK identity check | Opus | S3 | 1 | — | yes | R1-1, R1-4, R2-1 |
+| U2 | Android on AGP 9.3.1, Gradle 9.5.0, built-in Kotlin | Opus | S3 | 1 | — | yes | R1-5, R1-6 |
+| U3 | material_ui imports, Dart ^3.14 / Flutter >=3.50.1, packages within majors | Opus | S5 | 2 | attempt 1: environment (Docker crashed twice); attempt 2: 2 owner decisions | yes | R1-2, R2-2 |
+| U4 | MaterialUiCompatibilityBridge keeps third-party widgets on the app theme | Opus | S2 | 1 | owner decision (ignores) | yes | R1-3 |
+| U5 | D4 fallback: `android.newDsl=false` after the CI failure | Sonnet | — | 1 | — | yes | — |
+
+Notes:
+- **U3 attempt 1** escalated after two Docker engine crashes during `pub get`/`pub upgrade` on 3.50.1. Cause found by the orchestrator: Windows commit exhaustion (Resource-Exhaustion-Detector 2004; a 5.4 GB desktop app plus the 10 GB WSL VM), not Flutter. Owner fix: app closed, `.wslconfig` memory 10GB → 6GB, reboot. Attempt 2 ran with no crash.
+- **U3 owner decisions:** the `^3.14.0` constraint raised the language version and enabled 238 lint infos; owner approved `dart fix` for exactly unnecessary_underscores, use_null_aware_elements and prefer_initializing_formals, as its own commit (9d17942c). `project_facet_test.dart:141` matcher `throwsFlutterError` → `throwsStateError` (Flutter 3.50 ChangeNotifier from package:listen; with no binding, use after dispose throws StateError), owner-approved (efe063ac).
+- **U4 owner decision:** the bridge is deprecated by design in material_ui 1.12.0, so the plan's no-`ignore` convention could not hold; owner allowed exactly two `// ignore: deprecated_member_use` (bridge line, the test's SDK import). Removal tracked in #674.
+- **U5** was added during delivery: the `android` CI job failed with `newDsl=true` in android_file_picker 1.1.1 (`Extension of type 'LibraryExtension' does not exist`), so D4's fallback applied. Follow-up #675. Sonnet route: every S rule held.
+- **Verification:** the U1 and U2 verifications ran on general-purpose Sonnet agents given `verifier.md` verbatim, because the `.claude/` folder in the main checkout had been deleted mid-session (restored with `git restore`) and the harness lost the agent types until restart.
+- **Checks:** Flutter 3.50.1 in the test container: `flutter analyze` clean, 2,899 tests pass (verifier run). `tests/test_ci_workflows.py` + `tests/test_android_release_config.py` pass. The full server pytest could not run locally (Smart App Control blocks `_pillow_heif` in the new worktree's venv); it runs in CI. CI on wave 1: `flutter` (incl. the vendored google_sign_in_web browser test), `ios`, `image` green; `android` red on `newDsl=true` → U5.
