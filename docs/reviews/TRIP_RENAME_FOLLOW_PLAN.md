@@ -21,7 +21,7 @@ Envelope: plan §Review envelope (REVIEW.md defaults)
 - Revisit when: —
 - Guard: in AppScreen.didUpdateWidget, log old name, new name and notifier ref name when the name changes but notifier.ref?.name != widget.projectName
 - Override: —
-- Outcome: guard planned (U3 step 2)
+- Outcome: guard added (558ef01f)
 
 ### R1-3 — Notifier polls that captured the pre-rename ref stop silently
 - Trigger: owner with degraded routes renames and keeps working → degraded-route check returns early every tick, banner never appears; an in-flight segment/activity poll stops the same way
@@ -30,7 +30,7 @@ Envelope: plan §Review envelope (REVIEW.md defaults)
 - Revisit when: —
 - Guard: log the early return in _checkDegradedRouteUpgrade and the poll loop (project_notifier.dart:2708, :3253) when the refs share an owner but differ by name
 - Override: —
-- Outcome: guard planned (U2 step 3)
+- Outcome: guard added (d53a68d7, 6a606f56)
 
 ### R1-4 — D5's renamed-with-nothing-under-it branch has no reachable path
 - Trigger: theoretical — settings is only pushed from AppScreen; a cold start on its URL refuses the rename
@@ -81,7 +81,7 @@ Envelope question raised: D5's guards are client `debugPrint` lines with no path
 - Revisit when: "Project not found" on an own trip reported after a rename made while the sync/GPX dialog was open or during a manage/view toggle
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: deferred (owner approved)
 
 ## Unit review U2, round 1 — 2026-12-04, reviewed at d53a68d7 (DELIVERY.md §5 point 3)
 
@@ -92,7 +92,7 @@ Envelope question raised: D5's guards are client `debugPrint` lines with no path
 - Revisit when: #679's 404 reported again after two renames in a row, or U3's tests show the screen staying on the first name after a second rename
 - Guard: —
 - Override: user: Fix now — same family as R1-1/R2-2/R2-3; small fix in the same function
-- Outcome: open
+- Outcome: fixed (6a606f56)
 
 ### U2R1-2 — The R1-3 guard line reports "trip renamed" for an ordinary switch between two own trips
 - Trigger: owner refreshes an activity in own trip A, opens own trip B before the poll resolves → log says "trip renamed from A to B" though nothing was renamed
@@ -101,4 +101,25 @@ Envelope question raised: D5's guards are client `debugPrint` lines with no path
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (6a606f56)
+
+## Integrated diff review, round 1 — 2026-12-04, reviewed at 558ef01f
+
+### I1-1 — A dialog or page opened while the rename is in flight keeps the old name for its whole life
+- Trigger: owner saves a rename, leaves settings before the PUT answers, opens Create video (or Stats), the PUT answers, taps Create (or changes a tag) → request to the old name 404s; closing the dialog/page lets the screen follow and a retry works
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=M/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: a 404 from the video dialog or Stats page after a rename on a slow connection is reported, or #679's 404 is reported again from any screen opened while the rename was in flight
+- Guard: —
+- Override: —
+- Outcome: deferred (owner approved)
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Status cards can follow a trip to its new name (`retarget`) | Opus (user override; route was Sonnet) | — | 1 | — | yes | — |
+| U2 | Notifier records the rename and refuses a stale one | Opus | S5 | 2 | — | no (second pass for U2R1-1, U2R1-2) | R1-3, R2-1, U2R1-1, U2R1-2 |
+| U3 | Trip screen follows the recorded rename | Opus (user override) | — | 1 | — | yes | R1-1, R1-2, R2-2, R2-3, I1-1 |
+
+Checks at 558ef01f: `flutter analyze` clean; `flutter test` 2922 passed.
