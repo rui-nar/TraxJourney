@@ -257,7 +257,7 @@ void main() {
       }))
         ..setToken('jwt');
       return VideoRequestNotifier(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         activities: activities,
         client: client,
         reveal: reveal,
@@ -417,7 +417,7 @@ void main() {
       }))
         ..setToken('jwt');
       final n = VideoRequestNotifier(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         activities: activities,
         client: client,
         reveal: fakeReveal,
@@ -650,7 +650,7 @@ void main() {
     /// A notifier on a fake clock: every poll wait moves [t] on by the wait.
     VideoRequestNotifier notifier(
         Future<http.Response> Function(http.Request) handler,
-        {ProjectRef ref = const ProjectRef(name: 'Trip')}) {
+        {ProjectRef ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')}) {
       sent = [];
       t = DateTime.utc(2026, 9, 30, 12);
       final client = ApiClient(httpClient: MockClient((req) async {
@@ -710,13 +710,13 @@ void main() {
           return 'done';
         };
 
-    test('the request carries the length, camera, resolution, owner and the '
+    test('the request carries the length, camera, resolution, no owner (#681) and the '
         'consented geometry; the result is fetched', () async {
       late DateTime start;
       final n = notifier(
           server((at) => timed(start)(at),
               encrypted: true, resolutions: const [720, 1080]),
-          ref: const ProjectRef(name: 'Trip', ownerId: 5, role: 'editor'));
+          ref: const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 5, role: 'editor'));
       start = t;
       await n.loadPlan();
       expect(n.phase, VideoRequestPhase.consentNeeded);
@@ -730,7 +730,7 @@ void main() {
       await n.preview();
 
       final create = sent.singleWhere(isPreviewCreate);
-      expect(create.url.queryParameters['owner'], '5');
+      expect(create.url.queryParameters.containsKey('owner'), isFalse);
       expect(body(create)['length_s'], 30);
       expect(body(create)['camera'], 'fixed_strict');
       expect(body(create)['height'], 720);
@@ -740,7 +740,7 @@ void main() {
       expect(polls, isNotEmpty);
       for (final r in polls) {
         expect(r.url.path, startsWith('/api/projects/Trip/video/preview/9'));
-        expect(r.url.queryParameters['owner'], '5');
+        expect(r.url.queryParameters.containsKey('owner'), isFalse);
       }
       expect(polls.last.url.path, '/api/projects/Trip/video/preview/9/bytes');
       expect(n.previewPhase, VideoPreviewPhase.done);
@@ -1160,7 +1160,7 @@ void main() {
       }))
         ..setToken('jwt');
       final n = VideoRequestNotifier(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         activities: activities,
         client: client,
         wait: (_) => gate.future,
@@ -1252,7 +1252,7 @@ void main() {
       }))
         ..setToken('jwt');
       return VideoRequestNotifier(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         activities: activities,
         client: client,
         reveal: fakeReveal,

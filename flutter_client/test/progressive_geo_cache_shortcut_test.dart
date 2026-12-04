@@ -34,7 +34,7 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 Map<String, dynamic> _details() => {
       'name': 'Trip',

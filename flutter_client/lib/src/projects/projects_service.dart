@@ -17,12 +17,14 @@ class ProjectsService {
         as Map<String, dynamic>;
   }
 
-  Future<Map<String, dynamic>> get(String name) async {
-    return await api.get('/api/projects/$name') as Map<String, dynamic>;
+  /// The trip [tripId] names (#681: addressed by id, never by name).
+  Future<Map<String, dynamic>> get(String tripId) async {
+    return await api.get('/api/projects/${Uri.encodeComponent(tripId)}')
+        as Map<String, dynamic>;
   }
 
-  Future<void> delete(String name) async {
-    await api.delete('/api/projects/$name');
+  Future<void> delete(String tripId) async {
+    await api.delete('/api/projects/${Uri.encodeComponent(tripId)}');
   }
 
   Future<Map<String, dynamic>> importFile(File file) async {

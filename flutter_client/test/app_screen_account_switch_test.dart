@@ -4,7 +4,7 @@
 // #418):
 //
 //  - Across accounts. Two accounts' own trips of the same name, deep-linked,
-//    have equal refs: account B opening /app?project=Japan after A logged out
+//    have equal refs: account B opening /app?trip=Japan after A logged out
 //    reused A's notifier — A's whole trip, and A's filter. Now the account
 //    owns the notifier, through the same provider main.dart builds, and an
 //    account change clears it, for an explicit logout and a 401 alike.
@@ -41,7 +41,8 @@ const _day2 = '2024-04-02';
 class _Service extends ProjectService {
   @override
   Future<Map<String, dynamic>> getDetailsMeta(ProjectRef ref) async => {
-        'name': ref.name,
+        // The server names the trip; a URL-built ref has only its id (#681).
+        'name': ref.id,
         'activities': [
           {'id': 5, 'type': 'Hike', 'start_date_local': '${_day1}T08:00:00'},
         ],
@@ -138,7 +139,7 @@ String _restorableJwt(int sub) {
       '${seg({'sub': '$sub', 'exp': exp.millisecondsSinceEpoch ~/ 1000})}.sig';
 }
 
-String _japan() => '/app?project=${Uri.encodeComponent('Japan')}';
+String _japan() => '/app?trip=${Uri.encodeComponent('Japan')}';
 
 class _Harness {
   _Harness(this.tester, this.auth);
@@ -158,7 +159,7 @@ class _Harness {
         GoRoute(
           path: '/app',
           builder: (context, state) => AppScreen(
-              projectName: state.uri.queryParameters['project'] ?? ''),
+              tripId: state.uri.queryParameters['trip'] ?? ''),
         ),
         // Stands in for /login and for view mode: anything that unmounts
         // AppScreen, so the next /app is a genuine remount.
@@ -297,7 +298,7 @@ void main() {
     await h.go('/other');
     final view = ProjectNotifier(_Service());
     await tester.runAsync(() async {
-      await view.load(const ProjectRef(name: 'Japan'));
+      await view.load(const ProjectRef(id: 'Japan', name: 'Japan', role: 'owner'));
       view.setFilters(sleeping: {'Hotel'});
       await pumpEventQueue();
     });
@@ -331,7 +332,7 @@ void main() {
     await h.go('/other');
     final view = ProjectNotifier(_Service());
     await tester.runAsync(() async {
-      await view.load(const ProjectRef(name: 'Japan'));
+      await view.load(const ProjectRef(id: 'Japan', name: 'Japan', role: 'owner'));
       view.selectActivity(5);
       await pumpEventQueue();
     });

@@ -19,7 +19,8 @@ import 'package:traxjourney_client/src/projects/view_screen.dart';
 class _FakeProjectService extends ProjectService {
   @override
   Future<Map<String, dynamic>> getDetailsMeta(ProjectRef ref) async => {
-        'name': ref.name,
+        // The server names the trip; a URL-built ref has only its id (#681).
+        'name': ref.id,
         'activities': <dynamic>[],
         'items': <dynamic>[],
         'people': <dynamic>[],
@@ -72,7 +73,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: ChangeNotifierProvider<AuthNotifier>.value(
         value: auth,
-        child: const ViewScreen(projectName: 'Trip'),
+        child: const ViewScreen(tripId: 'Trip'),
       ),
     ));
     await tester.pump();
@@ -115,17 +116,17 @@ void main() {
     });
 
     final router = GoRouter(
-      initialLocation: '/view?project=${Uri.encodeComponent('Trip')}',
+      initialLocation: '/view?trip=${Uri.encodeComponent('Trip')}',
       routes: [
         GoRoute(
           path: '/view',
           builder: (context, state) => ViewScreen(
-              projectName: state.uri.queryParameters['project'] ?? ''),
+              tripId: state.uri.queryParameters['trip'] ?? ''),
         ),
         GoRoute(
           path: '/app',
           builder: (context, state) => AppScreen(
-              projectName: state.uri.queryParameters['project'] ?? ''),
+              tripId: state.uri.queryParameters['trip'] ?? ''),
         ),
       ],
     );

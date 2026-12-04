@@ -79,7 +79,7 @@ void main() {
         }));
 
     final notifier = ViewProjectNotifier();
-    await notifier.loadView(const ProjectRef(name: 'Trip'));
+    await notifier.loadView(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     // Let the background _loadFullGeoProgressively().whenComplete(
     // _loadElevationData) chain (fired unawaited from load()) settle.
     await Future<void>.delayed(const Duration(milliseconds: 100));

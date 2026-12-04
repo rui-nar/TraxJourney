@@ -29,7 +29,7 @@ import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 import 'package:traxjourney_client/src/projects/strava_import_screen.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 const _fast = Duration(milliseconds: 1);
 
 Map<String, dynamic> _activity({
@@ -258,7 +258,7 @@ void main() {
       final future = n.refreshActivity(111,
           pollInterval: const Duration(milliseconds: 20),
           pollTimeout: const Duration(seconds: 5));
-      n.ref = const ProjectRef(name: 'Other trip');
+      n.ref = const ProjectRef(id: 'Other trip', name: 'Other trip', role: 'owner');
       await future;
 
       expect(service.detailsCalls, 0, reason: 'no reload for a stale project');

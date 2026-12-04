@@ -19,7 +19,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 import '../../helpers/signed_in.dart';
 
 const _me = 3;
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 // Typed as decoded JSON is: the load decrypts memory text in place.
 Map<String, dynamic> _payload() => {

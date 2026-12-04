@@ -27,7 +27,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 
 import '../helpers/signed_in.dart';
 
-const _ref = ProjectRef(name: 'Japan');
+const _ref = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
 const _day1 = '2024-04-01';
 const _day2 = '2024-04-02';
 

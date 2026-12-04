@@ -14,7 +14,7 @@ import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/strava_import_notifier.dart';
 
-const _ref = ProjectRef(name: 'Trip 1');
+const _ref = ProjectRef(id: 'Trip 1', name: 'Trip 1', role: 'owner');
 
 final _quotaBody = jsonEncode({
   'detail': 'That would make this trip 27 days long, and your plan covers '

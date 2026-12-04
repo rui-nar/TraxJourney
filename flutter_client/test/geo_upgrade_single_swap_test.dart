@@ -19,7 +19,7 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 /// 24 activities: enough that the old batched reveal would have produced its
 /// full ~8 repaints (it capped batches at 8 regardless of trip size), so a

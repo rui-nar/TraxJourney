@@ -20,8 +20,8 @@ import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
-const _otherRef = ProjectRef(name: 'Other Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
+const _otherRef = ProjectRef(id: 'Other Trip', name: 'Other Trip', role: 'owner');
 
 Map<String, dynamic> _memoryItem(String id, List<String> photos) => {
       'item_type': 'memory',

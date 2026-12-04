@@ -24,15 +24,15 @@ String _unreadableSentence(int n) => n == 1
 const _kNoWorkerSentence = 'Photo upgrades are not available on this server right now.';
 
 class AlbumUpgradeScreen extends StatefulWidget {
-  final String projectName;
+  /// The trip's id, from the `?trip=` of the URL (issue #681 D4).
+  final String tripId;
 
-  /// Owning user's id for a project shared with the caller (issue #106);
-  /// null for one of the caller's own projects.
-  final int? ownerId;
+  const AlbumUpgradeScreen({super.key, required this.tripId});
 
-  const AlbumUpgradeScreen({super.key, required this.projectName, this.ownerId});
-
-  ProjectRef get projectRef => ProjectRef(name: projectName, ownerId: ownerId);
+  /// Addressing for [tripId]: owner and role unknown until the trip loads
+  /// (#681 D9b). The loads below prefer the ambient notifier's ref when it
+  /// holds this trip, so a known owner and role are kept (R3-3).
+  ProjectRef get projectRef => ProjectRef.fromUrl(tripId);
 
   @override
   State<AlbumUpgradeScreen> createState() => _AlbumUpgradeScreenState();
@@ -48,9 +48,9 @@ class _AlbumUpgradeScreenState extends State<AlbumUpgradeScreen> {
       final project = context.read<ProjectNotifier>();
       // Once the apply ends, reload the project so the new photos show.
       n.onApplyFinished = () {
-        if (mounted) project.load(widget.projectRef);
+        if (mounted) project.load(widget.projectRef.orKnown(project.ref));
       };
-      n.load(widget.projectRef,
+      n.load(widget.projectRef.orKnown(project.ref),
           tripStart: project.itemsFacet.tripStart, tripEnd: project.itemsFacet.tripEnd);
     });
   }
@@ -62,7 +62,7 @@ class _AlbumUpgradeScreenState extends State<AlbumUpgradeScreen> {
     final project = context.read<ProjectNotifier>();
     await context.push('/settings');
     if (!mounted) return;
-    await n.load(widget.projectRef,
+    await n.load(widget.projectRef.orKnown(project.ref),
         tripStart: project.itemsFacet.tripStart, tripEnd: project.itemsFacet.tripEnd);
   }
 

@@ -27,7 +27,7 @@ import 'package:traxjourney_client/src/crypto/e2ee_crypto.dart' show EncryptedFi
 import 'package:traxjourney_client/src/crypto/encryption_migration.dart';
 import 'package:traxjourney_client/src/crypto/encryption_service.dart';
 
-const _trip = ProjectRef(name: 'Trip');
+const _trip = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 const _polyline = '_p~iF~ps|U_ulLnnqC_mqNvxq`@';
 const _fullProfile = '{"distances_km":[0.0,1.0,2.0,3.0],"elevations_m":[10.0,20.0,30.0,40.0]}';
@@ -304,7 +304,7 @@ Future<CatchUpResult> _pass() {
 }
 
 /// A trip owned by user 7, where this user (1) is an editor.
-const _friendTrip = ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
+const _friendTrip = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor');
 
 /// One catch-up pass over the trip as [_friendTrip]'s editor.
 Future<CatchUpResult> _friendPass({ProjectRef ref = _friendTrip}) {
@@ -625,10 +625,11 @@ void main() {
         '/api/projects/Trip/activities/-5/track',
         '/api/projects/Trip/activities/-6/track',
       ]);
+      // Trip routes are addressed by the trip id alone (#681): no owner.
       expect([
         for (final r in _server.log)
           if (r.method == 'GET') r.url.queryParameters['owner']
-      ], ['7', '7']);
+      ], [null, null]);
       expect(result.written, 3);
       expect(result.unencryptable, 0,
           reason: 'nothing here is for this user to encrypt');
@@ -736,7 +737,7 @@ void main() {
       // The CAS could not name the trip: it would resolve one of my own.
       _server.activities[-5] = await _encrypted(_plainActivity('Ride with Ana'), _enc);
 
-      await _friendPass(ref: const ProjectRef(name: 'Trip', role: 'editor'));
+      await _friendPass(ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'editor'));
 
       expect(_server.log, isEmpty);
     });
@@ -747,7 +748,7 @@ void main() {
       final trip = CatchUpPayload.of(_server.meta());
 
       await _migration.encryptTrip(
-          const ProjectRef(name: 'Trip', ownerId: 7, role: 'viewer'), trip,
+          const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'viewer'), trip,
           role: 'viewer', lockVersion: 10);
 
       expect(_server.log, isEmpty);

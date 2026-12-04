@@ -14,7 +14,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 import '../../helpers/signed_in.dart';
 
 const _me = 3;
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 const _defaultColor = Color(0xFF6B7280);
 
 class _Service extends ProjectService {

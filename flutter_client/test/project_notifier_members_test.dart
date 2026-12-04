@@ -82,7 +82,7 @@ void main() {
   test('loadMembers populates members and notifies', () async {
     final svc = _FakeMembersService([_owner, _editor]);
     final n = _TestProjectNotifier(_FakeProjectService(), membersService: svc);
-    n.ref = const ProjectRef(name: 'Trip');
+    n.ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
     var notified = 0;
     n.addListener(() => notified++);
 
@@ -106,7 +106,7 @@ void main() {
       'both', () async {
     final svc = _FakeMembersService([_owner]);
     final n = _TestProjectNotifier(_FakeProjectService(), membersService: svc);
-    n.ref = const ProjectRef(name: 'Trip');
+    n.ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
     await n.createMemberInvite();
     expect(n.memberInviteToken, 'tok123');
@@ -124,7 +124,7 @@ void main() {
       () async {
     final svc = _FakeMembersService([_owner]);
     final n = _TestProjectNotifier(_FakeProjectService(), membersService: svc);
-    n.ref = const ProjectRef(name: 'Trip');
+    n.ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
     await n.createMemberInvite(role: 'viewer');
 
@@ -135,7 +135,7 @@ void main() {
   test('removeMember removes optimistically and calls the service', () async {
     final svc = _FakeMembersService([_owner, _editor]);
     final n = _TestProjectNotifier(_FakeProjectService(), membersService: svc);
-    n.ref = const ProjectRef(name: 'Trip');
+    n.ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
     await n.loadMembers();
 
     await n.removeMember(7);
@@ -148,7 +148,7 @@ void main() {
       () async {
     final svc = _FakeMembersService([_owner, _editor])..failRemove = true;
     final n = _TestProjectNotifier(_FakeProjectService(), membersService: svc);
-    n.ref = const ProjectRef(name: 'Trip');
+    n.ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
     await n.loadMembers();
 
     await expectLater(n.removeMember(7), throwsA(isA<ApiException>()));
@@ -159,11 +159,11 @@ void main() {
   test('load() resets members and invite token', () async {
     final svc = _FakeMembersService([_owner, _editor]);
     final n = _TestProjectNotifier(_FakeProjectService(), membersService: svc);
-    n.ref = const ProjectRef(name: 'Trip');
+    n.ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
     await n.loadMembers();
     await n.createMemberInvite();
 
-    await n.load(const ProjectRef(name: 'Other'));
+    await n.load(const ProjectRef(id: 'Other', name: 'Other', role: 'owner'));
 
     expect(n.members, isEmpty);
     expect(n.memberInviteToken, isNull);
@@ -172,7 +172,7 @@ void main() {
   test('clear() resets members and invite token', () async {
     final svc = _FakeMembersService([_owner]);
     final n = _TestProjectNotifier(_FakeProjectService(), membersService: svc);
-    n.ref = const ProjectRef(name: 'Trip');
+    n.ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
     await n.loadMembers();
     await n.createMemberInvite();
 

@@ -154,13 +154,12 @@ Future<_Harness> _pumpTrip(WidgetTester tester) async {
   });
   final notifier = _CountingProjectNotifier(_FakeProjectService());
   final router = GoRouter(
-    initialLocation: '/app?project=Trip',
+    initialLocation: '/app?trip=Trip',
     routes: [
       GoRoute(
         path: '/app',
         builder: (context, state) => AppScreen(
-          projectName: state.uri.queryParameters['project'] ?? '',
-          ownerId: int.tryParse(state.uri.queryParameters['owner'] ?? ''),
+          tripId: state.uri.queryParameters['trip'] ?? '',
         ),
       ),
       GoRoute(
@@ -287,7 +286,7 @@ void main() {
     expect(find.byType(_SettingsStub), findsOneWidget);
 
     // No push future completes: the page list just changes under it.
-    h.router.go('/app?project=Trip');
+    h.router.go('/app?trip=Trip');
     await _frames(tester);
 
     expect(h.location.path, '/app');

@@ -17,8 +17,8 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _trip = ProjectRef(name: 'Trip');
-const _other = ProjectRef(name: 'B');
+const _trip = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
+const _other = ProjectRef(id: 'B', name: 'B', role: 'owner');
 
 /// Names the server refuses as taken.
 const _taken = 'Taken';
@@ -83,7 +83,7 @@ void main() {
     expect(await n.renameProject('Alps'), 'Alps');
 
     expect(n.pendingRenameFrom, _trip);
-    expect(n.takeRename(_trip), const ProjectRef(name: 'Alps'));
+    expect(n.takeRename(_trip), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
     expect(n.pendingRenameFrom, isNull);
     expect(n.takeRename(_trip), isNull);
   });
@@ -94,10 +94,10 @@ void main() {
 
     expect(n.takeRename(_other), isNull);
     // Same name, another owner: not the renamed trip either.
-    expect(n.takeRename(const ProjectRef(name: 'Trip', ownerId: 7)), isNull);
+    expect(n.takeRename(const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'owner')), isNull);
 
     expect(n.pendingRenameFrom, _trip);
-    expect(n.takeRename(_trip), const ProjectRef(name: 'Alps'));
+    expect(n.takeRename(_trip), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
   });
 
   test('a second rename before the first is taken keeps the first origin '
@@ -108,8 +108,8 @@ void main() {
 
     expect(n.projectName, 'Beta');
     expect(n.pendingRenameFrom, _trip);
-    expect(n.takeRename(const ProjectRef(name: 'Alps')), isNull);
-    expect(n.takeRename(_trip), const ProjectRef(name: 'Beta'));
+    expect(n.takeRename(const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner')), isNull);
+    expect(n.takeRename(_trip), const ProjectRef(id: 'Beta', name: 'Beta', role: 'owner'));
   });
 
   test('a refused rename records nothing', () async {
@@ -127,7 +127,7 @@ void main() {
     final n = notifier();
     await n.renameProject('Alps');
 
-    await n.load(const ProjectRef(name: 'Alps'));
+    await n.load(const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
 
     expect(n.pendingRenameFrom, isNull);
     expect(n.takeRename(_trip), isNull);
@@ -198,7 +198,7 @@ void main() {
 
       await n.checkDegradedRouteUpgrade(_trip);
       // The trip screen follows the rename with a load under the new name.
-      await n.load(const ProjectRef(name: 'Alps'));
+      await n.load(const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
       await n.checkDegradedRouteUpgrade(_trip);
 
       expect(logged, hasLength(2));
@@ -241,7 +241,7 @@ void main() {
       // Neither the renamed trip under another one, nor another trip under
       // the renamed one.
       await n.checkDegradedRouteUpgrade(_trip);
-      n.ref = const ProjectRef(name: 'Alps');
+      n.ref = const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner');
       await n.checkDegradedRouteUpgrade(_other);
 
       expect(logged, isEmpty);

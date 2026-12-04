@@ -53,8 +53,9 @@ void main() {
       'renders My Trips and Shared With Me as separate sections, with the '
       "owner's name shown on the shared tile", (tester) async {
     final notifier = await _loadedNotifier([
-      {'name': 'Own Trip', 'filename': 'own.traxj', 'role': 'owner'},
+      {'trip_id': 'Own Trip', 'name': 'Own Trip', 'filename': 'own.traxj', 'role': 'owner'},
       {
+        'trip_id': 'Friend Trip',
         'name': 'Friend Trip',
         'filename': 'friend.traxj',
         'owner_id': 7,
@@ -82,7 +83,7 @@ void main() {
   testWidgets('Shared With Me is hidden entirely when nothing is shared',
       (tester) async {
     final notifier = await _loadedNotifier([
-      {'name': 'Own Trip', 'filename': 'own.traxj', 'role': 'owner'},
+      {'trip_id': 'Own Trip', 'name': 'Own Trip', 'filename': 'own.traxj', 'role': 'owner'},
     ]);
 
     await tester.pumpWidget(_harness(notifier));
@@ -96,7 +97,7 @@ void main() {
       'backward compat: entries with no owner_id/role (older server) are '
       'all treated as My Trips', (tester) async {
     final notifier = await _loadedNotifier([
-      {'name': 'Legacy Trip', 'filename': 'legacy.traxj'},
+      {'trip_id': 'Legacy Trip', 'name': 'Legacy Trip', 'filename': 'legacy.traxj'},
     ]);
 
     await tester.pumpWidget(_harness(notifier));

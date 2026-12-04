@@ -20,10 +20,10 @@ import 'package:flutter_map/flutter_map.dart'
 bool shouldSyncViewport(MapEvent event) =>
     event is! MapEventNonRotatedSizeChange;
 
-/// Builds the `/app` or `/view` route location for [projectName] with the
-/// given camera position encoded as query params. No live `MapController`
-/// required, so this is independently unit-testable. [ownerId] (issue #106)
-/// is included so a reload of a shared project's URL still resolves it.
+/// Builds the `/app` or `/view` route location for [tripId] with the given
+/// camera position encoded as query params. No live `MapController`
+/// required, so this is independently unit-testable. The trip id alone
+/// addresses the trip (#681 D4), for its owner and for every member.
 ///
 /// [lat]/[lng]/[zoom] are optional: pass all three when a camera position
 /// was actually available, or omit them (e.g. the map hasn't attached yet —
@@ -31,13 +31,11 @@ bool shouldSyncViewport(MapEvent event) =>
 /// destination screen falls back to its default center/fit-bounds.
 String viewportSyncPath({
   required String basePath,
-  required String projectName,
-  int? ownerId,
+  required String tripId,
   double? lat,
   double? lng,
   double? zoom,
 }) {
-  return '$basePath?project=${Uri.encodeComponent(projectName)}'
-      '${ownerId != null ? '&owner=$ownerId' : ''}'
+  return '$basePath?trip=${Uri.encodeComponent(tripId)}'
       '${lat != null && lng != null && zoom != null ? '&lat=$lat&lng=$lng&zoom=$zoom' : ''}';
 }

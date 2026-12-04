@@ -35,8 +35,8 @@ import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 import 'package:traxjourney_client/src/projects/sync_import_notifier.dart';
 
-const _ownTrip = ProjectRef(name: 'Trip');
-const _companionTrip = ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
+const _ownTrip = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
+const _companionTrip = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor');
 
 /// Every content request the app sent (encryption endpoints excluded).
 final List<http.Request> _sent = [];
@@ -338,7 +338,7 @@ void main() {
     test('ownership comes from the session, not the ref\'s default role', () async {
       await _unlock();
       // A URL-built ref: owner id set, role left at its "owner" default.
-      const urlRef = ProjectRef(name: 'Trip', ownerId: 7);
+      const urlRef = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'owner');
 
       api.setToken(_jwt(sub: 8));
       await importer().importSelected(urlRef);

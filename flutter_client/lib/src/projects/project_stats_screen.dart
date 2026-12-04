@@ -5,7 +5,6 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
-import '../auth/auth_notifier.dart';
 import '../core/project_ref.dart';
 import 'project_notifier.dart';
 import 'project_service.dart';
@@ -168,11 +167,14 @@ class _CountRow extends StatelessWidget {
 // ── Screen ────────────────────────────────────────────────────────────────────
 
 class ProjectStatsScreen extends StatefulWidget {
-  final String projectName;
+  /// The trip's id, from the `?trip=` of the /stats URL (issue #681 D4).
+  /// Unused by the shared-project view, whose [service] ignores the ref.
+  final String tripId;
 
-  /// Owning user's id for a project shared with the caller (issue #106);
-  /// null for one of the caller's own projects.
-  final int? ownerId;
+  /// The trip's name, given only by the shared-project view. The /stats
+  /// route reads it from the ambient ProjectNotifier: its URL carries only
+  /// the id.
+  final String? projectName;
   final ProjectService? service;
 
   /// Explicit override, used only by the public/anonymous shared-project view
@@ -186,15 +188,16 @@ class ProjectStatsScreen extends StatefulWidget {
 
   const ProjectStatsScreen({
     super.key,
-    required this.projectName,
-    this.ownerId,
+    this.tripId = '',
+    this.projectName,
     this.availableTags,
     this.sleepingOptionGroups,
     this.service,
   });
 
-  /// Addressing for [projectName]/[ownerId] — issue #106.
-  ProjectRef get projectRef => ProjectRef(name: projectName, ownerId: ownerId);
+  /// Addressing for [tripId]: owner and role unknown until the trip loads
+  /// (#681 D9b).
+  ProjectRef get projectRef => ProjectRef.fromUrl(tripId);
 
   @override
   State<ProjectStatsScreen> createState() => _ProjectStatsScreenState();
@@ -219,20 +222,12 @@ class _ProjectStatsScreenState extends State<ProjectStatsScreen> {
       // (like AppScreen) since load() calls notifyListeners() synchronously
       // before its first await, which would otherwise fire mid-build here.
       final notifier = context.read<ProjectNotifier>();
-      // Compare/load with the role resolved against the signed-in user —
-      // the notifier's ref carries the resolved role (issue #106), while the
-      // URL-derived widget.projectRef defaults to "owner".
-      String? selfId;
-      try {
-        selfId = context.read<AuthNotifier>().user?.id;
-      } on ProviderNotFoundException {
-        // No AuthNotifier in the tree (tests) — own-project refs resolve the
-        // same either way.
-      }
-      final target = widget.projectRef.resolveRoleFor(selfId);
-      if (notifier.ref != target) {
+      // Refs are equal by trip id (#681 D9): a notifier holding this trip
+      // keeps its known owner and role. Otherwise the URL-derived ref loads,
+      // least-privileged until the server says (D9b).
+      if (notifier.ref != widget.projectRef) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) context.read<ProjectNotifier>().load(target);
+          if (mounted) context.read<ProjectNotifier>().load(widget.projectRef);
         });
       }
       _tagOptions = List.of(notifier.itemsFacet.availableTags);
@@ -255,8 +250,13 @@ class _ProjectStatsScreenState extends State<ProjectStatsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // The /stats URL carries only the id (#681 D4): the name is the ambient
+    // notifier's, once it holds this trip.
+    final name = widget.projectName ??
+        context.select<ProjectNotifier, String>(
+            (n) => widget.projectRef.orKnown(n.ref).name);
     return Scaffold(
-      appBar: AppBar(title: Text('${widget.projectName} — Statistics')),
+      appBar: AppBar(title: Text('$name — Statistics')),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -322,7 +322,7 @@ class _ProjectStatsScreenState extends State<ProjectStatsScreen> {
                 if (given != null) {
                   return _StatsBody(
                     stats: s,
-                    projectName: widget.projectName,
+                    projectName: name,
                     sleepingOptionGroups: given,
                   );
                 }
@@ -335,7 +335,7 @@ class _ProjectStatsScreenState extends State<ProjectStatsScreen> {
                   listenable: notifier.itemsFacet,
                   builder: (_, _) => _StatsBody(
                     stats: s,
-                    projectName: widget.projectName,
+                    projectName: name,
                     sleepingOptionGroups:
                         notifier.itemsFacet.sleepingOptionGroups,
                   ),

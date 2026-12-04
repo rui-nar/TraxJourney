@@ -33,8 +33,8 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ownTrip = ProjectRef(name: 'Trip');
-const _companionTrip = ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
+const _ownTrip = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
+const _companionTrip = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor');
 
 const _polyline = '_p~iF~ps|U_ulLnnqC_mqNvxq`@';
 const _fullProfile = '{"distances_km":[0.0,1.0,2.0,3.0],"elevations_m":[10.0,20.0,30.0,40.0]}';

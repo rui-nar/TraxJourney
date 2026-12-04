@@ -1,25 +1,24 @@
-// Unit tests for ProjectRef (issue #106 — travel companion): URL building
-// (?owner= injection), route params, JSON round-trip, and the
-// ProjectListEntry extension that reads role/owner_id/owner_name off a raw
-// `/api/projects/` list entry — including backward compatibility with an
-// older server that doesn't send those fields at all.
+// Unit tests for ProjectRef (issue #106 — travel companion; issue #681 — a
+// trip is addressed by its permanent id): URL building, route params, JSON
+// round-trip, equality by id, the unknown owner/role of a URL-built ref, and
+// the ProjectListEntry extension that reads a raw `/api/projects/` entry.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 
 void main() {
-  group('ProjectRef.isOwn / capability getters', () {
-    test('an ownerId-null ref is own, regardless of role', () {
-      const ref = ProjectRef(name: 'Trip');
+  group('ProjectRef capability getters', () {
+    test('an owner ref is own and may do everything', () {
+      const ref = ProjectRef(id: 'abc', name: 'Trip', role: 'owner');
       expect(ref.isOwn, isTrue);
-      expect(ref.isOwner, isTrue); // role defaults to "owner"
+      expect(ref.isOwner, isTrue);
       expect(ref.canManageTrip, isTrue);
       expect(ref.canEditContent, isTrue);
       expect(ref.isViewer, isFalse);
     });
 
-    test('a ref with ownerId set is not own', () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
+    test('an editor ref is not own', () {
+      const ref = ProjectRef(id: 'abc', name: 'Trip', ownerId: 7, role: 'editor');
       expect(ref.isOwn, isFalse);
       expect(ref.isOwner, isFalse);
       expect(ref.canEditContent, isTrue);
@@ -27,7 +26,7 @@ void main() {
     });
 
     test('viewer: read-only — no edit or manage capability', () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 7, role: 'viewer');
+      const ref = ProjectRef(id: 'abc', name: 'Trip', ownerId: 7, role: 'viewer');
       expect(ref.isViewer, isTrue);
       expect(ref.canEditContent, isFalse);
       expect(ref.canManageTrip, isFalse);
@@ -36,125 +35,179 @@ void main() {
 
     test('co-owner: can edit content and manage the trip, but is not owner',
         () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 7, role: 'co-owner');
+      const ref =
+          ProjectRef(id: 'abc', name: 'Trip', ownerId: 7, role: 'co-owner');
       expect(ref.isViewer, isFalse);
       expect(ref.canEditContent, isTrue);
       expect(ref.canManageTrip, isTrue);
       expect(ref.isOwner, isFalse);
     });
 
-    test('an unrecognized role string is treated as the lowest tier', () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 7, role: 'bogus');
+    test('an unrecognized role string is treated as below every tier', () {
+      const ref = ProjectRef(id: 'abc', name: 'Trip', ownerId: 7, role: 'bogus');
       expect(ref.canEditContent, isFalse);
       expect(ref.canManageTrip, isFalse);
       expect(ref.isOwner, isFalse);
     });
   });
 
-  group('ProjectRef.withOwner', () {
-    test('own project: URL is returned unchanged', () {
-      const ref = ProjectRef(name: 'Trip');
-      expect(ref.withOwner('/api/projects/Trip'), '/api/projects/Trip');
+  // #681 D9b: the URL carries only the id, so a ref built from it knows
+  // neither its owner nor the caller's role — and that is not "own".
+  group('ProjectRef.fromUrl (owner and role unknown)', () {
+    test('is not own and grants no edit or manage permission', () {
+      const ref = ProjectRef.fromUrl('abc');
+      expect(ref.isRoleKnown, isFalse);
+      expect(ref.ownerId, isNull);
+      expect(ref.isOwn, isFalse);
+      expect(ref.isOwner, isFalse);
+      expect(ref.canEditContent, isFalse);
+      expect(ref.canManageTrip, isFalse);
     });
 
-    test('shared project, no existing query: appends ?owner=<id>', () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
-      expect(ref.withOwner('/api/projects/Trip'), '/api/projects/Trip?owner=7');
+    test('a ref built without a role is unknown too, not owner', () {
+      const ref = ProjectRef(id: 'abc', name: 'Trip');
+      expect(ref.isRoleKnown, isFalse);
+      expect(ref.isOwn, isFalse);
+      expect(ref.canEditContent, isFalse);
     });
 
-    test('shared project, existing query: appends &owner=<id>', () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
-      expect(ref.withOwner('/api/projects/Trip/stats?tags=x'),
-          '/api/projects/Trip/stats?tags=x&owner=7');
+    test('becomes known once the server gives the role', () {
+      final ref = const ProjectRef.fromUrl('abc')
+          .copyWith(name: 'Trip', ownerId: 7, role: 'editor');
+      expect(ref.isRoleKnown, isTrue);
+      expect(ref.canEditContent, isTrue);
+      expect(ref.canManageTrip, isFalse);
+      expect(ref.id, 'abc');
+    });
+
+    test('still addresses the trip by its id', () {
+      expect(const ProjectRef.fromUrl('abc').path('/meta'),
+          '/api/projects/abc/meta');
     });
   });
 
   group('ProjectRef.path', () {
-    test('own project: no owner query, name is URL-encoded', () {
-      const ref = ProjectRef(name: 'Trip A');
-      expect(ref.path(), '/api/projects/Trip%20A');
-      expect(ref.path('/meta'), '/api/projects/Trip%20A/meta');
+    test('builds /api/projects/<id>, never the name, and encodes the id', () {
+      const ref = ProjectRef(id: 'a b', name: 'Trip A', role: 'owner');
+      expect(ref.path(), '/api/projects/a%20b');
+      expect(ref.path('/meta'), '/api/projects/a%20b/meta');
     });
 
-    test('shared project: appends ?owner=<id> after the suffix', () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 42, role: 'editor');
-      expect(ref.path('/segments'), '/api/projects/Trip/segments?owner=42');
-    });
-
-    test('shared project with a suffix that already has a query string', () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 42, role: 'editor');
+    test('a shared trip carries no owner param', () {
+      const ref =
+          ProjectRef(id: 'abc', name: 'Trip', ownerId: 42, role: 'editor');
+      expect(ref.path('/segments'), '/api/projects/abc/segments');
       expect(ref.path('/stats?tags=norway'),
-          '/api/projects/Trip/stats?tags=norway&owner=42');
+          '/api/projects/abc/stats?tags=norway');
+    });
+  });
+
+  group('ProjectRef.withOwner (kept for the bodies U4 converts)', () {
+    test('owner unknown: URL is returned unchanged', () {
+      expect(const ProjectRef.fromUrl('abc').withOwner('/api/memories/'),
+          '/api/memories/');
+    });
+
+    test('owner known: appends ?owner=<id> or &owner=<id>', () {
+      const ref = ProjectRef(id: 'abc', name: 'Trip', ownerId: 7, role: 'editor');
+      expect(ref.withOwner('/api/memories/'), '/api/memories/?owner=7');
+      expect(ref.withOwner('/api/geo/project?x=1'),
+          '/api/geo/project?x=1&owner=7');
     });
   });
 
   group('ProjectRef.routeParams', () {
-    test('own project: only project param', () {
-      const ref = ProjectRef(name: 'Trip');
-      expect(ref.routeParams, {'project': 'Trip'});
-    });
-
-    test('shared project: project + owner params', () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 42, role: 'editor');
-      expect(ref.routeParams, {'project': 'Trip', 'owner': '42'});
+    test('carries the trip id only, own or shared', () {
+      expect(const ProjectRef(id: 'abc', name: 'Trip', role: 'owner')
+          .routeParams, {'trip': 'abc'});
+      expect(
+          const ProjectRef(id: 'abc', name: 'Trip', ownerId: 42, role: 'editor')
+              .routeParams,
+          {'trip': 'abc'});
     });
   });
 
-  group('ProjectRef JSON round-trip', () {
-    test('own project', () {
-      const ref = ProjectRef(name: 'Trip');
-      expect(ProjectRef.fromJson(ref.toJson()), ref);
+  group('ProjectRef JSON', () {
+    test('round-trips id, name, owner and role', () {
+      const ref =
+          ProjectRef(id: 'abc', name: 'Trip', ownerId: 42, role: 'editor');
+      final back = ProjectRef.fromJson(ref.toJson());
+      expect(back, ref);
+      expect(back.name, 'Trip');
+      expect(back.ownerId, 42);
+      expect(back.role, 'editor');
     });
 
-    test('shared project (owner + role preserved)', () {
-      const ref = ProjectRef(name: 'Trip', ownerId: 42, role: 'editor');
-      expect(ProjectRef.fromJson(ref.toJson()), ref);
+    test('an unknown role round-trips as unknown', () {
+      final back = ProjectRef.fromJson(const ProjectRef.fromUrl('abc').toJson());
+      expect(back.isRoleKnown, isFalse);
     });
 
-    test('fromJson defaults role to "owner" when absent', () {
-      final ref = ProjectRef.fromJson({'name': 'Trip'});
+    // #681 D3: a value a build from before trip ids stored is dropped.
+    test('tryFromJson returns null without an id', () {
+      expect(ProjectRef.tryFromJson({'name': 'Trip', 'role': 'owner'}), isNull);
+      expect(ProjectRef.tryFromJson({'id': '', 'name': 'Trip'}), isNull);
+      expect(ProjectRef.tryFromJson({'id': 7, 'name': 'Trip'}), isNull);
+    });
+
+    test('fromJson throws FormatException without an id', () {
+      expect(() => ProjectRef.fromJson({'name': 'Trip', 'role': 'owner'}),
+          throwsFormatException);
+    });
+  });
+
+  group('ProjectRef equality (#681 D9: by id only)', () {
+    test('same id is equal, whatever the name, owner or role', () {
+      const a = ProjectRef(id: 'abc', name: 'Old name', role: 'owner');
+      const b = ProjectRef(id: 'abc', name: 'New name', ownerId: 1, role: 'editor');
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
+      expect(const ProjectRef.fromUrl('abc'), a);
+    });
+
+    test('a different id is unequal, even with the same name and owner', () {
+      expect(const ProjectRef(id: 'abc', name: 'Trip', ownerId: 1),
+          isNot(const ProjectRef(id: 'def', name: 'Trip', ownerId: 1)));
+    });
+  });
+
+  group('ProjectRef.orKnown', () {
+    test('takes the known ref for the same trip', () {
+      const known = ProjectRef(id: 'abc', name: 'Trip', ownerId: 7, role: 'owner');
+      final ref = const ProjectRef.fromUrl('abc').orKnown(known);
       expect(ref.role, 'owner');
-      expect(ref.ownerId, isNull);
-    });
-  });
-
-  group('ProjectRef equality', () {
-    test('two refs with the same fields are equal', () {
-      expect(const ProjectRef(name: 'Trip', ownerId: 1, role: 'editor'),
-          const ProjectRef(name: 'Trip', ownerId: 1, role: 'editor'));
+      expect(ref.name, 'Trip');
     });
 
-    test('differing ownerId makes refs unequal', () {
-      expect(const ProjectRef(name: 'Trip', ownerId: 1),
-          isNot(const ProjectRef(name: 'Trip', ownerId: 2)));
+    test('keeps itself for another trip, or none', () {
+      const other = ProjectRef(id: 'def', name: 'Other', role: 'owner');
+      expect(const ProjectRef.fromUrl('abc').orKnown(other).isRoleKnown, isFalse);
+      expect(const ProjectRef.fromUrl('abc').orKnown(null).isRoleKnown, isFalse);
     });
   });
 
   group('ProjectListEntry (raw /api/projects/ list entry parsing)', () {
-    test('parses owner_id/owner_name/role from a full entry', () {
+    test('parses trip_id/owner_id/owner_name/role from a full entry', () {
       final entry = {
+        'trip_id': 'abc',
         'name': 'Trip',
         'filename': 'trip.traxj',
         'owner_id': 7,
         'owner_name': 'Alice',
         'role': 'editor',
       };
-      expect(entry.ref, const ProjectRef(name: 'Trip', ownerId: 7, role: 'editor'));
+      final ref = entry.ref;
+      expect(ref, const ProjectRef.fromUrl('abc'));
+      expect(ref.name, 'Trip');
+      expect(ref.ownerId, 7);
+      expect(ref.role, 'editor');
       expect(entry.ownerName, 'Alice');
       expect(entry.isSharedWithMe, isTrue);
     });
 
-    test('an owned entry (role: owner) is not "shared with me"', () {
-      final entry = {'name': 'Trip', 'owner_id': null, 'role': 'owner'};
-      expect(entry.ref, const ProjectRef(name: 'Trip'));
-      expect(entry.isSharedWithMe, isFalse);
-    });
-
-    test('backward compat: older server with no owner_id/owner_name/role '
-        'defaults to an own, role-owner ref', () {
-      final entry = {'name': 'Trip', 'filename': 'trip.traxj'};
-      expect(entry.ref, const ProjectRef(name: 'Trip'));
-      expect(entry.ownerName, isNull);
+    test('an owned entry (role: owner) is own, not "shared with me"', () {
+      final entry = {'trip_id': 'abc', 'name': 'Trip', 'owner_id': 1, 'role': 'owner'};
+      expect(entry.ref.isOwn, isTrue);
       expect(entry.isSharedWithMe, isFalse);
     });
 
@@ -162,12 +215,12 @@ void main() {
     // which miscategorized viewer/co-owner entries as "My Trips" instead of
     // "Shared With Me" once those roles existed.
     test('a viewer entry is "shared with me"', () {
-      final entry = {'name': 'Trip', 'owner_id': 7, 'role': 'viewer'};
+      final entry = {'trip_id': 'abc', 'name': 'Trip', 'owner_id': 7, 'role': 'viewer'};
       expect(entry.isSharedWithMe, isTrue);
     });
 
     test('a co-owner entry is "shared with me"', () {
-      final entry = {'name': 'Trip', 'owner_id': 7, 'role': 'co-owner'};
+      final entry = {'trip_id': 'abc', 'name': 'Trip', 'owner_id': 7, 'role': 'co-owner'};
       expect(entry.isSharedWithMe, isTrue);
     });
   });

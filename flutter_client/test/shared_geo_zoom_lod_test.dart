@@ -24,7 +24,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 import 'package:traxjourney_client/src/shared/shared_project_screen.dart';
 
 const _token = 'tok123';
-const _ref = ProjectRef(name: _token);
+const _ref = ProjectRef(id: _token, name: _token, role: 'owner');
 
 http.Response _json(Map<String, dynamic> body) =>
     http.Response(jsonEncode(body), 200);
@@ -232,7 +232,7 @@ void main() {
       ..setMapZoom(9)
       ..zoomRefetchDebounce = const Duration(milliseconds: 10);
 
-    await n.load(const ProjectRef(name: 'Trip', ownerId: 7, role: 'editor'));
+    await n.load(const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor'));
     expect(await _waitFor(() => _pointsOf(n) == 9), isTrue);
 
     n.setMapZoom(15);

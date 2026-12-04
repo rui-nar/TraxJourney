@@ -53,7 +53,7 @@ void main() {
       },
     );
 
-    await n.start(ref: const ProjectRef(name: 'Trip'), jobId: 4);
+    await n.start(ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), jobId: 4);
     expect(n.state, VideoCardState.rendering);
     await pumpEventQueue(times: 20);
     expect(n.state, VideoCardState.done);
@@ -77,7 +77,7 @@ void main() {
       final client = ApiClient(httpClient: MockClient((_) async =>
           _json(200, {'status': status, 'progress': 0.0})));
       final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
-      await n.start(ref: const ProjectRef(name: 'Trip'), jobId: 1);
+      await n.start(ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), jobId: 1);
       await pumpEventQueue(times: 10);
       expect(n.state, want);
       n.dispose();
@@ -86,13 +86,13 @@ void main() {
 
   test('resume picks a running job back up', () async {
     SharedPreferences.setMockInitialValues({
-      'video_job_pending': jsonEncode({'name': 'Trip', 'jobId': 9}),
+      'video_job_pending': jsonEncode({'id': 'Trip', 'name': 'Trip', 'jobId': 9}),
     });
     final client = ApiClient(httpClient: MockClient((_) async =>
         _json(200, {'status': 'running', 'progress': 0.25})));
     final n = VideoStatusNotifier(
         client: client, pollInterval: const Duration(hours: 1));
-    await n.resume(const ProjectRef(name: 'Trip'));
+    await n.resume(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     expect(n.state, VideoCardState.rendering);
     expect(n.progress, 0.25);
     n.dispose();
@@ -109,9 +109,9 @@ void main() {
         ..setToken('jwt');
       final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
 
-      await n.start(ref: const ProjectRef(name: 'Trip'), jobId: 4);
+      await n.start(ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), jobId: 4);
       await n.retarget(
-          const ProjectRef(name: 'Trip'), const ProjectRef(name: 'Alps'));
+          const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
       paths.clear();
       await pumpEventQueue(times: 10);
       expect(paths, isNotEmpty);
@@ -125,7 +125,7 @@ void main() {
       expect(saved['jobId'], 4);
       final resumed = VideoStatusNotifier(
           client: client, pollInterval: const Duration(hours: 1));
-      await resumed.resume(const ProjectRef(name: 'Alps'));
+      await resumed.resume(const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
       expect(resumed.state, VideoCardState.rendering);
       resumed.dispose();
     });
@@ -139,9 +139,9 @@ void main() {
         ..setToken('jwt');
       final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
 
-      await n.start(ref: const ProjectRef(name: 'Other'), jobId: 5);
+      await n.start(ref: const ProjectRef(id: 'Other', name: 'Other', role: 'owner'), jobId: 5);
       await n.retarget(
-          const ProjectRef(name: 'Trip'), const ProjectRef(name: 'Alps'));
+          const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
       paths.clear();
       await pumpEventQueue(times: 10);
       expect(paths.toSet(), {'/api/projects/Other/video/5'});
@@ -163,7 +163,7 @@ void main() {
       final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
 
       await n.retarget(
-          const ProjectRef(name: 'Trip'), const ProjectRef(name: 'Alps'));
+          const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
       await pumpEventQueue(times: 10);
       expect(n.state, VideoCardState.hidden);
       expect(calls, 0);

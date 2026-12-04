@@ -18,7 +18,8 @@ class _ThrowingService extends ProjectsService {
 
 class _OkService extends ProjectsService {
   @override
-  Future<Map<String, dynamic>> create(String name) async => {'name': name};
+  Future<Map<String, dynamic>> create(String name) async =>
+      {'trip_id': 'id-1', 'name': name};
 }
 
 ApiException _quota402() => ApiException(402, jsonEncode({

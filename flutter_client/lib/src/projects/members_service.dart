@@ -231,6 +231,7 @@ class MembersService {
         await _api.post('/api/invites/${Uri.encodeComponent(token)}/accept', {})
             as Map<String, dynamic>;
     return ProjectRef(
+      id: data['trip_id'] as String,
       name: data['name'] as String? ?? '',
       ownerId: (data['owner_id'] as num?)?.toInt(),
       role: role,
