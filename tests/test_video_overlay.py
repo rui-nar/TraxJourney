@@ -384,3 +384,13 @@ def test_overlay_timing_at_the_overview_1080p():
         ov.draw(frame, shot, state)
         elapsed += time.perf_counter() - start
     print(f"\nBENCH overlay at overview 1080p: {elapsed / len(states) * 1000:.1f} ms/frame")
+
+
+@pytest.mark.parametrize("size,d", [((1920, 1080), 40), ((1280, 720), 27), ((320, 180), 7)])
+def test_the_marker_is_3_75_percent_of_the_frame_height(size, d):
+    """Half the 7.5 % it was before 2026-12-04 (owner): the disc's diameter,
+    and a sprite (halo included) no wider than 1.45 times it."""
+    ov = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), size, "Trip")
+    assert ov.marker_d == d
+    sprite = overlay_module._marker("ride", ov.marker_d)
+    assert sprite.width == sprite.height <= round(d * 1.45) + 1

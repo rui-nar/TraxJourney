@@ -259,7 +259,7 @@ def test_day_axis_warns_on_a_span_over_1000_days(caplog):
 
 
 def test_a_selection_with_no_leg_has_nothing_to_animate():
-    p = _project(_activity(1, D0))
+    p = _project(_activity(1, D0), _activity(2, D0 + timedelta(days=10)))
     with pytest.raises(NothingToAnimate):
         _per_day(p, days={D0 + timedelta(days=5)})
     with pytest.raises(NothingToAnimate):

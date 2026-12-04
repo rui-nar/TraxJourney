@@ -905,6 +905,10 @@ def test_render_video_reads_the_options_and_gives_the_length_its_tile_budget(
     rest days): 175.5 s, the budget of a 175.5 s video (D13)."""
     from src.video.camera import max_tiles_for
     seen = _capture_render_timeline(monkeypatch)
+    with Session(db_module.engine) as sess:            # the rest days are in the trip
+        proj = sess.get(DBProject, db["trip"])
+        proj.trip_end = "2026-05-31"
+        sess.add(proj); sess.commit()
     days = [date.fromordinal(date(2026, 5, 1).toordinal() + k).isoformat() for k in range(17)]
     _render_request(db, tmp_path, {"length_s": 175.5, "pacing": "per_day",
                                    "seconds_per_day": 10.0, "days": days,

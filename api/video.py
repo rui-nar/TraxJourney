@@ -91,6 +91,7 @@ from src.video.job_runner import (
 )
 from src.video.legs import is_encrypted_activity, item_days
 from src.video.options import (
+    DaysOutsideTrip,
     MAX_DAYS,
     MAX_LENGTH_S,
     VideoOptions,
@@ -418,11 +419,17 @@ def _consent(project: Project, geometry: Optional[Dict[int, str]], *,
 
 
 def _timeline(project: Project, options: VideoOptions, geometry: Dict[int, str]) -> Timeline:
-    """The timeline the worker will render (D10), or 422: nothing in the
-    scope to animate; in real-time, ``no_dates`` without a dated leg and
+    """The timeline the worker will render (D10), or 422: ``days_outside_trip``
+    when a selected day is outside the trip (listed in ``days``); nothing in
+    the scope to animate; in real-time, ``no_dates`` without a dated leg and
     ``video_too_long`` over :data:`MAX_LENGTH_S` (D3, D6)."""
     try:
         return timeline_for_options(project, options, geometry)
+    except DaysOutsideTrip as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail={
+            "code": "days_outside_trip",
+            "message": "Some selected days are not in this trip.",
+            "days": [d.isoformat() for d in e.days]})
     except NothingToAnimate:
         where = "this trip" if options.days is None else "the selected days"
         raise _unprocessable(f"Nothing in {where} can be animated")

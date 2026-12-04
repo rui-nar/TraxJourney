@@ -957,24 +957,42 @@ def test_bad_days_are_422_with_nothing_written(env, days):
     assert _jobs(env) == [] and env.enqueued == []
 
 
-def test_1000_days_are_allowed_and_unknown_days_are_rest_days(env):
+def test_1000_days_are_allowed_and_empty_days_are_rest_days(env):
     days = _iso_days(1000)
-    _days_trip(env, "Year", [(401, "2026-06-10", False)])
+    _days_trip(env, "Year", [(401, days[0], False), (402, days[-1], False)])
     r = env.client.post("/api/projects/Year/video/plan", json={"length_s": 30, "days": days})
     assert r.status_code == 200, r.text
     plan = r.json()
-    assert plan["legs"] == 1 and plan["days"] == 1000
+    assert plan["legs"] == 2 and plan["days"] == 1000
     assert set(plan["real_time_lengths"].values()) == {None}     # ≥ 500 s
 
 
 def test_a_selection_with_no_leg_is_422_nothing_to_animate(env):
+    _days_trip(env, "Gap", [(401, "2026-06-10", False), (402, "2026-06-14", False)])
     for url in URLS:
-        for body in ({"length_s": 30, "days": ["2030-01-01"]},
-                     {"pacing": "per_day", "seconds_per_day": 1.0, "days": ["2030-01-01"]}):
-            r = env.client.post(url.format("Trip"), json=body)
+        for body in ({"length_s": 30, "days": ["2026-06-12"]},
+                     {"pacing": "per_day", "seconds_per_day": 1.0, "days": ["2026-06-12"]}):
+            r = env.client.post(url.format("Gap"), json=body)
             assert r.status_code == 422, r.text
             assert "Nothing in the selected days can be animated" in r.text
     assert _jobs(env) == []
+
+
+def test_days_outside_the_trip_are_422_naming_them_with_nothing_written(env, monkeypatch):
+    _free_plan_enforced(monkeypatch)
+    _days_trip(env, "Week", [(401, "2026-06-10", False), (402, "2026-06-14", False)])
+    days = ["2026-06-08", "2026-06-10", "2026-06-12", "2026-06-15"]
+    for url in URLS:
+        for body in ({"length_s": 30, "days": days},
+                     {"pacing": "per_day", "seconds_per_day": 1.0, "days": days}):
+            r = env.client.post(url.format("Week"), json=body)
+            assert r.status_code == 422, (url, r.text)
+            detail = r.json()["detail"]
+            assert detail["code"] == "days_outside_trip"
+            assert detail["days"] == ["2026-06-08", "2026-06-15"]
+    assert _jobs(env) == [] and env.enqueued == []
+    r = env.client.post("/api/projects/Week/video/plan", json={})
+    assert r.json()["quota"] == {"limit": 1, "used": 0, "remaining": 1}
 
 
 def test_a_selection_plans_only_its_days(env):
