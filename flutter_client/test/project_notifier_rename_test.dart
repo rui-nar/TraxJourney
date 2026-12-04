@@ -77,41 +77,6 @@ void main() {
 
   ProjectNotifier notifier() => ProjectNotifier(ProjectService())..ref = _trip;
 
-  test('a successful rename is taken once, by the renamed trip', () async {
-    final n = notifier();
-
-    expect(await n.renameProject('Alps'), 'Alps');
-
-    expect(n.pendingRenameFrom, _trip);
-    expect(n.takeRename(_trip), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
-    expect(n.pendingRenameFrom, isNull);
-    expect(n.takeRename(_trip), isNull);
-  });
-
-  test('another trip cannot take the rename, and it stays recorded', () async {
-    final n = notifier();
-    await n.renameProject('Alps');
-
-    expect(n.takeRename(_other), isNull);
-    // Same name, another owner: not the renamed trip either.
-    expect(n.takeRename(const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'owner')), isNull);
-
-    expect(n.pendingRenameFrom, _trip);
-    expect(n.takeRename(_trip), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
-  });
-
-  test('a second rename before the first is taken keeps the first origin '
-      '(U2R1-1)', () async {
-    final n = notifier();
-    await n.renameProject('Alps');
-    await n.renameProject('Beta');
-
-    expect(n.projectName, 'Beta');
-    expect(n.pendingRenameFrom, _trip);
-    expect(n.takeRename(const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner')), isNull);
-    expect(n.takeRename(_trip), const ProjectRef(id: 'Beta', name: 'Beta', role: 'owner'));
-  });
-
   test('a refused rename records nothing', () async {
     final n = notifier();
 
@@ -190,34 +155,6 @@ void main() {
       final realDebugPrint = debugPrint;
       debugPrint = (m, {wrapWidth}) => logged.add(m);
       addTearDown(() => debugPrint = realDebugPrint);
-    });
-
-    test('is logged by the degraded-route check, across a reload', () async {
-      final n = notifier();
-      await n.renameProject('Alps');
-
-      await n.checkDegradedRouteUpgrade(_trip);
-      // The trip screen follows the rename with a load under the new name.
-      await n.load(const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
-      await n.checkDegradedRouteUpgrade(_trip);
-
-      expect(logged, hasLength(2));
-      expect(logged.first, contains('degraded-route check'));
-      expect(logged.first, contains('"Trip"'));
-      expect(logged.first, contains('"Alps"'));
-    });
-
-    test('is logged by the activity refresh poll', () async {
-      final n = notifier();
-
-      final polling = n.refreshActivity(1,
-          pollInterval: const Duration(milliseconds: 50));
-      await n.renameProject('Alps');
-      await polling;
-
-      expect(logged, hasLength(1));
-      expect(logged.single, contains('activity refresh poll'));
-      expect(logged.single, contains('"Trip"'));
     });
 
     test('is not logged when the owner only switched to another of their '

@@ -1254,7 +1254,7 @@ class ProjectNotifier extends ChangeNotifier
   int? _lastDegradedRouteCount;
 
   Future<void> load(ProjectRef ref) async {
-    if (ref.name.isEmpty) return;
+    if (ref.id.isEmpty) return;
     final name = ref.name;
     _stopPhotoPolling();
     final token = _loadTrack.begin(ref);
