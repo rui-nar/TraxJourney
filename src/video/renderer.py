@@ -31,7 +31,7 @@ from src.utils.logging import get_logger
 from src.video import tile_prefetch
 from src.video.basemap_bands import Basemaps, plan_bands, plan_requests
 from src.video.camera import Shot, camera_path, frame_count, max_tiles_for
-from src.video.options import VideoOptions, timeline_for_options
+from src.video.options import TripBounds, VideoOptions, timeline_for_options
 from src.video.overlay import Overlay
 from src.video.timeline import FrameState, Timeline
 
@@ -461,23 +461,28 @@ def _load_project(project_id: int, requester: int):
 def render_video(job_id: int, user_info_id: int, project_id: int, request: dict,
                  out_path: Path, geometry: Optional[Dict[int, str]],
                  progress: ProgressFn, *,
-                 tile_fetcher: Optional[TileFetcher] = None) -> Path:
+                 tile_fetcher: Optional[TileFetcher] = None,
+                 trip_bounds: Optional[TripBounds] = None) -> Path:
     """Render job *job_id*'s video into *out_path* and return it (Convention 5).
 
     *request* is the job's ``request_json``: its :class:`VideoOptions`
-    (``length_s``, ``pacing``, ``seconds_per_day``, ``days``) plus
+    (``length_s``, ``pacing``, ``seconds_per_day``, ``days``,
+    ``overview_framing``, ``overview_context``) plus
     ``"width", "height", "camera"``. A row written before ``camera``
     existed has no such key and renders in ``"variable"`` mode; one written
     before ``pacing`` existed renders as fit pacing, the full trip. The
     timeline is :func:`timeline_for_options`'s, the API's own (D10), and the
     tile budget its length's (D13). *geometry* the consent geometry of an
-    encrypted trip (D2), used for this render only. ``NothingToAnimate``
-    (and, in real-time, ``NoDates``/``VideoTooLong`` if the trip changed
-    since) propagates for the runner to report.
+    encrypted trip (D2) and *trip_bounds* the box its whole-trip framing
+    needs (VIDEO_OVERVIEW_FRAMING_PLAN D5, D7), both used for this render
+    only. ``NothingToAnimate`` (and, in real-time,
+    ``NoDates``/``VideoTooLong`` if the trip changed since) propagates for
+    the runner to report.
     """
     progress(0.0, "loading trip")
     project = _load_project(project_id, user_info_id)
-    timeline = timeline_for_options(project, VideoOptions.from_request(request), geometry)
+    timeline = timeline_for_options(project, VideoOptions.from_request(request), geometry,
+                                    trip_bounds=trip_bounds)
     size = (int(request["width"]), int(request["height"]))
     camera = request.get("camera", "variable")
     _log.info("Video job %s: %d frames at %dx%d, %d clips, %s camera", job_id,
@@ -622,7 +627,8 @@ def _write_preview_webp(frames: FrameRenderer, out_path: Path, *,
 def render_preview(job_id: int, user_info_id: int, project_id: int, request: dict,
                    out_path: Path, geometry: Optional[Dict[int, str]],
                    progress: ProgressFn, *,
-                   tile_fetcher: Optional[TileFetcher] = None) -> Path:
+                   tile_fetcher: Optional[TileFetcher] = None,
+                   trip_bounds: Optional[TripBounds] = None) -> Path:
     """Render job *job_id*'s preview into *out_path* and return it, an
     animated WebP of the video's own camera path sampled at
     :data:`PREVIEW_FPS` and drawn at :data:`PREVIEW_SIZE` (Convention 5; D1).
@@ -632,12 +638,14 @@ def render_preview(job_id: int, user_info_id: int, project_id: int, request: dic
     (720p or 1080p), whose camera path this samples; the preview itself is
     always drawn at :data:`PREVIEW_SIZE`, and stops after the video's first
     :data:`PREVIEW_MAX_S` seconds (D11). *geometry* is the consent geometry
-    of an encrypted trip (D2), used for this render only.
-    ``NothingToAnimate`` propagates for the runner to report.
+    of an encrypted trip (D2) and *trip_bounds* the box its whole-trip
+    framing needs (VIDEO_OVERVIEW_FRAMING_PLAN D5), used for this render
+    only. ``NothingToAnimate`` propagates for the runner to report.
     """
     progress(0.0, "loading trip")
     project = _load_project(project_id, user_info_id)
-    timeline = timeline_for_options(project, VideoOptions.from_request(request), geometry)
+    timeline = timeline_for_options(project, VideoOptions.from_request(request), geometry,
+                                    trip_bounds=trip_bounds)
     target_size = (int(request["width"]), int(request["height"]))
     camera = request.get("camera", "variable")
     _log.info("Video preview job %s: %d frames at %dx%d framed as %dx%d, %d clips, %s camera",

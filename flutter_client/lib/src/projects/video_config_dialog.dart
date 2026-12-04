@@ -6,7 +6,10 @@
 /// shows a low-resolution animation of the chosen settings first
 /// (docs/plans/VIDEO_PREVIEW_PLAN.md, U4). Above the length, "Full trip" or
 /// "Selection only"; under it, a "Real-time" pace in seconds per day with
-/// the length it gives (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D12).
+/// the length it gives (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D12). With
+/// Overview and "Selection only", under the cameras, the framing (Selection
+/// or Whole trip) and the faded rest of the trip
+/// (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, D9).
 ///
 /// Pops itself when the job has started (handing the id to [onStarted]) or
 /// when the user declines consent, unless a selection can still be made
@@ -103,7 +106,8 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
         if (_asking) return;
         _asking = true;
         final ok = await showVideoConsentDialog(context,
-            activityCount: _n.consentIds.length);
+            activityCount: _n.consentIds.length,
+            boundsCount: _n.boundsToAsk.length);
         _asking = false;
         if (!mounted || _closed) return;
         if (ok) {
@@ -171,7 +175,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
               const SizedBox(height: 16),
               Text(
                   'Decrypting tracks on this device: '
-                  '${_n.consentProgress} of ${_n.consentIds.length}',
+                  '${_n.consentProgress} of ${_n.consentDecryptCount}',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyMedium),
             ],
@@ -368,6 +372,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
             value: _n.fixedZoomOut,
             onChanged: _n.setFixedZoomOut,
           ),
+        if (_n.canOverviewOptions) _overviewOptions(context),
         const SizedBox(height: 8),
         _preview(context),
         const SizedBox(height: 16),
@@ -385,6 +390,11 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
               'Includes ${_n.consentedCount} decrypted '
               'track${_n.consentedCount == 1 ? '' : 's'}, deleted after the '
               'render.',
+              style: theme.textTheme.bodySmall),
+        ],
+        if (_n.sendsTripBounds) ...[
+          const SizedBox(height: 4),
+          Text("Includes your trip's extent, deleted after the render.",
               style: theme.textTheme.bodySmall),
         ],
         const SizedBox(height: 8),
@@ -474,6 +484,39 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
                   : 'Low-resolution preview',
               style: theme.textTheme.bodySmall),
         ],
+      ],
+    );
+  }
+
+  /// What a selection's Overview frames, and whether the rest of the trip
+  /// is drawn faded (VIDEO_OVERVIEW_FRAMING_PLAN D9). A change re-plans, and
+  /// may ask consent: declining it puts the choice back.
+  Widget _overviewOptions(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 8),
+        Text('Frame', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'selection', label: Text('Selection')),
+            ButtonSegment(value: 'trip', label: Text('Whole trip')),
+          ],
+          selected: {_n.overviewFramingTrip ? 'trip' : 'selection'},
+          showSelectedIcon: false,
+          onSelectionChanged: (s) =>
+              _run(() => _n.setOverviewFramingTrip(s.first == 'trip')),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('Show the rest of the trip, faded',
+              style: theme.textTheme.bodyMedium),
+          value: _n.overviewFaded,
+          onChanged: (v) => _run(() => _n.setOverviewFaded(v)),
+        ),
       ],
     );
   }

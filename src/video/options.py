@@ -9,17 +9,24 @@ reads that back with :meth:`VideoOptions.from_request`; both then build the
 timeline with :func:`timeline_for_options`, so the length the API computed
 is the one the worker renders.
 
+A selection in the overview camera may also be framed on the whole trip and
+drawn over the rest of the trip, faded (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md,
+D1-D3, D5): :func:`timeline_for_options` puts the box to fit and the legs to
+fade on the timeline (``Timeline.frame_box``, ``Timeline.context``).
+
 Like the rest of the video core, this module imports no framework.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 from datetime import date
-from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
+from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from src.models.project import Project
 from src.utils.trip_span import trip_day_one, trip_span
-from src.video.legs import build_legs, item_days
+from src.video.camera import Box, _bbox, _world_points, lonlat_to_world
+from src.video.legs import Leg, LegSet, build_legs, item_days
 from src.video.pacing import budget_for_length, length_for_budget
 from src.video.timeline import (
     DEFAULT_FPS,
@@ -32,6 +39,11 @@ from src.video.timeline import (
 )
 
 PACINGS = ("fit", "per_day")
+
+# A selection's overview framing and what is drawn of the rest of the trip
+# (VIDEO_OVERVIEW_FRAMING_PLAN D1); the first of each is the default.
+FRAMINGS = ("selection", "trip")
+CONTEXTS = ("none", "faded")
 
 # Seconds per day of a real-time video: 0.5 to 10 in steps of 0.5 (D3).
 REAL_TIME_STEPS: Tuple[float, ...] = tuple(k / 2 for k in range(1, 21))
@@ -102,15 +114,58 @@ def _as_date(value: Any) -> date:
 
 
 @dataclass(frozen=True)
+class TripBounds:
+    """The box of a trip's encrypted activities outside the selection, in
+    degrees, computed by the client (VIDEO_OVERVIEW_FRAMING_PLAN D5).
+    Longitudes are unwrapped, so ``west <= east`` and either may lie past
+    ±180; the box is at most one world wide."""
+    west: float
+    south: float
+    east: float
+    north: float
+
+    @classmethod
+    def parse(cls, value: Any) -> "TripBounds":
+        """*value*'s four numbers, validated. A ValueError names the field,
+        never a value: the box is derived from encrypted data (E6)."""
+        if not isinstance(value, Mapping):
+            raise ValueError("trip_bounds must be an object")
+        nums: Dict[str, float] = {}
+        for key in ("west", "south", "east", "north"):
+            v = value.get(key)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                    or not math.isfinite(float(v)):
+                raise ValueError(f"trip_bounds.{key} must be a finite number")
+            nums[key] = float(v)
+        for key in ("south", "north"):
+            if abs(nums[key]) > 90.0:
+                raise ValueError(f"trip_bounds.{key} must be within ±90")
+        for key in ("west", "east"):
+            if abs(nums[key]) > 540.0:
+                raise ValueError(f"trip_bounds.{key} must be within ±540")
+        if nums["south"] > nums["north"]:
+            raise ValueError("trip_bounds.south must not be above trip_bounds.north")
+        if nums["west"] > nums["east"]:
+            raise ValueError("trip_bounds.west must not be east of trip_bounds.east")
+        if nums["east"] - nums["west"] > 360.0:
+            raise ValueError("trip_bounds must be at most 360° wide")
+        return cls(**nums)
+
+
+@dataclass(frozen=True)
 class VideoOptions:
     """*length_s*: the chosen length in fit pacing; in real-time, the
     computed total once known (``timeline.total_s``), which the timeline
     never reads — it recomputes it. *days*: the selected days, sorted and
-    unique, or None for the full trip."""
+    unique, or None for the full trip. *framing* and *context*: a
+    selection's overview framing and the rest of the trip (D1), only with
+    *days*; the camera they need is the API's to check."""
     length_s: Optional[float] = None
     pacing: str = "fit"
     seconds_per_day: Optional[float] = None
     days: Optional[Tuple[date, ...]] = None
+    framing: str = FRAMINGS[0]
+    context: str = CONTEXTS[0]
 
     def __post_init__(self) -> None:
         if self.pacing not in PACINGS:
@@ -133,22 +188,32 @@ class VideoOptions:
             if len(days) > MAX_DAYS:
                 raise ValueError(f"at most {MAX_DAYS} days")
             object.__setattr__(self, "days", days)
+        if self.framing not in FRAMINGS:
+            raise ValueError(f"overview_framing must be one of {FRAMINGS}")
+        if self.context not in CONTEXTS:
+            raise ValueError(f"overview_context must be one of {CONTEXTS}")
+        if self.days is None and (self.framing != FRAMINGS[0] or self.context != CONTEXTS[0]):
+            raise ValueError("overview_framing and overview_context need a selection of days")
 
     @classmethod
     def from_request(cls, request: Mapping[str, Any]) -> "VideoOptions":
         """The options of a request dict, or of a stored ``request_json``:
-        a missing key means fit pacing, the full trip."""
+        a missing key means fit pacing, the full trip, and the defaults of
+        the overview options."""
         days: Optional[Iterable[Any]] = request.get("days")
         return cls(length_s=request.get("length_s"),
                    pacing=request.get("pacing") or "fit",
                    seconds_per_day=request.get("seconds_per_day"),
-                   days=None if days is None else tuple(days))
+                   days=None if days is None else tuple(days),
+                   framing=request.get("overview_framing") or FRAMINGS[0],
+                   context=request.get("overview_context") or CONTEXTS[0])
 
     def to_request(self) -> Dict[str, Any]:
         """The keys ``request_json`` stores (D10): ``length_s`` and
         ``pacing`` always, ``seconds_per_day`` in real-time, ``days`` (ISO,
-        sorted) for a selection. A whole length is stored as an int, as it
-        always was."""
+        sorted) for a selection, ``overview_framing`` and
+        ``overview_context`` only when not the default. A whole length is
+        stored as an int, as it always was."""
         length = self.length_s
         out: Dict[str, Any] = {
             "length_s": int(length) if length is not None and length.is_integer() else length,
@@ -158,12 +223,54 @@ class VideoOptions:
             out["seconds_per_day"] = self.seconds_per_day
         if self.days is not None:
             out["days"] = [d.isoformat() for d in self.days]
+        if self.framing != FRAMINGS[0]:
+            out["overview_framing"] = self.framing
+        if self.context != CONTEXTS[0]:
+            out["overview_context"] = self.context
         return out
+
+
+def _aligned(selection: LegSet, trip: Sequence[Leg]) -> Tuple[LegSet, Tuple[Leg, ...]]:
+    """*selection*'s legs with the coordinates of their copies among the
+    whole *trip*'s legs, and the trip's legs that are not in the selection
+    (D3, review R1-2). A selection is unwrapped from its own first leg, the
+    trip from the trip's: taking the trip's points puts the selection, the
+    rest of the trip and the box on one unwrapping, whatever lies between
+    the selected days. The selection's legs are a subsequence of the trip's
+    in item order, so each copy is the next trip leg of the same kind and
+    ref."""
+    legs: List[Leg] = []
+    rest: List[Leg] = []
+    it = iter(trip)
+    for leg in selection.legs:
+        for copy in it:
+            if (copy.kind, copy.ref) == (leg.kind, leg.ref):
+                legs.append(replace(leg, coords=copy.coords))
+                break
+            rest.append(copy)
+        else:   # can't happen: both sets come from one project and geometry
+            raise ValueError("a selected leg is missing from the trip")
+    rest.extend(it)
+    return LegSet(legs=tuple(legs), skipped=selection.skipped), tuple(rest)
+
+
+def _bounds_box(bounds: TripBounds, centre_x: float) -> Box:
+    """*bounds* in world units, shifted by the whole number of worlds that
+    brings its centre nearest *centre_x* (D5)."""
+    x0, y0 = lonlat_to_world(bounds.west, bounds.north)
+    x1, y1 = lonlat_to_world(bounds.east, bounds.south)
+    k = round(centre_x - (x0 + x1) / 2.0)
+    return x0 + k, y0, x1 + k, y1
+
+
+def _union(a: Box, b: Box) -> Box:
+    return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
 
 
 def timeline_for_options(project: Project, options: VideoOptions,
                          geometry: Optional[Mapping[int, str]] = None,
-                         fps: int = DEFAULT_FPS) -> Timeline:
+                         fps: int = DEFAULT_FPS,
+                         trip_bounds: Optional[TripBounds] = None) -> Timeline:
     """The timeline of *project* for *options* — the one builder the API
     and the renderer call (D10). Day 1 is the app's day 1 in every mode
     (:func:`trip_day_one`; reviews R1-3, R2-3).
@@ -171,6 +278,14 @@ def timeline_for_options(project: Project, options: VideoOptions,
     Fit pacing: :func:`build_timeline` at ``length_s`` over the legs in
     scope. Real-time: :func:`build_per_day_timeline` over the day axis, at
     :func:`real_time_length`.
+
+    With framing ``"trip"`` or context ``"faded"`` (VIDEO_OVERVIEW_FRAMING_PLAN
+    D2, D3) the whole trip's legs are built too, and the selection takes
+    their coordinates (:func:`_aligned`). ``"faded"`` sets
+    ``Timeline.context`` to the trip's legs outside the selection;
+    ``"trip"`` sets ``Timeline.frame_box`` to the world-unit box of the
+    selection, those legs and *trip_bounds* (shifted to the selection,
+    D5). *trip_bounds* is ignored with framing ``"selection"``.
 
     Raises :class:`DaysOutsideTrip` when a selected day is outside the
     trip, in either pacing, before anything else;
@@ -185,6 +300,25 @@ def timeline_for_options(project: Project, options: VideoOptions,
         if outside:
             raise DaysOutsideTrip(outside)
     legset = build_legs(project, geometry, days)
+    context: Tuple[Leg, ...] = ()
+    if options.framing == "trip" or options.context == "faded":
+        legset, context = _aligned(legset, build_legs(project, geometry).legs)
+    timeline = _paced_timeline(project, options, legset, days, fps)
+    if options.framing == "trip":
+        selected = _bbox(_world_points(timeline.legs))
+        box = _union(selected, _bbox(_world_points(context))) if context else selected
+        if trip_bounds is not None:
+            box = _union(box, _bounds_box(trip_bounds, (selected[0] + selected[2]) / 2.0))
+        timeline.frame_box = box
+    if options.context == "faded":
+        timeline.context = context
+    return timeline
+
+
+def _paced_timeline(project: Project, options: VideoOptions, legset: LegSet,
+                    days: Optional[AbstractSet[date]], fps: int) -> Timeline:
+    """:func:`timeline_for_options`' timeline of *legset*, in the options'
+    pacing."""
     start = trip_day_one(project)
     if options.pacing == "fit":
         return build_timeline(legset, options.length_s, fps=fps, start_date=start)

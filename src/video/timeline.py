@@ -177,7 +177,16 @@ class Timeline:
 
     With *spans* (one sequence per clip, :func:`build_per_day_timeline`) the
     clips' subs are those spans as they stand, on a linear clock; without,
-    each clip's time is shared by √(real duration) on the eased clock."""
+    each clip's time is shared by √(real duration) on the eased clock.
+
+    ``frame_box`` (world units, ``(x0, y0, x1, y1)``) and ``context`` are set
+    by ``options.timeline_for_options`` for a selection in the overview
+    camera (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, D3): the box the
+    overview fits instead of the legs, and the rest of the trip, drawn
+    faded. Unset, they are None and empty."""
+
+    frame_box: Optional[Tuple[float, float, float, float]] = None
+    context: Tuple[Leg, ...] = ()
 
     def __init__(self, legs: Sequence[Leg], clips: Sequence[Clip],
                  durations: Sequence[float], total_s: float, *,
