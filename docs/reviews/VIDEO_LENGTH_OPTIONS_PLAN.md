@@ -218,3 +218,36 @@ Triage approved by the orchestrator under the owner's delegation of 2026-12-03.
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Integrated review — round 1 — 2026-12-04, reviewed at c0f0a55a (da25257e..c0f0a55a)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-03.
+
+Envelope questions raised: the seconds-per-day steps, the 180 s cap and the 90 s preview cap are compiled into the client — should store builds read them from the server? Provisionally **no** (orchestrator, triager agrees): a frozen contract; a later server change to them must handle E5 itself. Pending owner.
+
+### I1-1 — On an encrypted trip the dialog asks consent for the whole trip before Selection only can be chosen
+- Trigger: owner of an encrypted trip selects two days, opens Create video → the first (full-trip) plan asks consent for every encrypted track; No closes the dialog; an undecryptable track outside the selection makes the selection unreachable
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=M/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-2 — Poster summary period now follows trip_span (day notes and encounters), unlisted in Boundaries crossed
+- Trigger: trip without trip_end, a day note after the last activity → poster period "1 May – 20 May" instead of "1 May – 12 May"
+- Scores: trigger=concrete, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local (corrected from shared), confidence=verified
+- Decision: Fix now (D7) — record the change (plan, release note, pinning test), keep the one rule
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-3 — No test pins that the strict float seconds_per_day accepts a JSON integer (Flutter web sends 1.0 as 1)
+- Trigger: none found — pydantic v2 strict float accepts an int (checked in the test venv: `{"s": 1}` → 1.0)
+- Scores: trigger=theoretical, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11)
+- Revisit when: a pydantic upgrade changes strict float, or G2's web run gets a 422 on an integer seconds_per_day
+- Guard: —
+- Override: —
+- Outcome: rejected
