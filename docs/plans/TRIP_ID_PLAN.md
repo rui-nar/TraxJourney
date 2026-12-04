@@ -194,6 +194,23 @@ Facts as of 4125322b.
   - Hand-written name and owner comparisons become `a.id == b.id`.
   - A place that needs to notice a role change compares the role explicitly.
   - It rules out keeping the name in equality.
+- **D9b — A ref built from a URL does not know its owner or role until the
+  server says (review R1-1).**
+  - The URL carries only the id (D4), so a `ProjectRef` built from it has the
+    owner and role **unknown**. Unknown is distinguishable from "own trip".
+  - `resolveRoleFor`, which guessed "owner" whenever the URL had no owner, is
+    deleted.
+  - While the owner is unknown, every permission getter (`isOwn`, `isOwner`,
+    `canEditContent`, `canManageTrip`) answers the least-privileged value.
+  - Nothing decides encryption from an unknown owner. The import paths
+    (Polarsteps, sync) take ownership from the server: either from a ref whose
+    owner is known, or from the trip's `/meta` fetched before importing.
+  - The owner and role become known from the trip list, invite accept, or the
+    `owner_id` and `caller_role` in the `/meta` and `/{trip_id}` bodies (D14).
+  - It rules out putting the owner back into the URL. A URL is
+    client-supplied, and ownership decides which key encrypts a memory.
+- **D14 — The `/meta` and `/{trip_id}` bodies gain `owner_id`, beside
+  `caller_role` (review R1-1).** This is additive.
 - **D10 — The rename-survival code is removed.**
   - That covers #679's record, follow and retarget, and #111's
     `stale_shared_ref`.
@@ -275,8 +292,11 @@ build against independently.
     `POST /api/memories/`, `/api/journal/`, `/api/people/`, `/api/groups/`
     and `/api/encounters/`, and in sync import.
   - The geo `?name=` query becomes `?trip_id=`.
-  - Polarsteps `?project_name=` becomes `?trip_id=`, and its import body
-    `project_name` becomes `trip_id`.
+  - On `GET /api/polarsteps/trips/{trip_id}/steps`, the path `trip_id` is the
+    Polarsteps trip and stays as it is. Its `?project_name=` query becomes
+    `?for_trip=<our trip_id>`, as a plain FastAPI argument named `for_trip`.
+    It is not `trip_id`, because that name is taken by the path (review
+    R1-2). The Polarsteps import body `project_name` becomes `trip_id`.
   - Strava `?project=&owner=` becomes `?trip_id=`.
   - The activity CAS body `project` (+ `owner`) becomes `trip_id`.
 - **Responses:**
@@ -288,7 +308,8 @@ build against independently.
     trip_start}`.
   - Invite accept returns `{trip_id, name, owner_id}`.
   - Invite previews keep `project_name` for display.
-  - The `/meta` and `/{trip_id}` bodies are unchanged.
+  - The `/meta` and `/{trip_id}` bodies gain `owner_id` (D14). Nothing else
+    in them changes.
 - **Screen routes:** `?trip=<trip_id>` replaces `?project=` and `?owner=` on
   `/app`, `/view`, `/strava-import`, `/polarsteps-import`, `/photo-upgrade`,
   `/stats` and `/project-settings`. Camera params are unchanged.
@@ -311,7 +332,7 @@ build against independently.
 
 ## Execution units
 
-Server units (U1, U3, U6–U10) and client units (U2, U4, U5) build against the
+Server units (U1, U3, U6, U7) and client units (U2, U4, U5) build against the
 contract in Conventions and do not wait for each other. Server units run their
 pytest; client units run `flutter analyze` and `flutter test` in the test
 container.
@@ -328,6 +349,8 @@ container.
   - `api/projects.py`: list, create and rename responses only
   - `api/project_transfer.py`: import responses only
   - `api/members.py`: invite-accept response only
+  - `api/project_shared.py`: `build_meta_payload` and
+    `build_details_payload` only (D14)
   - `src/project/repo_core.py`: list entries only
   - new `tests/test_trip_public_id.py`
 - **Context:** Follow `memory.public_id`: `models/project_db.py:440`,
@@ -348,8 +371,9 @@ container.
      `resolve_project`, with D6's semantics. Do not change
      `resolve_project`'s callers.
   4. Add `trip_id` to the list entries, the create, rename and import
-     responses, and the invite-accept response, as in Conventions.
-     This is additive: no field is removed.
+     responses, and the invite-accept response, as in Conventions. Add
+     `owner_id` to the `/meta` and `/{name}` bodies (D14). This is additive:
+     no field is removed.
 - **Acceptance:**
   - `tests/test_trip_public_id.py`:
     - a created trip has a 32-hex `public_id`;
@@ -360,7 +384,9 @@ container.
     - `resolve_trip` returns the trip for its owner and for a member, 404 for
       a stranger, for an unknown id and for a malformed id, and 403 for a role
       below `min_role`;
-    - the list, create, rename, import and accept responses carry `trip_id`.
+    - the list, create, rename, import and accept responses carry `trip_id`;
+    - `/meta` and `/{name}` carry the owner's `owner_id` for the owner and
+      for a member.
   - `uv run python -m pytest` is green, with the command from
     `.github/workflows/test.yml`.
   - `alembic heads` shows one head.
@@ -384,8 +410,10 @@ container.
     - `projects_service.dart`, `projects_notifier.dart`, `projects_screen.dart`
     - `trip_picker_screen.dart`
     - `app_screen.dart` and `view_screen.dart`: constructor params, URL
-      writers, 404 handling only
-    - `project_stats_screen.dart`, `project_settings_screen.dart`,
+      writers, 404 handling and `resolveRoleFor` uses only
+    - `project_stats_screen.dart`: constructor params and its
+      `resolveRoleFor` use
+    - `project_settings_screen.dart`,
       `strava_import_screen.dart`, `polarsteps_import_screen.dart`:
       constructor params only
   - `flutter_client/lib/src/photos/album_upgrade_screen.dart`: constructor
@@ -413,7 +441,11 @@ container.
      - `==` and `hashCode` use the id;
      - `toJson`/`fromJson` carry `id`, and `fromJson` returns null without
        one;
-     - `ProjectListEntry.ref` reads `trip_id`.
+     - `ProjectListEntry.ref` reads `trip_id`;
+     - D9b: a ref built from a URL has the owner and role unknown, distinct
+       from "own"; the permission getters answer least-privileged while
+       unknown; `resolveRoleFor` is deleted, and its callers in Scope use the
+       known ref or wait for the load.
   2. Router:
      - every listed route reads `trip` and passes a trip id to its screen;
      - a URL with `project` and no `trip` redirects to `/projects` with D5's
@@ -431,6 +463,8 @@ container.
      goes to `/projects` with D11's message and clears last-opened.
   7. Update the tests in Scope mechanically. Add tests for:
      - `ProjectRef` equality by id, `fromJson` without id, and `path()`;
+     - a URL-built ref is not "own" and grants no edit or manage permission
+       until its owner and role are known;
      - the old-URL redirect and its message;
      - last-opened dropping an id-less value;
      - create navigating by the returned id;
@@ -480,8 +514,10 @@ container.
 - **Do:**
   1. Repo:
      - `get_project`, `save_project`, `save_project_with_retry`,
-       `compute_and_cache_stats`, `delete_project` and `project_exists` take
-       `project_id`;
+       `compute_and_cache_stats` and `delete_project` take `project_id`;
+     - `project_exists` stays a per-owner name check (D8): its five callers
+       (create, rename, three import paths) ask "is this name taken?".
+       Rename it `name_taken(sess, owner_id, name)` (review R1-4);
      - `save_project` updates the row by id and never inserts (D7);
      - creating stays in the create and import paths.
   2. Key the payload caches, `_geo_gen`, `_track_cache`, the coalescing keys
@@ -497,7 +533,7 @@ container.
   - The new rename-then-job tests pass.
   - `alembic heads` shows one head.
   - `grep -rn "project_name" src/jobs/route_jobs.py` finds nothing.
-- **Out of scope:** route paths and parameters, which are U6–U9.
+- **Out of scope:** route paths and parameters, which are U6.
 - **Latitude:** local design.
 - **Escalate if:**
   - a cache key change crosses into E2EE code;
@@ -523,7 +559,14 @@ container.
   1. Replace each body and query field as in Conventions. Drop the `owner`
      companions.
   2. Key the dedup keys and the encryption memo by trip id.
-  3. Update the tests and add one per changed request asserting the new field.
+  3. D9b, for the Polarsteps and sync import notifiers: ownership comes from
+     the server. Use the ref when its owner is known; otherwise fetch the
+     trip's `/meta` and use its `owner_id` before encrypting anything. If
+     that fails, the import fails; it never falls back to "owner".
+  4. Update the tests and add one per changed request asserting the new field.
+     Add a test: a companion imports into an encrypted owner's trip opened
+     from a URL, and sends exactly what it sends today when the URL carries
+     the owner, never an envelope under its own key.
 - **Acceptance:**
   - `flutter analyze` is clean, and `flutter test` is green.
   - `grep -rn "project_name\|'project':\|name=\${" ` over the Scope files finds
@@ -572,6 +615,8 @@ container.
      - the pending video and poster prefs store `id`, and an id-less value is
        deleted on read.
   4. Hand-written name and owner comparisons become id comparisons (D9).
+  5. `load()` and `_applyDetails` adopt `owner_id` and `caller_role` from the
+     body into `ref` (D9b, D14), so a URL-built ref becomes known.
 - **Acceptance:**
   - `flutter analyze` is clean, and `flutter test` is green.
   - A new `test/project_notifier_rename_test.dart` (replacing the #679 one)
@@ -593,78 +638,98 @@ container.
 
 ### Wave 3
 
-Each unit converts its routes from `resolve_project(name, owner)` to
-`resolve_trip(trip_id)`, changes their path and parameters as in
-Conventions, and updates its tests to build URLs from the fixture's
-`trip_id`. The shared Context:
-- `resolve_trip` (U1);
-- `api/video.py`'s `_load` wrapper, as the example of a module-local
-  wrapper to keep thin.
-
-Shared Acceptance:
-- `uv run python -m pytest` is green;
-- in the unit's Scope files, `grep -n "resolve_project\|OwnerParam\|{name}"`
-  finds nothing;
-- one new test per module: a renamed trip still answers on its old
-  `trip_id`, and a stranger gets 404.
-
-Shared Out of scope: deleting `resolve_project` or `OwnerParam`, which is
-U10. Latitude: none. Escalate if a route needs anything beyond swapping the
-resolver and its parameters (X3 for a file outside Scope). Depends on: U1,
-U3.
-
-#### U6 — Core trip routes (server)
-- **Scope:** `api/projects.py`, `api/project_items.py`,
-  `api/project_shares.py`, `api/project_transfer.py`, and their tests.
-
-#### U7 — Activities and segments (server)
-- **Scope:** `api/activities.py`, including the activity CAS `trip_id` body
-  field; `api/segments.py`; and their tests.
-
-#### U8 — Jobs and members (server)
-- **Scope:** `api/video.py`, `api/poster.py`, `api/photo_upgrade.py`,
-  `api/members.py`, and their tests.
-
-#### U9 — Content and imports by body or query (server)
-- **Scope:** `api/geo.py` (the routes only), `api/memories.py`,
-  `api/journal.py`, `api/people.py`, `api/groups.py`, `api/encounters.py`,
-  `api/polarsteps.py`, `api/strava.py` (both routes), and their tests.
+#### U6 — Every trip route by id (server)
+- **Goal:** Every route that names a trip takes the `trip_id` as in
+  Conventions, and every server test reaches trips by id.
+- **Why one unit:** the route modules can't be split across parallel units.
+  Many test files call routes from several modules (`test_activity_ownership`,
+  `test_activity_refresh_async`, `test_import_replace`,
+  `test_request_value_rules`, `test_project_items_delete_rows`,
+  `test_trip_activity_rows`, the GPX and elevation tests), so no split leaves
+  each unit green and file-disjoint (review R1-3). The work is mechanical:
+  swap the resolver and its parameters.
+- **Scope:**
+  - routes and parameters only:
+    - `api/projects.py`, `api/project_items.py`, `api/project_shares.py`,
+      `api/project_transfer.py`
+    - `api/activities.py` (including the activity CAS `trip_id` body field),
+      `api/segments.py`
+    - `api/video.py`, `api/poster.py`, `api/photo_upgrade.py`,
+      `api/members.py`
+    - `api/memories.py`, `api/journal.py`, `api/people.py`, `api/groups.py`,
+      `api/encounters.py`
+    - `api/polarsteps.py`, `api/strava.py`
+    - `api/geo.py`: its three routes only
+  - every test file under `tests/` that builds a trip URL, body or query
+- **Context:**
+  - Conventions;
+  - `resolve_trip` (U1);
+  - `api/video.py`'s `_load` wrapper, as the example of a thin module-local
+    wrapper.
+- **Do:**
+  1. Convert each route from `resolve_project(name, owner)` to
+     `resolve_trip(trip_id)`, and change its path, body and query as in
+     Conventions.
+  2. Convert the module-local wrappers (`_get_project_row`,
+     `_get_project_id`, `_load`) to take a trip id.
+  3. Update the tests to build URLs from the `trip_id` their fixture created.
+  4. Polarsteps (R1-2 guard): add `_log.warning` in the
+     `except HTTPException: proj = None` branch, with the user id and the
+     `for_trip` value.
+- **Acceptance:**
+  - `uv run python -m pytest` is green.
+  - Over the `api/` files in Scope,
+    `grep -n "resolve_project\|OwnerParam\|{name}"` finds nothing.
+  - New test, one per route module: a renamed trip still answers on its
+    `trip_id`, and a stranger gets 404.
+  - New test (R1-2 guard): import a Polarsteps step, then call
+    `GET /api/polarsteps/trips/{ps_trip}/steps?for_trip=<trip_id>`; the step
+    comes back `already_imported: true`.
+- **Out of scope:**
+  - deleting `resolve_project` or `OwnerParam`: U7;
+  - any change beyond the resolver and its parameters.
+- **Latitude:** none.
+- **Escalate if:**
+  - a route needs anything beyond swapping the resolver and its parameters;
+  - a file outside Scope is needed (X3).
+- **Depends on:** U1, U3.
 
 ### Wave 4
 
-#### U10 — Remove name addressing and prove the rename (server)
+#### U7 — Remove name addressing and prove the rename (server)
 - **Goal:** Nothing in the server can address a trip by name, and one test
   proves a rename loses nothing.
 - **Scope:**
   - `api/project_access.py`
-  - `api/project_shared.py`: wrappers only
-  - `api/groups.py`, `api/people.py`: `_get_project_id` only
-  - `src/project/repo_core.py`: the name lookups
+  - `src/project/repo_core.py`: the remaining name lookups
   - `tests/test_project_cache_invalidation.py`
   - `delete_memories.py`
   - new `tests/test_trip_rename_keeps_everything.py`
-- **Context:** the output of U6–U9. The cache-invalidation test walks
-  routes by path pattern.
+- **Context:** the output of U6. The cache-invalidation test walks routes by
+  path pattern.
 - **Do:**
   1. Delete `resolve_project`, `OwnerParam` and the name-based
-     `_get_project_row`. Keep a lookup by `(owner, name)` only where import's
-     `on_conflict` needs it, and name it for that use.
-  2. Point `test_project_cache_invalidation.py` at `{trip_id}`.
-  3. `delete_memories.py` takes a trip id.
-  4. Add the end-to-end test. Create a trip as owner, add a member, and
-     queue a stats refresh, then rename it as a co-owner. Then:
-     - the owner and the member reach `/api/projects/<same id>` for
-       `/meta`, `/stats`, `/video/plan`, `/export`, `/members`, a geo query
-       and a memory create;
+     `_get_project_row`.
+  2. Keep the per-owner name lookups that D8 needs (review R1-4):
+     - `name_taken` for the create, rename and import name checks;
+     - the import `on_conflict=replace` lookup of the trip to replace.
+     Each is named for its use.
+  3. Point `test_project_cache_invalidation.py` at `{trip_id}`.
+  4. `delete_memories.py` takes a trip id.
+  5. Add the end-to-end test. Create a trip as owner, add a member, and queue
+     a stats refresh, then rename it as a co-owner. Then:
+     - the owner and the member reach `/api/projects/<same id>` for `/meta`,
+       `/stats`, `/video/plan`, `/export`, `/members`, a geo query and a
+       memory create;
      - the queued refresh completes.
 - **Acceptance:**
   - `uv run python -m pytest` is green, including the new test.
   - `grep -rn "resolve_project\|OwnerParam" api src` finds nothing.
 - **Out of scope:** dropping `uq_project_user_name` (D8).
 - **Latitude:** local design.
-- **Escalate if:** a remaining name lookup has a use other than import's
-  `on_conflict`.
-- **Depends on:** U6, U7, U8, U9.
+- **Escalate if:** a remaining name lookup serves something other than a
+  name-taken check or import's `on_conflict`.
+- **Depends on:** U6.
 
 ## Definition of done
 
@@ -674,7 +739,7 @@ U3.
   and `OwnerParam` no longer exist.
 - Renaming a trip, from any device and by anyone allowed to, leaves every
   open screen, link, stored state and queued job on the same trip:
-  - U10's server test proves it for the routes and queued jobs;
+  - U7's server test proves it for the routes and queued jobs;
   - U5's client test proves it for the requests a screen makes after a rename.
 - Screen URLs are `?trip=<id>`. An old `?project=` URL lands on the trip list
   with the out-of-date message.
