@@ -447,7 +447,8 @@ container.
        unknown; the callers of `resolveRoleFor` in Scope stop using it and use
        the known ref or wait for the load. The method itself stays until U4
        removes its last two callers, the import notifiers (review R2-1).
-     - Post-import reloads (review R2-3): `app_screen.dart:774`,
+     - Post-import reloads (reviews R2-3, R3-3): `app_screen.dart:752` (after
+       the sync-import dialog), `app_screen.dart:774`,
        `polarsteps_import_screen.dart:57`, `strava_import_screen.dart:122` and
        `album_upgrade_screen.dart:51-65` call `load()` with the notifier's
        `ref` when it holds the same trip id, and with the widget's URL-built
@@ -483,8 +484,7 @@ container.
     `test/core/app_router_redirect_test.dart` (old URL),
     `test/core/last_opened_project_test.dart`, and a projects-screen create
     test.
-  - `grep -rn "  - `grep -rn "resolveRoleFor" flutter_client/lib` finds nothing.
-'project':\|?project=" flutter_client/lib` finds nothing,
+  - `grep -rn "'project':\|?project=" flutter_client/lib` finds nothing,
     except in the D5 redirect.
 - **Out of scope:**
   - request bodies and queries that carry the name: U4;
@@ -544,7 +544,6 @@ container.
   - `uv run python -m pytest` is green.
   - The new rename-then-job tests pass.
   - `alembic heads` shows one head.
-  - `grep -rn "resolveRoleFor" flutter_client/lib` finds nothing.
   - `grep -rn "project_name" src/jobs/route_jobs.py` finds nothing.
 - **Out of scope:** route paths and parameters, which are U6.
 - **Latitude:** local design.
@@ -585,7 +584,9 @@ container.
      the owner, never an envelope under its own key.
 - **Acceptance:**
   - `flutter analyze` is clean, and `flutter test` is green.
-  - `grep -rn "resolveRoleFor" flutter_client/lib` finds nothing.
+  - `grep -rn "resolveRoleFor" flutter_client/lib` finds no code use. A
+    comment in `project_notifier.dart` (U5's file, reworded by U5) does not
+    count (review R3-2).
   - `grep -rn "project_name\|'project':\|name=\${" ` over the Scope files finds
     nothing trip-related.
 - **Out of scope:** the files in U2 and U5.
@@ -633,7 +634,9 @@ container.
        deleted on read.
   4. Hand-written name and owner comparisons become id comparisons (D9).
   5. `load()` and `_applyDetails` adopt `owner_id` and `caller_role` from the
-     body into `ref` (D9b, D14), so a URL-built ref becomes known.
+     body into `ref` (D9b, D14), so a URL-built ref becomes known. Reword the
+     comment above that adoption (`project_notifier.dart:1383`), which names
+     the `resolveRoleFor()` placeholder U4 deletes (review R3-2).
 - **Acceptance:**
   - `flutter analyze` is clean, and `flutter test` is green.
   - A new `test/project_notifier_rename_test.dart` (replacing the #679 one)

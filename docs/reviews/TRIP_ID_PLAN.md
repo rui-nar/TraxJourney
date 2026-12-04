@@ -69,3 +69,32 @@ Envelope: plan §Review envelope (REVIEW.md defaults, E5 suspended by owner deci
 - Guard: —
 - Override: —
 - Outcome: fixed in plan (U2 step 1 post-import reloads use the notifier ref for the same trip id; U2 test)
+
+## Round 3 — 2026-12-04, reviewed at 97ee8a14 (fixes since b896ca1e)
+
+### R3-1 — The resolveRoleFor grep landed in U2 (which keeps the method) and U3 (a server unit), and split U2's `?project=` grep
+- Trigger: U2 implementer runs its acceptance greps → `resolveRoleFor` must find nothing while U2 keeps the method → U2 can never pass, escalates or deletes it (reintroducing R2-1); the `?project=` grep is no longer runnable. U3 runs a client grep before U4 lands → X3
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed in plan (U2 `?project=` grep restored; misplaced resolveRoleFor greps removed from U2 and U3)
+
+### R3-2 — U4's `resolveRoleFor` grep also matches a comment in project_notifier.dart, a U5 file
+- Trigger: U4 deletes the method and its last two callers, runs the grep → the comment at project_notifier.dart:1383 matches → X3 escalation, or U4 edits the block U5 rewrites in parallel → merge conflict
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed in plan (U4 grep counts code uses only; U5 step 5 rewords the comment)
+
+### R3-3 — The post-import reload list omits the sync-import dialog's reload (app_screen.dart:752)
+- Trigger: U2 removes resolveRoleFor at app_screen.dart:737-738 and leaves load() at :752 on the URL-built ref → owner closes the sync-import dialog → owner controls drop to least-privileged until /meta answers
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified (triager)
+- Decision: Defer (D10)
+- Revisit when: U2's diff shows the sync-dialog reload (app_screen.dart ~752) using anything other than notifier.ref for the same trip id — check during U2 verification
+- Guard: —
+- Override: user: Fix now — one more line on the R2-3 list
+- Outcome: fixed in plan (app_screen.dart:752 added to U2 step 1 reload list)
