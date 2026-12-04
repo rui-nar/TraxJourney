@@ -213,6 +213,11 @@ enum VideoRequestPhase {
   /// The user said no. Nothing was sent.
   declined,
 
+  /// The user said no to the full trip's consent while a selection can be
+  /// made (review I1-1): nothing was sent, and only the scope can be chosen,
+  /// so a selection asks consent for its own days only (D9).
+  fullTripDeclined,
+
   /// No broker, `video` worker or ffmpeg on the server (plan or 409 says
   /// so, or a 503). No consent is asked for and nothing is sent.
   unavailable,
@@ -648,19 +653,31 @@ class VideoRequestNotifier extends ChangeNotifier {
   }
 
   /// Declining ends the request, except for a preview: the dialog goes back
-  /// to where it was and no preview is made; and for a scope switch: the
-  /// dialog goes back to the scope, plan and phase before it, keeping the
-  /// geometry already consented to and the preview (review U6R1-2).
+  /// to where it was and no preview is made; for a scope switch: the dialog
+  /// goes back to the scope, plan and phase before it, keeping the geometry
+  /// already consented to and the preview (review U6R1-2); and for the full
+  /// trip while a selection can be made: only the scope is offered, the
+  /// geometry kept (review I1-1).
   void declineConsent() {
     if (_consentFor == _ConsentFor.preview) {
       _setPreview(VideoPreviewPhase.idle);
       _set(_phaseBeforeConsent);
       return;
     }
+    if (_consentFor == _ConsentFor.plan && canSelectOnly && !selectionOnly) {
+      _set(VideoRequestPhase.fullTripDeclined);
+      return;
+    }
     final before = _beforeScopeSwitch;
-    // A switch made before any plan has nowhere to go back to.
-    if (_consentFor == _ConsentFor.scope && before?.plan != null) {
-      selectionOnly = before!.selectionOnly;
+    // A switch made before any plan has nowhere to go back to, unless the
+    // dialog was showing the scope without one: after a declined full trip
+    // or an error.
+    if (_consentFor == _ConsentFor.scope &&
+        before != null &&
+        (before.plan != null ||
+            before.phase == VideoRequestPhase.fullTripDeclined ||
+            before.phase == VideoRequestPhase.error)) {
+      selectionOnly = before.selectionOnly;
       plan = before.plan;
       quotaError = before.quotaError;
       errorMessage = before.errorMessage;
