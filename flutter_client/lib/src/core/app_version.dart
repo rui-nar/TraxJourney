@@ -7,7 +7,7 @@
 /// is the whole reason [VersionGate] exists.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Set by `--dart-define=APP_VERSION` at build time; already carries its `v`
 /// prefix from the release tag, so it is shown verbatim.

@@ -5,7 +5,7 @@
 // resolved one (issue #207). Fixed with a grey line colour, not a line-style
 // change.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';

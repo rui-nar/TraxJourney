@@ -6,7 +6,7 @@
 /// other way out (Cancel, the barrier, back) is a no and sends nothing.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class VideoConsentDialog extends StatelessWidget {
   /// How many encrypted activities the server asked for.

@@ -5,7 +5,7 @@
 library;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Renders [text] as ellipsized, single-line text. While [isSelected] and the
 /// text overflows its available width, it scrolls out and back once (a short

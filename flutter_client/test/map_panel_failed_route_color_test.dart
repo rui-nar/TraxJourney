@@ -6,7 +6,7 @@
 // Fixed with a distinct line colour on the map itself, mirroring the existing
 // degraded-route treatment (map_panel_degraded_route_color_test.dart).
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';

@@ -6,7 +6,7 @@
 /// explained here instead, since this is where the hand-off lands.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 

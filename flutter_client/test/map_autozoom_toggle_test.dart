@@ -3,7 +3,7 @@
 // Before the fix only a selection CHANGE queued the fit, so turning the toggle
 // on with a day already selected left the camera where it was.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';
 

@@ -8,7 +8,7 @@
 /// clipboard.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/design_tokens.dart';
 import '../share/share_asset_source_impl.dart';

@@ -3,7 +3,7 @@
 /// notifier owns that.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../billing/billing_service.dart' show formatBytes;
 import '../core/design_tokens.dart';

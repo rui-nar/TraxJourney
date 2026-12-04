@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import '../core/perf_timing.dart' show perfSpans;
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/foundation.dart' show compute, kIsWeb, visibleForTesting;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../map/geo_point.dart';
 import '../map/polyline_decoder.dart';
 import 'facets/project_facet.dart' show ElevationFacet;

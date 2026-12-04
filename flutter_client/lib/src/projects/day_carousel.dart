@@ -13,7 +13,7 @@ library;
 import 'dart:async' show Timer;
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/design_tokens.dart' show kShadow2, monoStyle;
 import 'facets/project_facet.dart' show ItemsFacet, SelectionFacet;

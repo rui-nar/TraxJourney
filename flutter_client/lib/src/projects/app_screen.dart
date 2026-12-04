@@ -4,7 +4,7 @@ library;
 
 import 'dart:async' show TimeoutException, Timer, StreamSubscription;
 import 'dart:typed_data' show Uint8List;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart' show LatLngBounds, MapEvent;
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:go_router/go_router.dart';

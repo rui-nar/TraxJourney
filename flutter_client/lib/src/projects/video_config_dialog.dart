@@ -14,7 +14,7 @@
 /// created: the server would make (and charge) a job nobody is shown.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/video_api.dart';

@@ -5,8 +5,8 @@ publish_to: 'none'
 version: 0.55.0+1
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
-  flutter: '>=3.0.0 <4.0.0'
+  sdk: ^3.14.0
+  flutter: '>=3.50.1'
 
 dependencies:
   flutter:
@@ -15,6 +15,10 @@ dependencies:
     sdk: flutter
 
   cupertino_icons: ^1.0.8
+
+  # Material widgets (#665): the SDK's package:flutter/material.dart is
+  # deprecated since Flutter 3.47; the same widgets now ship as this package.
+  material_ui: ^1.12.0
 
   # Networking
   http: ^1.2.2

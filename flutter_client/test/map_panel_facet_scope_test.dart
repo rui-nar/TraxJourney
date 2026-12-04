@@ -10,7 +10,7 @@
 // map_panel_selection_cost_test.dart: `build_specs` wraps the geo-derived
 // work and `style_markers` the restyle.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/core/perf_timing.dart';

@@ -9,7 +9,7 @@
 /// The Source section got this in #406; these pin it for the rest.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:traxjourney_client/src/projects/activity_panel.dart';

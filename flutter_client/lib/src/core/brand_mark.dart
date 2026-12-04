@@ -19,7 +19,7 @@ library;
 
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Edge of the square design space the paths are authored in.
 const double kBrandMarkCanvas = 160.0;

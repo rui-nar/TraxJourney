@@ -4,7 +4,7 @@
 // configured server URL stays visible on the login screen rather than only
 // inside the dialog. A separate group below pumps LoginScreen itself.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';

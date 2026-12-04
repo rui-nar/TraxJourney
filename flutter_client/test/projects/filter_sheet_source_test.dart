@@ -5,7 +5,7 @@
 /// source, because on a Strava-only trip the question has a single answer.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:traxjourney_client/src/projects/activity_panel.dart';

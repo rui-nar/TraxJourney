@@ -10,7 +10,7 @@
 // This guards the key assignment itself, not the full rebuild/flash — that
 // needs a running Flutter engine to observe frame-by-frame.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';
 

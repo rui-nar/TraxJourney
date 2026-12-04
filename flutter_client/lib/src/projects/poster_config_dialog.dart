@@ -6,7 +6,7 @@
 /// is visible before committing to a render.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'poster_preview_card.dart';
 

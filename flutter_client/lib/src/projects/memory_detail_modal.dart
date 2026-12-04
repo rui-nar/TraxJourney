@@ -1,6 +1,6 @@
 // ignore_for_file: deprecated_member_use
 import 'package:cryptography_plus/cryptography_plus.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/design_tokens.dart' show kMonoFontFamily;
 import '../api/client.dart';

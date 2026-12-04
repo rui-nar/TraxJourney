@@ -8,7 +8,7 @@
 /// Pumped under the real app theme throughout — see billing_section_test.dart.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/billing/billing_service.dart';
 import 'package:traxjourney_client/src/billing/plan_screen.dart';
