@@ -21,19 +21,15 @@ import 'package:sqflite/sqflite.dart';
 
 const _kTable = 'project_cache';
 
+/// The database version. 2 keys rows by `<uid>:<trip_id>` (issue #681);
+/// version 1 keyed them by owner and trip name.
+@visibleForTesting
+const kCacheStoreVersion = 2;
+
 Database? _db;
 bool _unavailable = false;
 
-Future<Database?> _open() async {
-  if (_unavailable) return null;
-  final existing = _db;
-  if (existing != null) return existing;
-  try {
-    final dir = await getDatabasesPath();
-    final db = await openDatabase(
-      '$dir/project_data_cache.db',
-      version: 1,
-      onCreate: (db, version) => db.execute('''
+Future<void> _createTable(Database db) => db.execute('''
         CREATE TABLE $_kTable (
           cache_key TEXT PRIMARY KEY,
           lock_version INTEGER NOT NULL,
@@ -44,7 +40,25 @@ Future<Database?> _open() async {
           full_details_gz BLOB,
           updated_at INTEGER NOT NULL
         )
-      '''),
+      ''');
+
+Future<Database?> _open() async {
+  if (_unavailable) return null;
+  final existing = _db;
+  if (existing != null) return existing;
+  try {
+    final dir = await getDatabasesPath();
+    final db = await openDatabase(
+      '$dir/project_data_cache.db',
+      version: kCacheStoreVersion,
+      onCreate: (db, version) => _createTable(db),
+      // A row keyed by trip name can never be found by trip id, and it is
+      // only a cache: the old rows are dropped, not migrated (#681 D3), and
+      // each trip is fetched again on its next open.
+      onUpgrade: (db, oldVersion, newVersion) async {
+        await db.execute('DROP TABLE IF EXISTS $_kTable');
+        await _createTable(db);
+      },
     );
     _db = db;
     return db;
@@ -54,6 +68,15 @@ Future<Database?> _open() async {
     _unavailable = true;
     return null;
   }
+}
+
+/// Closes and forgets the database, so a test's next call opens it again.
+@visibleForTesting
+Future<void> cacheStoreResetForTest() async {
+  final db = _db;
+  _db = null;
+  _unavailable = false;
+  await db?.close();
 }
 
 Future<void> cacheStoreInit() async {

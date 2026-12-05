@@ -311,7 +311,7 @@ void main() {
     h.notifier.selectDay(_day1);
     await h.settle();
     final prefs = await tester.runAsync(SharedPreferences.getInstance);
-    final saved = jsonDecode(prefs!.getString('project_ui_state_1:1:Japan')!)
+    final saved = jsonDecode(prefs!.getString('project_ui_state_1:Japan')!)
         as Map<String, dynamic>;
     expect(saved['sleeping'], ['Hotel'],
         reason: "the tap must not save the edit notifier's stale filter");

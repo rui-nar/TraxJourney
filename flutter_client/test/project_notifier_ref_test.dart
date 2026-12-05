@@ -70,9 +70,8 @@ void main() {
       expect(n.isProjectOwner, isFalse);
     });
 
-    test('the server caller_role corrects a wrong placeholder role (issue '
-        '#109) — resolveRoleFor guesses editor for any non-own ref, but the '
-        'load response is authoritative', () async {
+    test('the server caller_role corrects a role the ref held (issue #109) — '
+        'the load response is authoritative', () async {
       final service = _FakeProjectService()..callerRole = 'viewer';
       final n = _TestProjectNotifier(service);
       await n.load(const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor'));

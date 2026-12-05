@@ -324,55 +324,6 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     _videoStatusNotifier.resume(widget.projectRef);
   }
 
-  // The trip's name changed in the URL — a rename this screen followed
-  // (issue #679, D3). The State is kept, so what initState keyed on the old
-  // name moves to the new one here.
-  @override
-  void didUpdateWidget(AppScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.tripId == oldWidget.tripId) return;
-    final notifier = context.read<ProjectNotifier>();
-    final userId = context.read<AuthNotifier>().user?.id;
-    // A trip change the notifier does not know about (R1-2): logged only.
-    if (notifier.ref?.id != widget.tripId) {
-      debugPrint('AppScreen: trip changed from "${oldWidget.tripId}" '
-          'to "${widget.tripId}", notifier holds "${notifier.ref?.id}"');
-    }
-    saveLastOpenedProject(userId, widget.projectRef.orKnown(notifier.ref));
-    _videoStatusNotifier.retarget(oldWidget.projectRef, widget.projectRef);
-    _posterStatusNotifier.retarget(oldWidget.projectRef, widget.projectRef);
-  }
-
-  // Set while a _followRename() is scheduled, so a rebuild before it runs
-  // does not schedule a second one.
-  bool _followRenameScheduled = false;
-
-  /// Moves this screen's URL to the new name of a rename made from it
-  /// (issue #679, D2). Only while this screen is on top: a page opened from
-  /// it meanwhile is left alone, and the rename followed once it closes.
-  void _followRename() {
-    _followRenameScheduled = false;
-    if (!mounted || GoRouter.maybeOf(context) == null) return;
-    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
-    final to = context.read<ProjectNotifier>().takeRename(widget.projectRef);
-    if (to == null) return;
-    // Same guard as the view toggle: the map may not have attached yet.
-    double? lat, lng, zoom;
-    try {
-      final cam = _mapController.mapController.camera;
-      lat = cam.center.latitude;
-      lng = cam.center.longitude;
-      zoom = cam.zoom;
-    } catch (_) {}
-    context.replace(viewportSyncPath(
-      basePath: '/app',
-      tripId: to.id,
-      lat: lat,
-      lng: lng,
-      zoom: zoom,
-    ));
-  }
-
   @override
   void dispose() {
     _mapEventSub?.cancel();
@@ -856,19 +807,6 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     // The notifier itself, so an account change (a new notifier, with new
     // facets) rebuilds the facet listeners below. Its notifies do not.
     final notifier = context.select<ProjectNotifier, ProjectNotifier>((n) => n);
-    // A rename made from this trip (issue #679, D2), followed once this
-    // screen is on top: read here so either change rebuilds it, however
-    // settings was left and whenever the rename answered.
-    final renamedFrom =
-        context.select<ProjectNotifier, ProjectRef?>((n) => n.pendingRenameFrom);
-    final isCurrent = ModalRoute.of(context)?.isCurrent ?? false;
-    if (isCurrent &&
-        !_followRenameScheduled &&
-        renamedFrom != null &&
-        renamedFrom.id == widget.tripId) {
-      _followRenameScheduled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _followRename());
-    }
 
     final isNarrow = MediaQuery.sizeOf(context).width < 720;
 

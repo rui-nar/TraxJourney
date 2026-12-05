@@ -76,14 +76,35 @@ void main() {
     expect(await projectDataCache.readFullGeo(other), {'trip': 'Other'});
   });
 
-  test('a shared (non-own) project is keyed by owner, not just name', () async {
+  test('a same-named trip of another owner is keyed by its own id', () async {
     const mine = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
-    const shared = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 42, role: 'owner');
+    const shared = ProjectRef(id: 'Trip-42', name: 'Trip', ownerId: 42, role: 'owner');
     projectDataCache.onMetaFetched(mine, {'lock_version': 1});
     projectDataCache.writeFullGeo(mine, {'who': 'me'});
 
     expect(await projectDataCache.readFullGeo(shared), isNull,
         reason: 'a companion trip of the same name must not read the owner\'s cache entry');
+  });
+
+  test('entries are keyed by user and trip id, so a rename keeps them '
+      '(#681)', () async {
+    projectDataCache.setCurrentUser(3);
+    projectDataCache.onMetaFetched(
+        const ProjectRef(id: 't1', name: 'Japan', ownerId: 7, role: 'editor'),
+        {'lock_version': 1});
+    projectDataCache.writeFullGeo(
+        const ProjectRef(id: 't1', name: 'Japan', ownerId: 7, role: 'editor'),
+        {'trip': 't1'});
+
+    expect(projectDataCache.memoryKeys, ['3:t1']);
+    expect(
+        await projectDataCache
+            .readFullGeo(const ProjectRef(id: 't1', name: 'Alps', role: 'editor')),
+        {'trip': 't1'},
+        reason: 'renamed since');
+    expect(await projectDataCache.readFullGeo(const ProjectRef.fromUrl('t1')),
+        {'trip': 't1'},
+        reason: 'opened from a URL that carries the id only');
   });
 
   test('setCurrentUser rescopes the cache — switching accounts on one '

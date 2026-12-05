@@ -967,41 +967,19 @@ class ProjectNotifier extends ChangeNotifier
   /// Where [ref]'s UI state lives, or null when it is not persisted. Every
   /// read and write goes through here (#409 review).
   ///
-  /// `project_ui_state_<you>:<owner>:<name>`, which is unique where the name
-  /// alone never was:
-  ///   * a trip name is unique per owner, not globally, so a companion's trip
-  ///     is likely to share a name with one of yours (#106);
-  ///   * one browser can hold more than one account's sessions (#93).
-  /// Keyed by name alone, opening either of those restored *your* state,
-  /// pruned it against *their* data and wrote the loss back.
+  /// `project_ui_state_<you>:<trip_id>` (issue #681). The trip id names one
+  /// trip across all owners and survives a rename; the account is in it
+  /// because one browser can hold more than one account's sessions (#93), and
+  /// each has its own view of a shared trip. Null — nothing saved or restored
+  /// — when no account is signed in to say whose state it is.
   ///
-  /// "Own" is decided by id, not by role: the owner is the signed-in account
-  /// whether [ProjectRef.ownerId] is null (a deep link) or your own id (the
-  /// projects list opens your trips as `?owner=<you>`), and neither depends on
-  /// a role that is only a guess until /meta answers. Null — nothing saved or
-  /// restored — when no account is signed in to say whose state it is.
+  /// State saved under the earlier name-based keys is not migrated: those
+  /// keys are left behind, as they are small (#681 D3).
   String? _uiStateKey(ProjectRef ref) {
     if (!persistsUiState) return null;
     final self = api.tokenUserId;
     if (self == null) return null;
-    return 'project_ui_state_$self:${ref.ownerId ?? self}:${ref.name}';
-  }
-
-  /// The name-only key UI state lived under before [_uiStateKey]. Only ever
-  /// read for the signed-in account's own trip, and only online, when that trip
-  /// has no state under [_uiStateKey] yet; that restore moves it across and
-  /// deletes it once the store confirms the write, so state saved before the
-  /// upgrade restores once, for whichever account claims it first.
-  ///
-  /// Nothing else deletes it. A trip that already has state of its own (a tap
-  /// during an offline first open, say) never reads it, and it stays behind
-  /// for another account's same-named trip to claim: deleting a key nobody has
-  /// claimed lost state outright, once when the cache held a write the store
-  /// had refused, and once when it was another account's (#409 review).
-  String? _legacyUiStateKey(ProjectRef ref) {
-    final self = api.tokenUserId;
-    final own = ref.ownerId == null || ref.ownerId == self;
-    return own ? 'project_ui_state_${ref.name}' : null;
+    return 'project_ui_state_$self:${ref.id}';
   }
 
   /// The saved-state key the in-memory filters belong to; see [load].
@@ -1067,15 +1045,7 @@ class ProjectNotifier extends ChangeNotifier
       // issue #283: also reject a same-ref load that superseded this one
       // while awaiting prefs, which a bare ref comparison can't detect.
       if (!_isCurrent(token, loadRef)) return;
-      var raw = prefs.getString(key);
-      // Not offline: an offline restore does not prune (below), so the old
-      // key's values would be applied raw — and that key is not per account,
-      // so they may be another account's tags and sleeping modes, offered as
-      // chips and saved under this account on the next tap.
-      final oldKey = offlineFromCache ? null : _legacyUiStateKey(ref);
-      final hasOld = oldKey != null && prefs.containsKey(oldKey);
-      final migrating = raw == null && hasOld;
-      if (migrating) raw = prefs.getString(oldKey);
+      final raw = prefs.getString(key);
       if (raw == null) return;
       final data = jsonDecode(raw) as Map<String, dynamic>;
 
@@ -1142,20 +1112,12 @@ class ProjectNotifier extends ChangeNotifier
       // new import, another hike, a re-added tag): the list narrows and the
       // badge lights up for a filter the user never re-ticked.
       //
-      // State read from the old key is written under the new one the same
-      // way, and the old key deleted only once the store has confirmed that
-      // write — otherwise it would be read again on every open, and deleting
-      // it after a refused write would lose it outright.
-      //
       // This has to run LAST. _saveUiState builds its payload synchronously
       // before its first await, and load() nulls the four selection fields
       // before fetching — so saving here from anywhere above would persist
       // those nulls and destroy the saved day/activity/segment/memory that the
       // restores just above are in the middle of reading back.
-      if (pruned || migrating) {
-        final written = await _saveUiState();
-        if (migrating && written) await prefs.remove(oldKey);
-      }
+      if (pruned) await _saveUiState();
     } catch (_) {
       // Malformed/missing prefs — restore is best-effort only.
     }
@@ -1266,7 +1228,6 @@ class ProjectNotifier extends ChangeNotifier
     _reloadTrack.invalidate();
     _detailsOnlyReloadTrack.invalidate();
     this.ref = ref;
-    _pendingRename = null;
     // Filters are kept only while they belong to the same saved state: the
     // same account's view of the same trip. This notifier is app-wide and
     // outlives a logout, so keeping them for "the same trip" by name and owner
@@ -1379,11 +1340,13 @@ class ProjectNotifier extends ChangeNotifier
       }
       if (!_isCurrent(token, ref)) return;
 
-      // caller_role (issue #109) is the server's authoritative answer to
-      // "what's my tier here" — corrects the resolveRoleFor() placeholder
-      // guess (own projects don't send it; role stays "owner").
+      // The body names the trip and says whose it is and what the caller may
+      // do here: `owner_id` and `caller_role` (issues #109, #681 D14). A ref
+      // built from a URL knows neither (D9b), and becomes known here. A body
+      // without them leaves the ref's own values.
       this.ref = ref.copyWith(
         name: details['name'] as String? ?? name,
+        ownerId: details['owner_id'] as int?,
         role: details['caller_role'] as String? ?? ref.role,
       );
       itemsFacetWriter.setTripDates(
@@ -2502,8 +2465,6 @@ class ProjectNotifier extends ChangeNotifier
     _lastDegradedRouteCount = null;
     degradedRouteUpgradeAvailable = false;
     ref = null;
-    _pendingRename = null;
-    _lastRename = null;
     // The next trip starts its own seeds; a running one stops at its trip check.
     _postEditSeedRef = null;
     _postEditSeedAgain = false;
@@ -2559,56 +2520,24 @@ class ProjectNotifier extends ChangeNotifier
     notifyListeners();
   }
 
-  /// The last successful rename, until the trip screen follows it with
-  /// [takeRename] (issue #679). A load or clear drops it, so it never
-  /// redirects a later visit to another trip that has the old name.
-  ({ProjectRef from, ProjectRef to})? _pendingRename;
-
-  /// The last successful rename, kept after [takeRename] and across loads so
-  /// a check still holding its old ref can tell it was renamed (D5, R1-3).
-  /// Replaced by the next rename; dropped by [clear].
-  ({ProjectRef from, ProjectRef to})? _lastRename;
-
-  /// The trip a rename not yet followed was made from, or null.
-  ProjectRef? get pendingRenameFrom => _pendingRename?.from;
-
-  /// The new ref of a rename made from [current] (name and owner), handed
-  /// out once; null, and the record kept, for any other trip.
-  ProjectRef? takeRename(ProjectRef current) {
-    final pending = _pendingRename;
-    if (pending == null || !_sameTrip(pending.from, current)) return null;
-    _pendingRename = null;
-    return pending.to;
-  }
-
-  static bool _sameTrip(ProjectRef a, ProjectRef b) =>
-      a.name == b.name && a.ownerId == b.ownerId;
-
+  /// Renames the open trip. A rename is only a name change: the trip is
+  /// addressed by its id, so every URL, key and check that holds the trip
+  /// stays valid and nothing has to follow it (issue #681, D10).
   Future<String?> renameProject(String newName) async {
     final ref = this.ref;
     if (ref == null) return null;
     // The PUT may answer after this notifier has moved to another trip; the
     // rename then belongs to a trip it no longer holds (R2-1).
-    bool moved() {
-      final now = this.ref;
-      return now == null || !_sameTrip(now, ref);
-    }
+    bool moved() => this.ref != ref;
     try {
       final result = await api.put(
         ref.path(),
         {'new_name': newName},
       ) as Map<String, dynamic>;
       if (moved()) return null;
-      final renamed = ref.copyWith(name: result['name'] as String);
-      this.ref = renamed;
-      // A second rename before the screen followed the first keeps the
-      // first one's origin: the screen still shows that name (U2R1-1).
-      final pending = _pendingRename;
-      final from = pending != null && _sameTrip(pending.to, ref)
-          ? pending.from
-          : ref;
-      _pendingRename = (from: from, to: renamed);
-      _lastRename = (from: ref, to: renamed);
+      // From the ref held now, not the one captured: a load that answered
+      // meanwhile may have corrected the owner or role.
+      this.ref = this.ref!.copyWith(name: result['name'] as String? ?? newName);
       notifyListeners();
       return projectName;
     } on Exception catch (e) {
@@ -2617,21 +2546,6 @@ class ProjectNotifier extends ChangeNotifier
       notifyListeners();
       return null;
     }
-  }
-
-  /// Logs a background check dropped because the trip it captured was
-  /// renamed under it (D5, R1-3). Not restarted: the drop stays as it was.
-  void _logRenamedUnder(ProjectRef captured, String what) {
-    final now = ref;
-    final last = _lastRename;
-    if (now == null ||
-        last == null ||
-        !_sameTrip(last.from, captured) ||
-        !_sameTrip(last.to, now)) {
-      return;
-    }
-    debugPrint('ProjectNotifier: $what stopped, trip renamed from '
-        '"${captured.name}" to "${now.name}"');
   }
 
   // ── API config pass-throughs ───────────────────────────────────────────────
@@ -2765,10 +2679,7 @@ class ProjectNotifier extends ChangeNotifier
   Future<void> checkDegradedRouteUpgrade(ProjectRef ref) => _checkDegradedRouteUpgrade(ref);
 
   Future<void> _checkDegradedRouteUpgrade(ProjectRef ref) async {
-    if (this.ref != ref) {
-      _logRenamedUnder(ref, 'degraded-route check');
-      return;
-    }
+    if (this.ref != ref) return;
     perfSpans.recordBackgroundRefresh('degraded_route_check');
     Map<String, dynamic> meta;
     try {
@@ -2776,10 +2687,7 @@ class ProjectNotifier extends ChangeNotifier
     } on Exception {
       return; // transient — the next tick tries again
     }
-    if (this.ref != ref) {
-      _logRenamedUnder(ref, 'degraded-route check');
-      return;
-    }
+    if (this.ref != ref) return;
     final count = _degradedSegmentCount(meta);
     final previous = _lastDegradedRouteCount;
     if (previous != null && count < previous) {
@@ -3316,20 +3224,14 @@ class ProjectNotifier extends ChangeNotifier
     final deadline = DateTime.now().add(timeout);
     while (DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(interval);
-      if (this.ref != ref) { // navigated away
-        _logRenamedUnder(ref, 'activity refresh poll');
-        return;
-      }
+      if (this.ref != ref) return; // navigated away
       Map<String, dynamic> meta;
       try {
         meta = await _service.getDetailsMeta(ref);
       } on Exception {
         continue; // transient network error — retry on the next tick
       }
-      if (this.ref != ref) {
-        _logRenamedUnder(ref, 'activity refresh poll');
-        return;
-      }
+      if (this.ref != ref) return;
 
       final rawActivities = meta['activities'];
       final fresh = rawActivities is List
@@ -4135,8 +4037,10 @@ class ProjectNotifier extends ChangeNotifier
         : [];
     final undecrypted = await _revealItemText(nextItems);
     if (stale()) return false;
+    // owner_id and caller_role as in load() (#681 D9b, D14).
     this.ref = ref.copyWith(
       name: details['name'] as String? ?? ref.name,
+      ownerId: details['owner_id'] as int?,
       role: details['caller_role'] as String? ?? ref.role,
     );
     itemsFacetWriter.setTripDates(
@@ -4187,7 +4091,7 @@ class ProjectNotifier extends ChangeNotifier
   @visibleForTesting
   Future<void> catchUpSettled() => Future.wait(_catchUpRunning.values.toList());
 
-  String _tripKey(ProjectRef r) => '${r.ownerId ?? 0}/${r.name}';
+  String _tripKey(ProjectRef r) => r.id;
 
   /// The pre-reveal copy a pass needs, or null when no pass can run: locked
   /// or encryption off, or a share-link view that has no account session.

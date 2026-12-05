@@ -177,8 +177,15 @@ void main() {
       expect(holder.takeFor(alps), isNull, reason: 'no trip chosen yet');
       holder.chooseTrip(alps);
       expect(holder.takeFor(const ProjectRef(id: 'Other', name: 'Other', role: 'owner')), isNull);
-      expect(holder.takeFor(const ProjectRef(id: 'Alps', name: 'Alps', ownerId: 7, role: 'owner')),
+      // Same name, another trip: trips are told apart by id (#681 D9).
+      expect(holder.takeFor(const ProjectRef(id: 'Alps2', name: 'Alps', role: 'owner')),
           isNull);
+      // The chosen trip opened from its URL, which carries the id only.
+      expect(holder.takeFor(const ProjectRef.fromUrl('Alps'))!.name, 'ride.gpx');
+      expect(holder.file, isNull);
+
+      await holder.receive(Future.value(_read('ride.gpx', _gpx)));
+      holder.chooseTrip(alps);
       expect(holder.takeFor(alps)!.name, 'ride.gpx');
       expect(holder.takeFor(alps), isNull);
       expect(holder.file, isNull);

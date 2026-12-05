@@ -314,77 +314,88 @@ void main() {
     });
   });
 
-  group('PosterStatusNotifier.retarget (trip rename)', () {
-    test('a running job follows the rename: polls and resumes under the new '
-        'name', () async {
-      final paths = <String>[];
-      final mock = MockClient((req) async {
-        paths.add(req.url.path);
-        return _json(200, {'status': 'running', 'stage': null, 'error_message': null});
+  group('PosterStatusNotifier stored job (issue #681)', () {
+    test('an id-less stored job is dropped, not resumed', () async {
+      SharedPreferences.setMockInitialValues({
+        _kPrefKey: jsonEncode({'name': 'Trip', 'role': 'owner', 'jobId': 9}),
       });
-      final client = ApiClient(httpClient: mock)..setToken('jwt');
-      final n = PosterStatusNotifier(client: client, pollInterval: Duration.zero);
-
-      await n.start(ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), jobId: 10);
-      await n.retarget(
-          const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
-      paths.clear();
-      await pumpEventQueue(times: 10);
-      expect(paths, isNotEmpty);
-      expect(paths.toSet(), {'/api/projects/Alps/poster/10'});
-      n.dispose();
-
-      final prefs = await SharedPreferences.getInstance();
-      final saved = jsonDecode(prefs.getString(_kPrefKey)!) as Map<String, dynamic>;
-      expect(saved['name'], 'Alps');
-      expect(saved['jobId'], 10);
-      final resumed = PosterStatusNotifier(
-          client: client, pollInterval: const Duration(hours: 1));
-      await resumed.resume(const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
-      expect(resumed.state, PosterCardState.generating);
-      resumed.dispose();
-    });
-
-    test('a job of another trip is untouched', () async {
-      final paths = <String>[];
-      final mock = MockClient((req) async {
-        paths.add(req.url.path);
-        return _json(200, {'status': 'running', 'stage': null, 'error_message': null});
-      });
-      final client = ApiClient(httpClient: mock)..setToken('jwt');
-      final n = PosterStatusNotifier(client: client, pollInterval: Duration.zero);
-
-      await n.start(ref: const ProjectRef(id: 'Other', name: 'Other', role: 'owner'), jobId: 11);
-      await n.retarget(
-          const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
-      paths.clear();
-      await pumpEventQueue(times: 10);
-      expect(paths.toSet(), {'/api/projects/Other/poster/11'});
-      n.dispose();
-
-      final prefs = await SharedPreferences.getInstance();
-      final saved = jsonDecode(prefs.getString(_kPrefKey)!) as Map<String, dynamic>;
-      expect(saved['name'], 'Other');
-      expect(saved['jobId'], 11);
-    });
-
-    test('with no job, nothing happens', () async {
       var getCalls = 0;
       final mock = MockClient((req) async {
         getCalls++;
         return _json(200, {'status': 'running', 'stage': null, 'error_message': null});
       });
       final client = ApiClient(httpClient: mock)..setToken('jwt');
-      final n = PosterStatusNotifier(client: client, pollInterval: Duration.zero);
+      final n = PosterStatusNotifier(
+          client: client, pollInterval: const Duration(hours: 1));
 
-      await n.retarget(
-          const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
-      await pumpEventQueue(times: 10);
+      await n.resume(const ProjectRef(id: 't1', name: 'Trip', role: 'owner'));
 
       expect(n.state, PosterCardState.hidden);
       expect(getCalls, 0);
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString(_kPrefKey), isNull);
+      expect(prefs.containsKey(_kPrefKey), isFalse);
+      n.dispose();
+    });
+
+    test('a stored id resumes, whatever name the trip has now', () async {
+      SharedPreferences.setMockInitialValues({
+        _kPrefKey: jsonEncode(
+            {'id': 't1', 'name': 'Trip', 'role': 'owner', 'jobId': 9}),
+      });
+      final paths = <String>[];
+      final mock = MockClient((req) async {
+        paths.add(req.url.path);
+        return _json(200, {'status': 'running', 'stage': null, 'error_message': null});
+      });
+      final client = ApiClient(httpClient: mock)..setToken('jwt');
+      final n = PosterStatusNotifier(
+          client: client, pollInterval: const Duration(hours: 1));
+
+      // Renamed since, and opened from a URL that carries the id only.
+      await n.resume(const ProjectRef.fromUrl('t1'));
+
+      expect(n.state, PosterCardState.generating);
+      expect(paths, ['/api/projects/t1/poster/9']);
+      n.dispose();
+    });
+
+    test("another trip's stored job is left alone", () async {
+      final stored = jsonEncode(
+          {'id': 't2', 'name': 'Trip', 'role': 'owner', 'jobId': 9});
+      SharedPreferences.setMockInitialValues({_kPrefKey: stored});
+      var getCalls = 0;
+      final mock = MockClient((req) async {
+        getCalls++;
+        return _json(200, {'status': 'running', 'stage': null, 'error_message': null});
+      });
+      final client = ApiClient(httpClient: mock)..setToken('jwt');
+      final n = PosterStatusNotifier(
+          client: client, pollInterval: const Duration(hours: 1));
+
+      // Same name, another trip.
+      await n.resume(const ProjectRef(id: 't1', name: 'Trip', role: 'owner'));
+
+      expect(n.state, PosterCardState.hidden);
+      expect(getCalls, 0);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(_kPrefKey), stored);
+      n.dispose();
+    });
+
+    test('a started job is stored with its trip id', () async {
+      final mock = MockClient((req) async =>
+          _json(200, {'status': 'running', 'stage': null, 'error_message': null}));
+      final client = ApiClient(httpClient: mock)..setToken('jwt');
+      final n = PosterStatusNotifier(
+          client: client, pollInterval: const Duration(hours: 1));
+
+      await n.start(
+          ref: const ProjectRef(id: 't1', name: 'Trip', role: 'owner'), jobId: 4);
+
+      final prefs = await SharedPreferences.getInstance();
+      final saved = jsonDecode(prefs.getString(_kPrefKey)!) as Map<String, dynamic>;
+      expect(saved['id'], 't1');
+      expect(saved['jobId'], 4);
       n.dispose();
     });
   });

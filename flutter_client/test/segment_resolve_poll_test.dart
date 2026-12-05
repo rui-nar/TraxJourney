@@ -400,7 +400,7 @@ void main() {
 
       await tester.pump(const Duration(seconds: 3));
       final calls = server.metaCalls;
-      n.ref = const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor');
+      n.ref = const ProjectRef(id: 'Trip-7', name: 'Trip', ownerId: 7, role: 'editor');
       await tester.pump(const Duration(minutes: 1));
 
       expect(outcome().result?['route_status'], 'cancelled');

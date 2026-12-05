@@ -17,7 +17,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
@@ -33,7 +32,7 @@ import '../helpers/signed_in.dart';
 const _me = 3;
 const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 // UI state is keyed by account, owner and trip name (#409 review).
-const _key = 'project_ui_state_$_me:$_me:Trip';
+const _key = 'project_ui_state_$_me:Trip';
 const _day1 = '2026-06-01';
 const _day2 = '2026-06-02';
 
@@ -363,9 +362,9 @@ void main() {
     // state is set up through the app and checked by reopening your own trip,
     // so these hold whatever the key looks like.
     const mine = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
-    // As AppScreen passes it: ?owner=7 from the URL, and a role guessed before
-    // /meta answers — "editor" for anyone else's trip.
-    const theirs = ProjectRef(id: 'Japan', name: 'Japan', ownerId: 7, role: 'editor');
+    // Owner 7's own "Japan": the same name, another trip, so another id (#681),
+    // with a role guessed before /meta answers — "editor" for anyone else's trip.
+    const theirs = ProjectRef(id: 'theirJapan', name: 'Japan', ownerId: 7, role: 'editor');
 
     Map<String, dynamic> hike(int id) => {
           'id': id,
@@ -467,7 +466,7 @@ void main() {
       final shared = await _loaded(service, ref: theirs);
 
       service.metaGate = Completer<void>();
-      final reload = shared.load(const ProjectRef(id: 'Japan', name: 'Japan', ownerId: 7, role: 'owner'));
+      final reload = shared.load(const ProjectRef(id: 'theirJapan', name: 'Japan', ownerId: 7, role: 'owner'));
       shared.selectActivity(1);
       await pumpEventQueue();
       service.metaGate!.complete();
@@ -554,7 +553,7 @@ void main() {
 
     for (final (label, ref, first) in [
       ("a companion's trip from the projects list",
-          const ProjectRef(id: 'Japan', name: 'Japan', ownerId: 7, role: 'owner'), 7),
+          const ProjectRef(id: 'theirJapan', name: 'Japan', ownerId: 7, role: 'owner'), 7),
       ('an own trip of the same name, deep-linked', mine, _me),
     ]) {
       test('after a logout, the next account to open $label inherits nothing',
@@ -686,186 +685,57 @@ void main() {
       expect(notifier.selectionFacet.activityTypeFilter, isEmpty);
     });
 
-    group('state saved before the key changed', () {
-      const legacyKey = 'project_ui_state_Japan';
-      final legacyState = jsonEncode({
-        'activityTypes': ['hike', 'kayak'], // no kayak left: pruned on load
-        'selectedDay': _day1,
-        'selectedActivityId': '2',
+    group('keyed by trip id (issue #681)', () {
+      test('a rename keeps the state', () async {
+        await saveMyJapan();
+
+        final renamed = await _loaded(
+            _Service(_Trip()..activities.add(hike(2)),
+                name: 'Alps', callerRole: 'owner'),
+            ref: const ProjectRef(id: 'Japan', name: 'Alps', role: 'owner'));
+
+        expect(renamed.selectionFacet.activityTypeFilter, {'hike'});
+        expect(renamed.selectionFacet.selectedActivityId, '2');
       });
 
-      test('restores for your own trip, and moves to the new key', () async {
-        SharedPreferences.setMockInitialValues({legacyKey: legacyState});
-
-        final own = await _loaded(myJapan(), ref: mine);
-        expect(own.selectionFacet.activityTypeFilter, {'hike'});
-        expect(own.selectionFacet.selectedDay, _day1);
-        expect(own.selectionFacet.selectedActivityId, '2');
-
-        final prefs = await SharedPreferences.getInstance();
-        expect(prefs.getString(legacyKey), isNull,
-            reason: 'claimed by the first restore, not read on every open');
-
-        own.selectDay(_day2);
-        await pumpEventQueue();
-        final next = await _loaded(myJapan(), ref: mine);
-        expect(next.selectionFacet.selectedDay, _day2);
-        expect(next.selectionFacet.activityTypeFilter, {'hike'});
-      });
-
-      test('is read once even when the restore changes nothing', () async {
-        // Nothing stale and no tap: before, only a pruning restore or a user
-        // action wrote the new key, so the old one was read again every time.
-        SharedPreferences.setMockInitialValues({
-          legacyKey: jsonEncode({
-            'activityTypes': ['hike'],
-            'selectedDay': _day1,
-          }),
-        });
-
-        await _loaded(myJapan(), ref: mine);
-        final prefs = await SharedPreferences.getInstance();
-        expect(prefs.getString(legacyKey), isNull);
-
-        // Another account's own "Japan" no longer finds it.
-        signInAs(4);
-        final theirs = await _loaded(myJapan(), ref: mine);
-        expect(theirs.selectionFacet.hasActiveFilter, isFalse);
-
-        signInAs(_me);
-        final again = await _loaded(myJapan(), ref: mine);
-        expect(again.selectionFacet.activityTypeFilter, {'hike'});
-        expect(again.selectionFacet.selectedDay, _day1);
-      });
-
-      test('is not read on an offline load', () async {
-        // Offline restores do not prune, and the old key is not per account:
-        // its tags and sleeping modes could be another account's, applied raw,
-        // offered as chips and saved as this account's on the next tap.
-        projectDataCache.resetForTest();
-        SharedPreferences.setMockInitialValues({
-          legacyKey: jsonEncode({
-            'tags': ['anniversary-secret'],
-            'sleeping': ['Friend'],
-          }),
-        });
-        final service = myJapan();
-        projectDataCache.onMetaFetched(mine, service._payload());
-        service.offline = true;
-
-        final offline = await _loaded(service, ref: mine);
-        expect(offline.offlineFromCache, isTrue);
-        expect(offline.selectionFacet.hasActiveFilter, isFalse);
-        offline.selectDay(_day1);
-        await pumpEventQueue();
-
-        final prefs = await SharedPreferences.getInstance();
-        expect(prefs.getString(legacyKey), isNotNull,
-            reason: 'an offline load neither reads nor deletes it');
-        expect(prefs.getString('project_ui_state_$_me:$_me:Japan'),
-            isNot(contains('anniversary-secret')));
-
-        // Back online. The tap above gave the trip state of its own, which is
-        // what restores; the old key is not read, and is not deleted either.
-        service.offline = false;
-        await offline.load(mine);
-        await pumpEventQueue();
-        expect(offline.offlineFromCache, isFalse);
-        expect(offline.selectionFacet.hasActiveFilter, isFalse,
-            reason: "the tap's state wins, and it has no filter");
-        expect(offline.selectionFacet.selectedDay, _day1, reason: 'the offline tap stands');
-        expect(prefs.getString(legacyKey), isNotNull,
-            reason: 'nothing deletes a key no restore has claimed');
-      });
-
-      test("is left for another account's trip when one already has state",
+      test('a trip opened from its URL, which carries the id only, restores',
           () async {
-        // Account 4 opens its own "Japan" offline and taps, so its trip has
-        // state of its own before it ever reads the old key. Deleting the old
-        // key as a leftover then threw away state account 3 had not yet
-        // claimed.
-        projectDataCache.resetForTest();
-        SharedPreferences.setMockInitialValues({legacyKey: legacyState});
-        signInAs(4);
-        final service = myJapan();
-        projectDataCache.onMetaFetched(mine, service._payload());
-        service.offline = true;
-        final theirs = await _loaded(service, ref: mine);
-        theirs.selectDay(_day2);
-        await pumpEventQueue();
-        service.offline = false;
-        await theirs.load(mine);
-        await pumpEventQueue();
-        expect(theirs.selectionFacet.selectedDay, _day2);
+        await saveMyJapan();
 
-        signInAs(_me);
-        final own = await _loaded(myJapan(), ref: mine);
-        expect(own.selectionFacet.activityTypeFilter, {'hike'});
-        expect(own.selectionFacet.selectedDay, _day1);
-        expect(own.selectionFacet.selectedActivityId, '2');
+        final fromUrl =
+            await _loaded(myJapan(), ref: const ProjectRef.fromUrl('Japan'));
+
+        expect(fromUrl.selectionFacet.activityTypeFilter, {'hike'});
+        expect(fromUrl.selectionFacet.selectedActivityId, '2');
       });
 
-      for (final (label, store) in [
-        ('throws, as a full localStorage does', _RefusingStore.throwing),
-        ('reports failure, as a failed Android commit does',
-            _RefusingStore.failing),
+      test('the key is the account and the trip id', () async {
+        await saveMyJapan();
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getKeys(), {'project_ui_state_$_me:Japan'});
+      });
+
+      for (final (label, oldKey) in [
+        ('by name alone', 'project_ui_state_Japan'),
+        ('by account, owner and name', 'project_ui_state_$_me:$_me:Japan'),
       ]) {
-        test('survives a migration write the store $label, and a second load',
+        test('state saved $label is neither restored nor deleted (D3)',
             () async {
-          // The plugin puts a value in its in-memory cache before it calls the
-          // store, so reading the new key back cannot confirm the write: the
-          // old key was deleted, and after a page load neither was left. The
-          // same refused write also sits in the cache for the rest of the
-          // session, so a second load (an import, an Undo, a Retry) sees the
-          // new key there — and must not take that as leave to delete the old.
-          final backing = store({
-            'flutter.$legacyKey': jsonEncode({
-              'activityTypes': ['hike'],
-              'selectedDay': _day1,
-            }),
+          final old = jsonEncode({
+            'activityTypes': ['hike'],
+            'selectedActivityId': '2',
           });
-          SharedPreferences.resetStatic();
-          SharedPreferencesStorePlatform.instance = backing;
+          SharedPreferences.setMockInitialValues({oldKey: old});
 
           final own = await _loaded(myJapan(), ref: mine);
-          expect(own.selectionFacet.activityTypeFilter, {'hike'});
 
-          // What the next page load will find: the store, not the cache.
-          var persisted = await backing.getAll();
-          expect(persisted.containsKey('flutter.$legacyKey'), isTrue,
-              reason: 'nothing was written, so nothing may be deleted');
-
-          await own.load(mine);
-          await pumpEventQueue();
-          persisted = await backing.getAll();
-          expect(persisted.containsKey('flutter.project_ui_state_$_me:$_me:Japan'),
-              isFalse,
-              reason: 'the store refused every write');
-          expect(persisted.containsKey('flutter.$legacyKey'), isTrue,
-              reason: 'the only stored copy survives the second load');
+          expect(own.selectionFacet.hasActiveFilter, isFalse);
+          expect(own.selectionFacet.selectedActivityId, isNull);
+          final prefs = await SharedPreferences.getInstance();
+          expect(prefs.getString(oldKey), old);
         });
       }
-
-      test('restores when your own trip is opened from the projects list',
-          () async {
-        SharedPreferences.setMockInitialValues({legacyKey: legacyState});
-
-        final own = await _loaded(myJapan(),
-            ref: const ProjectRef(id: 'Japan', name: 'Japan', ownerId: _me, role: 'owner'));
-
-        expect(own.selectionFacet.activityTypeFilter, {'hike'});
-      });
-
-      test('is not read for a trip shared with you', () async {
-        SharedPreferences.setMockInitialValues({legacyKey: legacyState});
-
-        final shared = await _loaded(
-            _Service(_Trip()..activities.add(hike(2)),
-                name: 'Japan', callerRole: 'editor'),
-            ref: theirs);
-
-        expect(shared.selectionFacet.hasActiveFilter, isFalse);
-      });
     });
   });
 
@@ -932,23 +802,4 @@ void main() {
       expect((await _stored())['sleeping'], isEmpty);
     });
   });
-}
-
-/// A store that refuses every write, the way a full localStorage or a failed
-/// Android commit does.
-class _RefusingStore extends InMemorySharedPreferencesStore {
-  _RefusingStore.throwing(super.data)
-      : _throws = true,
-        super.withData();
-  _RefusingStore.failing(super.data)
-      : _throws = false,
-        super.withData();
-
-  final bool _throws;
-
-  @override
-  Future<bool> setValue(String valueType, String key, Object value) async {
-    if (_throws) throw Exception('QuotaExceededError');
-    return false;
-  }
 }
