@@ -14,7 +14,7 @@ No envelope questions. No floor findings.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (plan amended)
 
 ### R1-2 — The new dialog has no swatch of the colour being picked, which HueRingPicker had
 - Trigger: a user drags the wheel or types a hex code → nothing in the dialog shows the resulting colour as a solid swatch; they see it only on the settings row after Select.
@@ -23,7 +23,7 @@ No envelope questions. No floor findings.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (plan amended)
 
 ### R1-3 — U1's acceptance grep cannot pass inside U1's scope, because main.dart still names flutter_colorpicker in the bridge comment
 - Trigger: the U1 implementer runs the acceptance grep → it prints main.dart:154 (outside U1's scope), so U1 escalates under X3 or edits U2's file.
@@ -32,16 +32,16 @@ No envelope questions. No floor findings.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (plan amended)
 
 ### R1-4 — The D4 import scan ignores package:flutter/cupertino.dart, and the diagnosis files sign_in_with_apple as import-only although it renders an SDK CupertinoButton
 - Trigger: a dependency upgrade or new dependency renders SDK Cupertino widgets that read the SDK CupertinoTheme or CupertinoLocalizations → without the bridge they fall back to platform brightness and default colours, and the scan stays green because it matches material.dart only.
 - Scores: trigger=plausible, impact=cosmetic, detect=silent, later=cheap, fix=S/local, confidence=inferred
 - Decision: Guard (D9)
 - Revisit when: —
-- Guard: (planned) the import scan also covers package:flutter/cupertino.dart against its own allowlist with reasons; Diagnosis 1 corrected for sign_in_with_apple.
+- Guard: the import scan also covers package:flutter/cupertino.dart against its own allowlist with reasons; Diagnosis 1 corrected for sign_in_with_apple.
 - Override: —
-- Outcome: open
+- Outcome: guard added (plan amended)
 
 ### R1-5 — The suggested Release-Note says hex entry "works again", but the plan states the breakage was never in a release
 - Trigger: the owner cuts the next release → the release page tells users hex entry "works again", a regression no released version had.
@@ -50,7 +50,7 @@ No envelope questions. No floor findings.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (plan amended)
 
 ### R1-6 — buildAppShell's doc comment keeps pointing at the test file U2 deletes
 - Trigger: a maintainer reads why buildAppShell is split out → the comment sends them to test/app/material_ui_bridge_test.dart, which no longer exists.
@@ -59,4 +59,4 @@ No envelope questions. No floor findings.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (plan amended)

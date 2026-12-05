@@ -23,9 +23,14 @@ Diagnosis, 2026-12-05:
    - flutter_map renders SDK Material widgets only in its attribution widgets,
      which the app does not use.
    - The rest import it only, or use it in comments: url_launcher_web,
-     sign_in_with_apple, google_sign_in, geolocator_web, nested,
-     vector_map_tiles, vector_tile_renderer, flutter_map_animations, and the
-     vendored `third_party/google_sign_in_web`.
+     google_sign_in, geolocator_web, nested, vector_map_tiles,
+     vector_tile_renderer, flutter_map_animations, and the vendored
+     `third_party/google_sign_in_web`.
+   - `sign_in_with_apple` also imports the SDK's `cupertino.dart` and draws
+     its button as an SDK `CupertinoButton`. The button's colours and text
+     style are explicit. Only its disabled fill (while Apple's script loads or
+     sign-in is busy) resolves against the Cupertino theme's brightness,
+     which the bridge currently derives from the app theme (review R1-4).
    - `file_picker` 13 (#683) no longer imports it.
    - The latest versions on pub.dev are unchanged.
 2. **The colour picker is broken today, bridge or not.** A widget test of the
@@ -85,7 +90,13 @@ Diagnosis, 2026-12-05:
   changes, to flex's `ColorPicker` configured as:
   - `pickersEnabled: {ColorPickerType.wheel: true, ColorPickerType.primary: false, ColorPickerType.accent: false}`;
   - `enableShadesSelection: false`, `enableOpacity: false`;
-  - `showColorCode: true`, `colorCodeReadOnly: false`.
+  - `showColorCode: true`, `colorCodeReadOnly: false`;
+  - `colorCodeHasColor: true`, so the code field is filled with the colour
+    being picked and works as the live swatch `HueRingPicker`'s
+    `ColorIndicator` was (review R1-2);
+  - `copyPasteBehavior: ColorPickerCopyPasteBehavior(copyFormat: ColorPickerCopyFormat.numHexRRGGBB)`,
+    so the field shows and copies `#RRGGBB`, the form the app stores and
+    shows, instead of flex's default Dart `0xFFRRGGBB` (review R1-1).
   The wheel is a hue ring around a saturation/value square, the same layout as
   `HueRingPicker`. The hex entry stays editable, as today. Cancel still
   discards the change, and only Select applies it.
@@ -105,18 +116,23 @@ Diagnosis, 2026-12-05:
     is mounted inside `buildAppShell` in light and dark mode, with no
     exception. This catches the throwing cases.
   - **Import scan.** A test reads `.dart_tool/package_config.json` and lists
-    every resolved package whose `lib/` imports `package:flutter/material.dart`.
-    The list must equal an allowlist kept in the test, which records for each
-    package why it is harmless (import only, or a widget the app does not
-    use). A new package on the list, or a package that leaves it, fails the
-    test with the reason to check. This is shaped like
-    `test/brand/no_legacy_brand_test.dart`'s allowlist with reasons.
+    every resolved package whose `lib/` imports `package:flutter/material.dart`,
+    and separately every one that imports `package:flutter/cupertino.dart`.
+    The SDK's Cupertino widgets lose the app theme without the bridge in the
+    same silent way (review R1-4).
+    Each list must equal its own allowlist kept in the test, which records for
+    each package why it is harmless (import only, or a widget the app does not
+    use, or an accepted, named effect). A new package on either list, or a
+    package that leaves it, fails the test with the reason to check. This is
+    shaped like `test/brand/no_legacy_brand_test.dart`'s allowlist with
+    reasons.
   *Ruled out:* pinning allowlist entries to package versions. Every routine
   upgrade (#676-style) would fail the test even when nothing changed. The
   render test covers what an upgrade can break loudly.
 - **D5: Check the look on validation.** The owner checks the colour dialog,
   charts, map and Apple button in light and dark on validation (issue #674's
-  "Then" list). No golden images: the repo has none, and they would pin
+  "Then" list). For the Apple button, that includes its disabled state, seen
+  while Apple's script loads, in dark mode on a device in light mode. No golden images: the repo has none, and they would pin
   rendering details across Flutter upgrades.
 
 ## Review envelope
@@ -140,7 +156,9 @@ replaced, and no new service, trust boundary or concurrency.
   `memory_detail_modal.dart` predate #665, cover other APIs and stay.
 - The commit that changes the picker carries a `Release-Note:` trailer
   (docs/RELEASING.md), e.g.
-  `Release-Note: The colour picker in trip settings has a new look, and typing a hex colour code works again.`
+  `Release-Note: The colour picker in trip settings has a new look: a colour wheel with an editable #RRGGBB code that shows the colour being picked.`
+  The hex-field failure was never in a release (Diagnosis 2), so the note
+  does not mention it (review R1-5).
 - Flutter tests run in the `traxjourney-flutter-3.50.1-tests` container, not
   on Windows (Smart App Control). Use a working folder of your own there
   (e.g. `/work-674-u1`), not the shared `/work`.
@@ -168,7 +186,8 @@ None.
   - `project_settings_screen.dart` `_pickColor` and its four callers.
   - flex_color_picker 4.0.0 `ColorPicker` (`color`, `onColorChanged`,
     `pickersEnabled`, `enableShadesSelection`, `enableOpacity`,
-    `showColorCode`, `colorCodeReadOnly`).
+    `showColorCode`, `colorCodeReadOnly`, `colorCodeHasColor`,
+    `copyPasteBehavior` / `ColorPickerCopyFormat.numHexRRGGBB`).
   - Example to follow for the test: `test/settings/project_settings_trip_end_test.dart`
     (drives the real `ProjectSettingsScreen` with a `MockClient` `ApiClient`
     and a `ProjectNotifier`).
@@ -185,7 +204,8 @@ None.
      dark mode inside a `material_ui` `MaterialApp`, **without**
      `MaterialUiCompatibilityBridge`, then cover:
      - tapping "Primary colour" opens the dialog with no exception, and its
-       hex field is a `material_ui` `TextField`;
+       hex field is a `material_ui` `TextField` showing the `#` prefix, not
+       `0x`;
      - entering `FF0000` in the hex field and tapping Select updates the
        primary-colour swatch, and so the value saved;
      - the same edit followed by Cancel leaves the colour unchanged.
@@ -194,8 +214,9 @@ None.
     passes in the container.
   - `flutter analyze` is clean.
   - `flutter test` (full suite) passes in the container.
-  - `grep -rn flutter_colorpicker flutter_client/lib flutter_client/pubspec.yaml`
-    finds nothing.
+  - `grep -rn flutter_colorpicker flutter_client/lib/src flutter_client/pubspec.yaml flutter_client/pubspec.lock`
+    finds nothing. `lib/main.dart` still names it in the bridge comment, and
+    U2 removes that (review R1-3).
 - **Out of scope:** removing the bridge (U2); restyling the dialog; adding
   opacity, shade or palette pickers; changing how colours are stored.
 - **Latitude:** none.
@@ -232,34 +253,44 @@ None.
   1. In `buildAppShell`, make the builder
      `SplashGate(child: VersionGate(child: child ?? const SizedBox.shrink()))`.
      Delete the bridge's comment lines and the ignore. Keep the
-     SplashGate / VersionGate explanation.
+     SplashGate / VersionGate explanation. In `buildAppShell`'s doc comment,
+     replace the reference to `test/app/material_ui_bridge_test.dart` with
+     `test/app/third_party_widgets_test.dart` (review R1-6).
   2. Delete `test/app/material_ui_bridge_test.dart`.
   3. Add `third_party_widgets_test.dart`. For light and dark, pump inside
      `buildAppShell` (via a `GoRouter` route, as the deleted test did):
      a `LineChart`, a `PieChart`, a `FlutterMap` with no layers, a
-     `SignInWithAppleButton`, and the colour dialog's content (flex
-     `ColorPicker` configured as in D2). Assert `tester.takeException()` is
+     `SignInWithAppleButton` both enabled and disabled (`onPressed: null`),
+     and the colour dialog's content (flex `ColorPicker` configured as in D2). Assert `tester.takeException()` is
      null after each.
   4. Add `legacy_material_imports_test.dart`. Read
      `.dart_tool/package_config.json`, resolve each package's `rootUri`
      (relative to the `.dart_tool` folder) and scan `lib/**.dart` for
-     `package:flutter/material.dart`. Skip the SDK's own packages: `flutter`,
-     `flutter_test`, `flutter_localizations`, `flutter_web_plugins`,
-     `sky_engine`, and `material_ui`, whose bridge imports it. Assert the set
-     equals an allowlist of `package -> reason`. The failure message names
-     each unexpected or stale package and says what to check (does the app
-     render a widget from it that reads the SDK `Theme`, localizations or
-     `Material`?). Seed the allowlist from the diagnosis:
-     - fl_chart, flutter_map, flutter_map_animations, geolocator_web,
-       google_sign_in, google_sign_in_web (vendored), leak_tracker_flutter_testing,
-       nested, sign_in_with_apple, sign_in_with_apple_platform_interface,
-       url_launcher_web, vector_map_tiles, vector_tile_renderer;
+     `package:flutter/material.dart`, and separately for
+     `package:flutter/cupertino.dart` (R1-4). Skip the SDK's own packages:
+     `flutter`, `flutter_test`, `flutter_localizations`, `flutter_web_plugins`,
+     `sky_engine`, plus `material_ui` and `cupertino_ui`, the design
+     libraries themselves (their migration utilities import the SDK
+     libraries). Assert each set equals its own allowlist of
+     `package -> reason`. The failure message names each unexpected or stale
+     package, the library it imports, and what to check (does the app render
+     a widget from it that reads the SDK `Theme` / `CupertinoTheme`,
+     localizations or `Material`?). Seed the allowlists from the diagnosis:
+     - `material.dart`: fl_chart, flutter_map, flutter_map_animations,
+       geolocator_web, google_sign_in, google_sign_in_web (vendored),
+       leak_tracker_flutter_testing, nested, sign_in_with_apple,
+       sign_in_with_apple_platform_interface, url_launcher_web,
+       vector_map_tiles, vector_tile_renderer;
+     - `cupertino.dart`: leak_tracker_flutter_testing (test-only),
+       sign_in_with_apple. Its reason names the accepted effect: the
+       `CupertinoButton`'s disabled fill follows the platform brightness, and
+       D5 checks it on validation;
      - plus whatever else the scan finds in the CI-resolved set, each with a
        checked reason.
   5. Add a test asserting that no file under `lib/` or `test/` imports
      `package:flutter/material.dart` (Conventions).
 - **Acceptance:**
-  - `flutter analyze` is clean, and `grep -rn "MaterialUiCompatibilityBridge\|deprecated_member_use" flutter_client/lib/main.dart`
+  - `flutter analyze` is clean, and `grep -rn "MaterialUiCompatibilityBridge\|deprecated_member_use\|flutter_colorpicker\|material_ui_bridge_test" flutter_client/lib/main.dart`
     finds nothing.
   - `flutter test test/app` passes in the container.
   - `flutter test` (full suite) passes in the container.
@@ -292,8 +323,10 @@ None.
   picking, hex entry, Select applies and Cancel discards. It is covered by
   `project_settings_color_picker_test.dart`.
 - `third_party_widgets_test.dart` and `legacy_material_imports_test.dart` pass,
-  and a dependency that starts importing `material.dart` fails the scan with a
-  message saying what to check.
+  and a dependency that starts importing `material.dart` or `cupertino.dart`
+  fails the scan with a message saying what to check.
+- The colour dialog's code field shows `#RRGGBB` and is filled with the
+  colour being picked.
 - `flutter analyze` is clean, and the full `flutter test` and CI are green.
 - The owner has checked on validation that the colour dialog, charts, map and
   Apple button follow the app theme in light and dark (D5). #674 is closed.
