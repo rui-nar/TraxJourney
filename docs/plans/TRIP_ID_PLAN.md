@@ -542,6 +542,13 @@ container.
      R2-2).
   6. Add a test: a stats refresh and a route resolve queued before a rename
      complete against the renamed trip.
+  7. Review U1R1-1, the complete fix: the repo's create and import functions
+     (`create_project`, and `import_project` / `replace_project` in
+     `repo_transfer.py`) return the written row's `public_id`. The create
+     route (`api/projects.py`) and the import routes
+     (`api/project_transfer.py`) use it, instead of re-reading the trip by
+     name after the commit. Add a test that a trip renamed right after its
+     create or import commits still gets its `trip_id` in the response.
 - **Acceptance:**
   - `uv run python -m pytest` is green.
   - The new rename-then-job tests pass.

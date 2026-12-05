@@ -129,3 +129,14 @@ Found by the orchestrator running every unit's acceptance grep against the code 
 - Guard: —
 - Override: —
 - Outcome: fixed in plan (U6 grep limited to route decorators; step 6 docstring route lists)
+
+## Unit review U1, round 1 — 2026-12-05, reviewed at 0319d8f9 (DELIVERY.md §5 point 3)
+
+### U1R1-1 — The import response re-reads the trip by name after the commit; a rename or delete in that window fails a committed import and a ZIP import never places its photos
+- Trigger: an owner runs a ZIP import with on_conflict=replace on "Alps" while a co-owner renames (or the owner deletes) that trip, committing between replace_project's commit and the `_trip_id` select → `.one()` raises → 500 although the replace committed; staged photos deleted unplaced, rows name photos with no file, replaced photos' files not removed, cache not busted
+- Scores: trigger=plausible, impact=data-loss, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open (U1 second pass in progress; complete fix added to U3 step 7)
