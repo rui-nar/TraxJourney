@@ -197,7 +197,9 @@ def get_train_route(
         # a number that matches once still costs exactly what it always did.
         tried = 0
         rejection: Optional[_TripRejected] = None
-        for trip_id in _iter_trip_ids(anchor["id"], date, name, anchor["tz"]):
+        scan = _BoardScan()
+        for trip_id in _iter_trip_ids(anchor["id"], date, name, anchor["tz"],
+                                      scan=scan):
             tried += 1
             try:
                 return _route_from_trip(
@@ -208,6 +210,31 @@ def get_train_route(
                           name, trip_id, exc)
 
         if tried == 0:
+            # Transitous holds only its current feeds, so a day with no rail
+            # departure at all may simply predate them. One backward probe
+            # tells that apart from a quiet or seasonal day; an empty forward
+            # board (no rail station in reach) is not a date problem, so it
+            # gets no probe.
+            if not scan.day_had_departures and scan.first_after is not None:
+                window_end = _service_window(date, anchor["tz"])[1]
+                try:
+                    has_data = _has_data_before(anchor["id"], window_end)
+                except Exception as exc:
+                    # The probe only refines the message; its failure must not
+                    # replace "not found" with a transport error.
+                    _log.info("train lookup: timetable range probe at %s failed (%s)",
+                              anchor["name"], exc)
+                    has_data = True
+                if not has_data:
+                    zone = _zone(anchor["tz"]) or timezone.utc
+                    first_date = scan.first_after.astimezone(zone).strftime("%Y-%m-%d")
+                    _log.warning(
+                        "train lookup failed: %r on %s is before the timetable "
+                        "data at %s (earliest %s)",
+                        name, date, anchor["name"], first_date)
+                    raise HafasError(
+                        f"No timetable data for {date} at {anchor['name']}: "
+                        f"train schedules are available from {first_date}")
             _log.warning(
                 "train lookup failed: %r not on the %s departure board at %s",
                 name, date, anchor["name"])
@@ -326,8 +353,21 @@ def _lookup_stop(lat: float, lon: float) -> Optional[tuple[str, str, str]]:
 
 
 
+@dataclass
+class _BoardScan:
+    """What a board scan saw, beyond the trips it yielded.
+
+    Filled in by _iter_trip_ids when one is passed. The defaults mean "the day
+    had departures", so a scan that never reports (a patched _iter_trip_ids)
+    never makes get_train_route probe for the timetable range.
+    """
+    day_had_departures: bool = True
+    first_after: Optional[datetime] = None  # first board entry past the day
+
+
 def _iter_trip_ids(stop_id: str, date: str, train_name: str,
-                   tz: str = "", limit: int = _MAX_TRIP_CANDIDATES) -> Iterator[str]:
+                   tz: str = "", limit: int = _MAX_TRIP_CANDIDATES,
+                   scan: Optional[_BoardScan] = None) -> Iterator[str]:
     """Trips on *stop_id*'s board within *date*'s service day matching *train_name*.
 
     Yielded in board order, at most *limit* of them, so the caller can fall back
@@ -344,8 +384,13 @@ def _iter_trip_ids(stop_id: str, date: str, train_name: str,
 
     *tz* is the anchor stop's IANA zone, which fixes the window to the local
     calendar day the user meant — see _service_window.
+
+    *scan*, when given, records whether any rail departure fell inside the
+    day and the first entry past it — see _BoardScan.
     """
     start, end = _service_window(date, tz)
+    if scan is not None:
+        scan.day_had_departures = False
     cursor: Optional[str] = None
     seen: set[str] = set()
 
@@ -369,9 +414,13 @@ def _iter_trip_ids(stop_id: str, date: str, train_name: str,
         for entry in entries:
             when = _entry_time(entry)
             if when is not None and when >= end:
+                if scan is not None and scan.first_after is None:
+                    scan.first_after = when
                 return  # past the service day — no more of today's workings
             if when is not None and when < start:
                 continue
+            if scan is not None and when is not None:
+                scan.day_had_departures = True
             if _entry_matches(entry, train_name):
                 trip_id = entry.get("tripId")
                 # The radius sweep puts one trip on the board once per stop it
@@ -388,6 +437,23 @@ def _iter_trip_ids(stop_id: str, date: str, train_name: str,
         cursor = data.get("nextPageCursor")
         if not cursor:
             return
+
+
+def _has_data_before(stop_id: str, when: datetime) -> bool:
+    """True if *stop_id*'s board has any rail arrival at or before *when*.
+
+    One backward page of a single entry. Empty means the feed starts after
+    *when*. Backward entries carry ``place.arrival``; only emptiness is read.
+    """
+    data = _get("/stoptimes", {
+        "stopId": stop_id,
+        "time": _iso_z(when),
+        "arriveBy": "true",
+        "n": 1,
+        "radius": _STOP_RADIUS_M,
+        "mode": _BOARD_MODES,
+    })
+    return bool(data.get("stopTimes"))
 
 
 def _trip_stops_and_geometry(trip_id: str) -> tuple[list[dict], list[list[float]]]:
