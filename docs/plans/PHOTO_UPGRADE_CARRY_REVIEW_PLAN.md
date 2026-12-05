@@ -1,0 +1,270 @@
+# Photo upgrade: carry the review across scans — Plan for #657
+
+## Problem
+
+When a new "Upgrade photos from Immich" scan reaches `ready`, it deletes the
+person's earlier scans of that trip, and their review goes with them. Their
+rejections survive: the new scan carries them. Their ticks and "Choose
+another" picks do not.
+
+Two kinds of loss follow:
+
+1. **A partly read scan.** If Immich, or a proxy in front of it, fails on and
+   off during a scan, some album photos cannot be read. The trip photos they
+   matched show "No match". The earlier review, which had those matches, is
+   already gone. Scanning again restores the matches, but not the picks.
+2. **Any rescan.** A person who unticked a confident match, ticked a medium
+   one, or chose another album photo finds every one of those choices reset
+   by the next scan, even one that read every photo.
+
+The scan's "is Immich down?" rule, a control fetch of an already read
+thumbnail, cannot tell an intermittent outage from a working Immich. Rounds
+3–6 of the #33 review (INT-R3-1 … INT-R6-1 in
+`docs/reviews/IMMICH_ALBUM_UPGRADE_PLAN.md`) alternated between two errors
+when tuning that rule. The owner ruled that only a design change ends that
+class of bug: keep the earlier review until the person accepts a scan with
+unread photos, or carry ticks and picks across scans. Issue #657 meets
+INT-R6-1's fourth revisit trigger, because it changes the rule that replaces
+the earlier review.
+
+## Current state
+
+- `src/photo_upgrade/scan_job.py` `_match`, l. 832–937. It matches the trip's
+  photos against the album's fingerprinted photos, excluding the rejected
+  pairs that `_earlier_rejections` reads. In **one transaction** that opens
+  with the write that makes the scan `ready`, it:
+  - re-reads the earlier rejections and reconciles the late and lifted ones;
+  - writes the suggestions, with `selected = proposed and confidence high`
+    (plan #33 D2);
+  - deletes the person's earlier scans of the trip, except those whose apply
+    is pending or running (D8).
+- `_earlier_rejections`, l. 731–790. It walks the person's earlier scans of
+  the trip, newest first; the newest scan with an opinion on a pair decides.
+  This is the precedent for every rule below.
+- `models/project_db.py` `DBPhotoUpgradeSuggestion`, l. 838–876. Its review
+  state is `state`, `selected` and `asset_id`. A pick is the row's `asset_id`
+  overwritten, with state `proposed`, confidence `high` and `selected` true
+  (`api/photo_upgrade.py` PATCH, l. 550–694). **Nothing records that the
+  asset was chosen by the person rather than the matcher.**
+- `DBPhotoUpgradeAsset.fetch_failed`, l. 831, marks an album photo the scan
+  listed but could not read. Such photos are never offered to the matcher.
+- Tests: `tests/test_photo_upgrade_scan_job.py`, which covers replacement and
+  rejection carry-over (l. 423–769, 1936–2019); `tests/test_photo_upgrade_api.py`;
+  `tests/test_photo_upgrade_tables.py`.
+
+## Decisions
+
+- **D1 — Carry ticks and picks (option 2 of #657).** *Orchestrator default
+  under the owner's delegation of 2026-12-06, owner to confirm.* A new
+  scan's suggestions inherit the person's review from their earlier scans,
+  the way rejections already do. The earlier review is still replaced when
+  the scan is ready.
+  *Ruled out:* option 1, keeping the earlier review until the person accepts
+  a scan with unread photos. That needs a new state, a new choice in the
+  client and a rule for which review applies meanwhile. It also only protects
+  partly read scans: a rescan that reads everything still resets every
+  choice, which is loss 2 above.
+- **D2 — Record that a person chose an asset.** Add
+  `photoupgradesuggestion.chosen` (boolean, not null, server default false).
+  The PATCH sets it to true whenever `asset_id` changes the row's asset,
+  including the D5 "Choose another" on an applied row. A carried pick (D3 C1)
+  stays `chosen`. Nothing ever sets it back to false: a later pick replaces
+  the asset and is still a pick, and a rejection makes the row `rejected`,
+  which takes it out of the carry anyway.
+  *Ruled out:* inferring a pick from `confidence == high` and the alternatives
+  list. A confident match the matcher made and one the person chose look the
+  same.
+- **D3 — The carry rules.** For each trip photo of the new scan (photo key
+  `kind:id:uuid`), the earlier row is the photo's row in the newest earlier
+  scan that has one. Order by `created_at`, then `id`, as in
+  `_earlier_rejections`. Only a row in state `proposed` or `failed` with an
+  asset carries. Rows that are `applying`, `stale`, `applied`, `rejected`,
+  `no_match` or `already_original` do not. An applied photo has a new uuid,
+  so its key does not reach the new scan anyway. Call the earlier row's asset
+  **A**.
+  - **C1, a pick.** If the earlier row is `chosen`, A is in the new scan's
+    album listing (a `photoupgradeasset` row of the new scan, read or not),
+    and the pair is not rejected (D4), the new row becomes `proposed` with
+    asset A, confidence `high`, the earlier `selected`, and `chosen`.
+    Whatever the matcher found is replaced, and its proposal stays among the
+    alternatives.
+  - **C2, unread.** If the earlier row is not chosen and A is listed in the
+    new scan but `fetch_failed`, the new row becomes `proposed` with A, the
+    earlier confidence and the earlier `selected`. The matcher could not
+    judge A this time, so the last judgement that could stands. This is what
+    ends loss 1.
+  - **C3, the same match.** If the earlier row is not chosen and the new
+    match proposes the same A, the new row keeps the earlier `selected`, so
+    an untick or a tick survives. Its score and confidence are the new
+    scan's.
+  - Otherwise the new scan's own result stands. That covers A missing from
+    the album, A read but no longer the best match, and the matcher
+    proposing another asset while A was read.
+  - A carried row's `asset_*` sizes and mime come from the new scan's asset
+    row for A. They come from the listing, so they exist for unread photos
+    too.
+- **D4 — Rejections still win.** The carry runs after the rejection handling
+  that is already in the transaction, and never touches a pair in `still`.
+  A carried pick or proposal of a rejected pair does not happen: the row
+  keeps its rejection. The precedence is unchanged: rejection, then carry,
+  then the matcher.
+- **D5 — Read inside the ready transaction.** The earlier rows are read inside
+  `_match`'s one transaction, after `_hold`, exactly as `still` is. A tick or
+  pick the person makes on the earlier review while the new scan matches is
+  then either carried, or it lands on a scan the transaction deletes.
+  *Ruled out:* reading before the match. A pick made during matching would be
+  lost, which is the U9-R2-1 class.
+- **D6 — Nothing else moves.** No API response change, no client change, and
+  no change to the control-fetch rule. The client keeps showing the
+  unreadable count. With carry, that count no longer costs the review. The
+  control rule could later be simplified, but it is out of scope here.
+
+## Review envelope
+
+REVIEW.md defaults apply (SQLite only, per the owner's 2026-09-28 envelope
+note). Concurrency: as today, one RQ worker runs the scan. The person's PATCH
+requests on the earlier review run concurrently with the ready transaction,
+and D5 handles that race as `still` does.
+
+## Boundaries crossed
+
+- **Schema:** one additive Alembic migration. `photoupgradesuggestion.chosen`
+  is a boolean, not null, with server default false. Existing rows read as
+  not chosen, so a pick made before the deploy carries only as C3 or C2 (its
+  `selected` survives when the rescan proposes the same asset). The downgrade
+  drops the column.
+- **API contract:** none. `chosen` is not exposed.
+- **Stored data:** none rewritten.
+- **Export format:** none. Scans are not exported.
+
+## Conventions
+
+- The migration follows `alembic/versions/c5a1e8d27f40_add_photo_upgrade_scan_rejected_pairs.py`.
+  Check that `alembic heads` shows one head after it is added (two sessions
+  can race to the same head).
+- Server tests need file-backed SQLite for anything concurrent, not
+  StaticPool (see `tests/test_photo_upgrade_scan_job.py`'s existing
+  fixtures).
+- The commit that changes the carry carries
+  `Release-Note: Rescanning an Immich album for photo upgrades now keeps your ticks and "Choose another" picks, and keeps earlier matches for album photos the new scan could not read.`
+
+## Open decisions
+
+None. D1 is an orchestrator default, to be confirmed by the owner. The
+delivery does not wait on it.
+
+## Execution units
+
+### Wave 1
+
+#### U1 — Record picks
+
+- **Goal:** a suggestion row records whether its asset was chosen by the
+  person.
+- **Scope:**
+  - `models/project_db.py`
+  - `alembic/versions/<new>_add_photo_upgrade_suggestion_chosen.py` (new)
+  - `api/photo_upgrade.py`
+  - `tests/test_photo_upgrade_api.py`
+  - `tests/test_photo_upgrade_tables.py`
+- **Context:**
+  - This plan's D2 and Boundaries crossed.
+  - The PATCH route `update_photo_upgrade_suggestion` (l. 550–694).
+  - Example to follow: the `rejected_pairs_json` migration
+    (`c5a1e8d27f40`) and its test in `tests/test_photo_upgrade_tables.py`
+    (l. 305).
+- **Do:**
+  1. Add `chosen: bool = sqlmodel.Field(default=False, sa_column_kwargs={"server_default": sa.false()})`,
+     or the repo's existing boolean-default idiom, to
+     `DBPhotoUpgradeSuggestion`.
+  2. Add the migration: add the column with the server default, and drop it
+     on downgrade with `batch_alter_table`.
+  3. In the PATCH, when `body.asset_id` changes the row's asset (the first
+     branch, including the applied-row D5 case), add `chosen=True` to
+     `values`. No other branch changes it.
+  4. Tests:
+     - A PATCH with a new `asset_id` sets `chosen`. A tick, a reject, an
+       unreject, or choosing back the same rejected asset does not set it on
+       a row that was not chosen.
+     - The migration adds the column with a false default to existing rows,
+       and the downgrade removes it.
+     - A new row defaults to false.
+- **Acceptance:**
+  - `uv run python -m pytest tests/test_photo_upgrade_api.py tests/test_photo_upgrade_tables.py -q`
+    passes.
+  - `uv run alembic heads` shows one head.
+  - The full suite passes. Run it in a Linux container if Smart App Control
+    blocks osmium or `pillow_heif` on Windows.
+- **Out of scope:** the carry (U2); exposing `chosen` in the API.
+- **Latitude:** local design.
+- **Escalate if:** the repo has two Alembic heads; an existing test must change
+  to pass; a file outside Scope must change (X3).
+- **Depends on:** —
+
+### Wave 2
+
+#### U2 — Carry ticks and picks into a new scan
+
+- **Goal:** a scan that reaches `ready` inherits the person's ticks and picks,
+  and the earlier proposals of album photos it could not read, as D3 says.
+- **Scope:**
+  - `src/photo_upgrade/scan_job.py`
+  - `tests/test_photo_upgrade_scan_job.py`
+- **Context:**
+  - This plan's D3–D6.
+  - `_match` and its one-transaction comment (l. 863–931).
+  - Example to follow: `_earlier_rejections` (newest earlier scan decides,
+    read in the transaction) and its tests (l. 423–769). Write the new
+    reader in the same shape.
+- **Do:**
+  1. Add `_earlier_review(sess, scan) -> Dict[str, _Earlier]`: for each photo
+     key, the newest earlier scan's row in state `proposed` or `failed` with
+     an asset, as `(asset_id, selected, confidence, chosen)`. Same scan set
+     and ordering as `_earlier_rejections`.
+  2. In `_match`'s transaction, after `still` and `late` are known, read
+     `earlier = _earlier_review(sess, scan)` and the new scan's listed asset
+     rows (all, read or not). While building each suggestion, after the
+     existing rejection overrides and only for rows that are not `rejected`,
+     apply C1, then C2, then C3. Set `chosen` on C1 rows. For a carried
+     asset, take the `asset_*` values from that asset's row.
+  3. Log at INFO the number of rows carried by each rule.
+  4. Tests, each on top of the existing fixtures:
+     - **C1:** a pick survives a rescan. It is ticked or not as it was, it is
+       `chosen`, and the matcher's proposal for that photo is not applied.
+     - **C1 refused:** a pick whose asset is no longer in the album is not
+       carried. Neither is a pick whose pair was rejected on a later scan.
+     - **C2:** an earlier proposal whose asset is unread in the new scan is
+       carried, with its earlier tick. This is the #657 scenario: the new row
+       would otherwise be "No match".
+     - **C3:** an untick, and a tick of a medium-confidence row, survive a
+       rescan that proposes the same asset.
+     - **No carry:** an earlier proposal whose asset was read and not proposed
+       again gives way to the new match.
+     - The newest earlier scan decides when two earlier scans disagree.
+     - A tick made on the earlier review during the match is carried. Use the
+       existing during-the-match test pattern
+       (`test_a_rejection_made_during_the_match_is_carried`).
+     - Rejections are unchanged. The existing carry-over tests pass
+       unmodified.
+- **Acceptance:**
+  - `uv run python -m pytest tests/test_photo_upgrade_scan_job.py tests/test_photo_upgrade_api.py -q`
+    passes.
+  - The full suite passes.
+- **Out of scope:** the control-fetch rule; client changes; carrying anything
+  for applied rows.
+- **Latitude:** local design.
+- **Escalate if:** an existing test must change to pass; the carry cannot be
+  read inside the ready transaction; a file outside Scope must change (X3).
+- **Depends on:** U1.
+
+## Definition of done
+
+- A rescan keeps the person's picks (when the asset is still in the album and
+  not rejected) and their ticks on matches the new scan proposes again.
+- A trip photo whose earlier match is an album photo the new scan could not
+  read keeps that match instead of showing "No match".
+- Rejections behave exactly as before.
+- `photoupgradesuggestion.chosen` exists, set only by a pick, with a single
+  Alembic head.
+- Tests above added and passing; full suite and CI green; graphify updated
+  after merge.
