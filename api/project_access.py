@@ -146,6 +146,34 @@ def resolve_project(
     return row
 
 
+def resolve_trip(
+    sess,
+    caller_id: int,
+    trip_id: str,
+    *,
+    min_role: str = "viewer",
+) -> DBProject:
+    """Resolve a trip by its ``trip_id`` (``DBProject.public_id``) for *caller_id* (#681).
+
+    The id names one trip across all owners, so there is no owner to pass.
+    The caller passes if they own the trip or hold a ``projectmember`` row.
+    An unknown id, a malformed one and no access at all 404 ("Project not
+    found") alike, so a stranger can't probe whether a trip exists; a member
+    whose role doesn't satisfy ``min_role`` gets 403, as in
+    :func:`resolve_project`.
+    """
+    row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).first()
+    role = effective_role(sess, row, caller_id) if row is not None else None
+    if role is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    if not _role_satisfies(role, min_role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_MIN_ROLE_DETAIL.get(min_role, "Forbidden"),
+        )
+    return row
+
+
 def assert_project_access(
     sess,
     caller_id: int,

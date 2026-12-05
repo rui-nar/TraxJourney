@@ -124,10 +124,12 @@ def _gzip_response(gz_bytes: bytes, cache_status: str) -> Response:
 # ── Response schemas ──────────────────────────────────────────────────────────
 
 class ProjectCreatedOut(BaseModel):
+    trip_id: str = Field(description="The trip's permanent id")
     name: str = Field(description="Final project name (may differ if trimmed)")
     filename: str = Field(description="Backing filename for legacy file-based access")
 
 class ProjectUpdatedOut(BaseModel):
+    trip_id: str = Field(description="The trip's permanent id (a rename keeps it)")
     name: str = Field(description="Project name after update (reflects any rename)")
     trip_start: Optional[str] = Field(None, description="Trip start date (YYYY-MM-DD) or null")
 
@@ -195,6 +197,7 @@ def list_projects(current_user: Annotated[dict, Depends(get_current_user)]):
                 continue
             owner_user = owners_by_id.get(proj.user_info_id)
             shared.append({
+                "trip_id": proj.public_id,
                 "name": proj.name,
                 "filename": proj.name + ProjectIO.EXTENSION,
                 "owner_id": proj.user_info_id,
@@ -235,7 +238,13 @@ def create_project(
             if not _is_name_clash(exc):
                 raise
             raise _name_taken(name) from None
-    return {"name": name, "filename": name + ProjectIO.EXTENSION}
+        trip_id = sess.exec(
+            select(DBProject.public_id).where(
+                DBProject.user_info_id == user_info_id,
+                DBProject.name == name,
+            )
+        ).one()
+    return {"trip_id": trip_id, "name": name, "filename": name + ProjectIO.EXTENSION}
 
 
 @router.get("/{name}", summary="Get full project data")
@@ -619,6 +628,7 @@ def update_project(
         bump_lock_version(sess, row.id)
         sess.add(row)
         sess.commit()
+        result_trip_id = row.public_id
         result_name = row.name
         result_trip_start = row.trip_start
         # Read inside the session, used after it: the share module caches the
@@ -638,7 +648,7 @@ def update_project(
         from api.share import invalidate_share_cache
         for token in share_tokens:
             invalidate_share_cache(token)
-    return {"name": result_name, "trip_start": result_trip_start}
+    return {"trip_id": result_trip_id, "name": result_name, "trip_start": result_trip_start}
 
 
 class DayMetaPatchRequest(BaseModel):

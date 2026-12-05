@@ -109,6 +109,9 @@ def build_meta_payload(sess, row: DBProject, name: str, caller_id: int) -> dict 
         return None
     data = _repo.to_dict(project)
     data["caller_role"] = effective_role(sess, row, caller_id)
+    # The owner, for a client that opened the trip from a URL holding only its
+    # id (#681, D14).
+    data["owner_id"] = owner_id
     return data
 
 
@@ -128,6 +131,7 @@ def build_details_payload(sess, row: DBProject, name: str, caller_id: int) -> di
         return None
     data = _repo.to_dict(project)
     data["caller_role"] = effective_role(sess, row, caller_id)
+    data["owner_id"] = owner_id
     return data
 
 

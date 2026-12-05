@@ -172,13 +172,14 @@ class ProjectCoreMixin:
     # ------------------------------------------------------------------
 
     def list_projects(self, sess: Session, user_info_id: int) -> list[dict]:
-        """Return [{"name": …, "filename": …}] for all projects owned by user."""
+        """Return [{"trip_id": …, "name": …, "filename": …}] for all projects owned by user."""
         rows = sess.exec(
             select(DBProject)
             .where(DBProject.user_info_id == user_info_id)
             .order_by(DBProject.name)
         ).all()
-        return [{"name": r.name, "filename": r.name + ProjectIO.EXTENSION} for r in rows]
+        return [{"trip_id": r.public_id, "name": r.name,
+                 "filename": r.name + ProjectIO.EXTENSION} for r in rows]
 
     def project_exists(self, sess: Session, user_info_id: int, name: str) -> bool:
         row = sess.exec(

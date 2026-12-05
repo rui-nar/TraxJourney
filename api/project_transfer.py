@@ -27,6 +27,7 @@ import gpxpy
 import gpxpy.gpx
 import polyline as polyline_lib
 from models.db import get_session
+from models.project_db import DBProject
 
 from fastapi import (
     APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile, status,
@@ -35,6 +36,7 @@ from fastapi.dependencies.utils import get_dependant, solve_dependencies
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
+from sqlmodel import select
 from starlette.concurrency import run_in_threadpool
 
 from api.deps import get_current_user
@@ -79,6 +81,8 @@ _log = get_logger(__name__)
 # ── Response schemas ──────────────────────────────────────────────────────────
 
 class ImportedOut(BaseModel):
+    trip_id: str = Field(description="The imported trip's permanent id: a new "
+                                     "one, unless the trip was replaced")
     name: str = Field(description="Name of the imported project")
     outcome: Literal["created", "copied", "replaced"] = Field(
         description="created: a new trip under the file's name; copied: a new "
@@ -291,6 +295,17 @@ class _CappedZipUploadRoute(_CappedUploadRoute):
         return MAX_ZIP_IMPORT_BYTES
 
 
+def _trip_id(sess, user_info_id: int, name: str) -> str:
+    """The ``trip_id`` of the owner's trip *name*, read in the session that
+    wrote it, for the import response (#681)."""
+    return sess.exec(
+        select(DBProject.public_id).where(
+            DBProject.user_info_id == user_info_id,
+            DBProject.name == name,
+        )
+    ).one()
+
+
 def _name_conflict(name: str) -> JSONResponse:
     """409 for a name the user already has a trip under (issue #452).
 
@@ -428,6 +443,7 @@ async def import_project(
                 return _name_conflict(name)
         else:
             imported = name
+        trip_id = _trip_id(sess, user_info_id, imported)
     if removals is not None:
         _remove_photos(removals)
         queue_stats_refresh(background_tasks, user_info_id, imported)
@@ -440,7 +456,7 @@ async def import_project(
         outcome = "replaced"
     else:
         outcome = "created" if imported == name else "copied"
-    return {"name": imported, "outcome": outcome}
+    return {"trip_id": trip_id, "name": imported, "outcome": outcome}
 
 
 router.add_api_route(
@@ -521,12 +537,13 @@ def _ensure_room(sess, user_info_id: int, incoming: int) -> None:
 def _ingest_zip(
     user_info_id: int, name: str, project: Project, staged: StagedPhotos,
     on_conflict: Optional[str],
-) -> Tuple[Optional[str], Optional[List[PhotoRemoval]], List[Placement]]:
+) -> Tuple[Optional[str], Optional[str], Optional[List[PhotoRemoval]], List[Placement]]:
     """Check the storage quota and write the trip; place no file.
 
-    Returns the trip's name (None when the name was taken meanwhile and no
-    ``on_conflict`` was given), the photo files a Replace dropped, and the
-    staged photos to move into place, all as of the commit.
+    Returns the trip's name and its ``trip_id`` (both None when the name was
+    taken meanwhile and no ``on_conflict`` was given), the photo files a
+    Replace dropped, and the staged photos to move into place, all as of the
+    commit.
 
     The quota counts every staged photo, less, on a Replace only, those the
     trip already has in place: a copy or a new name places every one. An
@@ -545,7 +562,7 @@ def _ingest_zip(
                 staged=staged, placements=placements,
                 span_check=_trip_days_check(user_info_id))
         if removals is not None:
-            return name, removals, placements
+            return name, _trip_id(sess, user_info_id, name), removals, placements
         # A new trip, or the trip to replace went meanwhile.
         ensure_project_quota(sess, user_info_id)
         _ensure_room(sess, user_info_id, staged_total(staged))
@@ -555,8 +572,8 @@ def _ingest_zip(
                 staged=staged, placements=placements,
                 span_check=_trip_days_check(user_info_id))
         except ProjectNameTaken:
-            return None, None, []
-    return imported, None, placements
+            return None, None, None, []
+        return imported, _trip_id(sess, user_info_id, imported), None, placements
 
 
 #: photo_lock's key for each placement kind: the one that kind's uploads take.
@@ -650,7 +667,7 @@ async def import_project_zip(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
         try:
-            imported, removals, placements = await run_in_threadpool(
+            imported, trip_id, removals, placements = await run_in_threadpool(
                 _ingest_zip, user_info_id, name, project, staged, on_conflict)
         except PhotoUpgradeRunning:
             # An apply started while the archive was read.
@@ -684,7 +701,7 @@ async def import_project_zip(
         outcome = "replaced"
     else:
         outcome = "created" if imported == name else "copied"
-    return {"name": imported, "outcome": outcome}
+    return {"trip_id": trip_id, "name": imported, "outcome": outcome}
 
 
 router.add_api_route(
