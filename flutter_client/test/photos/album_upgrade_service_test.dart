@@ -30,13 +30,13 @@ void main() {
   test('a 503 is the no-worker case', () async {
     final s = _service((_) async => _json(503, {'detail': 'No worker is processing photo jobs'}));
     await expectLater(
-      s.startScan(const ProjectRef(name: 'T'),
+      s.startScan(const ProjectRef(id: 'T', name: 'T', role: 'owner'),
           albumId: 'a', includeMemories: true, includeJournal: false),
       throwsA(isA<UpgradeFailure>().having((e) => e.noWorker, 'noWorker', isTrue)),
     );
   });
 
-  test('latest keeps the owner param and parses the summary', () async {
+  test('latest addresses the trip by its id alone (#681) and parses the summary', () async {
     late Uri seen;
     final s = _service((r) async {
       seen = r.url;
@@ -62,10 +62,10 @@ void main() {
         'photo_counts': {'memories': null, 'journal': 4},
       });
     });
-    final l = await s.latest(const ProjectRef(name: 'My Trip', ownerId: 5));
+    final l = await s.latest(const ProjectRef(id: 'My Trip', name: 'My Trip', ownerId: 5, role: 'owner'));
 
     expect(seen.path, '/api/projects/My%20Trip/photo-upgrade/scans/latest');
-    expect(seen.queryParameters['owner'], '5');
+    expect(seen.queryParameters.containsKey('owner'), isFalse);
     expect(l.memoryPhotos, isNull);
     expect(l.journalPhotos, 4);
     expect(l.scan!.summary!.free, 90);

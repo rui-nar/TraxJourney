@@ -31,7 +31,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 
 import 'helpers/signed_in.dart';
 
-const _japan = ProjectRef(name: 'Japan');
+const _japan = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
 const _day = '2024-04-01';
 
 /// A segment of A's Japan, the one A edits.

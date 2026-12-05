@@ -137,7 +137,7 @@ void main() {
             onPressed: () => showDialog<void>(
               context: context,
               builder: (_) => VideoConfigDialog(
-                projectRef: const ProjectRef(name: 'Trip'),
+                projectRef: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
                 activities: activities,
                 onStarted: (id) => startedJob = id,
                 client: client,

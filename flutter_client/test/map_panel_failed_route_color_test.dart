@@ -45,7 +45,7 @@ Map<String, dynamic> _geo({required String routeStatus}) => {
 
 ProjectNotifier _notifier({required String routeStatus}) =>
     ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip')
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
       ..geoFacetWriter.replaceKeepingLod(_geo(routeStatus: routeStatus))
       ..itemsFacetWriter.setItems([
         {

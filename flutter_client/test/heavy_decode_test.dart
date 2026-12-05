@@ -535,7 +535,7 @@ void main() {
 
       final svc = ProjectService();
       final r = await withHeartbeat(
-          () => svc.getGeo(const ProjectRef(name: 'Big Trip'), bypassCache: true));
+          () => svc.getGeo(const ProjectRef(id: 'Big Trip', name: 'Big Trip', role: 'owner'), bypassCache: true));
 
       // The payload really was expanded on the way through.
       final coords =

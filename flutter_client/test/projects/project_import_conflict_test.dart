@@ -63,7 +63,7 @@ void main() {
             if (req.method == 'POST') {
               url = req.url;
               return http.Response(
-                  jsonEncode({'name': 'Alps (2)', 'outcome': 'copied'}), 201);
+                  jsonEncode({'trip_id': 'Alps (2)', 'name': 'Alps (2)', 'outcome': 'copied'}), 201);
             }
             return http.Response('[]', 200); // the reload of the list
           }),
@@ -85,7 +85,7 @@ void main() {
         () => MockClient((req) async {
           if (req.method == 'POST') url = req.url;
           return req.method == 'POST'
-              ? http.Response(jsonEncode({'name': 'Alps', 'outcome': 'created'}), 201)
+              ? http.Response(jsonEncode({'trip_id': 'Alps', 'name': 'Alps', 'outcome': 'created'}), 201)
               : http.Response('[]', 200);
         }),
       );

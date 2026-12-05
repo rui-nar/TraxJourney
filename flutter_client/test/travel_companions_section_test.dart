@@ -120,7 +120,7 @@ void main() {
   testWidgets('owner sees members, a remove button on non-owner rows only, '
       'and the invite-link block — no Leave trip', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump(); // post-frame loadMembers
@@ -137,7 +137,7 @@ void main() {
   testWidgets('owner: Create invite link shows the /join URL with copy and '
       'Revoke; Revoke returns to the create button', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -163,7 +163,7 @@ void main() {
     final svc = _FakeMembersService([_owner])
       ..createError = ApiException(
           409, '{"detail": "Travel companions are not available on encrypted accounts"}');
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -185,7 +185,7 @@ void main() {
     const message = 'Can\'t use "Mon voyage" — café 日本';
     final svc = _FakeMembersService([_owner])
       ..createError = ApiException(400, jsonEncode({'detail': message}));
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -200,7 +200,7 @@ void main() {
   testWidgets('owner: removing a member asks for confirmation, then removes '
       'the row and calls the service', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -221,7 +221,7 @@ void main() {
       'remove buttons, no invite block', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'editor'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'editor'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '7'));
     await tester.pump();
@@ -238,7 +238,7 @@ void main() {
       'navigates to the projects list', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'editor'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'editor'));
 
     final router = GoRouter(
       initialLocation: '/settings',
@@ -286,7 +286,7 @@ void main() {
       'editor', (tester) async {
     final svc = _FakeMembersService([_owner, _viewer]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'viewer'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'viewer'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '9'));
     await tester.pump();
@@ -301,7 +301,7 @@ void main() {
       'the role picker has no Co-owner option', (tester) async {
     final svc = _FakeMembersService([_owner, _coowner, _editor]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'co-owner'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'co-owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '3'));
     await tester.pump();
@@ -322,7 +322,7 @@ void main() {
   testWidgets('owner sees a Co-owner invite option; selecting it requests '
       'role=co-owner', (tester) async {
     final svc = _FakeMembersService([_owner]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -340,7 +340,7 @@ void main() {
   testWidgets('selecting Viewer before creating requests role=viewer',
       (tester) async {
     final svc = _FakeMembersService([_owner]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -359,7 +359,7 @@ void main() {
     final svc = _FakeMembersService([_owner, _coowner, const ProjectMember(
         userId: 5, displayName: 'Dee', avatarUrl: '', role: 'co-owner')]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'co-owner'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'co-owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '3'));
     await tester.pump();
@@ -381,7 +381,7 @@ void main() {
             role: 'editor',
             createdAt: DateTime(2026, 7, 1)),
       ];
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pumpAndSettle();
@@ -392,7 +392,7 @@ void main() {
 
   testWidgets('no pending block when nobody is waiting', (tester) async {
     final svc = _FakeMembersService([_owner]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pumpAndSettle();
@@ -411,7 +411,7 @@ void main() {
             id: 2, email: 'b@example.com', role: 'viewer',
             createdAt: DateTime(2026, 7, 2)),
       ];
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pumpAndSettle();
@@ -432,7 +432,7 @@ void main() {
             createdAt: DateTime(2026, 7, 1)),
       ];
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'editor'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'editor'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '7'));
     await tester.pumpAndSettle();

@@ -62,7 +62,7 @@ class _FakeUploader implements TripFileUploader {
 }
 
 TripFileUploadResponse _created(String name) =>
-    (statusCode: 201, body: jsonEncode({'name': name, 'outcome': 'created'}));
+    (statusCode: 201, body: jsonEncode({'trip_id': name, 'name': name, 'outcome': 'created'}));
 
 /// A picked file of [size] bytes that fails the test if anything reads it.
 final class _UnreadablePlatformFile extends PlatformFile {
@@ -210,7 +210,7 @@ void main() {
           posts.add(req as http.MultipartRequest);
           bodies.add(utf8.decode(await body.toBytes()));
           return http.StreamedResponse(
-              Stream.value(utf8.encode(jsonEncode({'name': 'Alps'}))), 201);
+              Stream.value(utf8.encode(jsonEncode({'trip_id': 'Alps', 'name': 'Alps'}))), 201);
         }),
       );
 

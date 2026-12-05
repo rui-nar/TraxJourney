@@ -32,7 +32,7 @@ Map<String, dynamic> _memoryItem(String id, double lat, double lon) => {
     };
 
 ProjectNotifier _notifier() => ProjectNotifier(ProjectService())
-  ..ref = const ProjectRef(name: 'Trip')
+  ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
   ..geoFacetWriter.replaceKeepingLod(const {'type': 'FeatureCollection', 'features': <dynamic>[]})
   ..itemsFacetWriter.setItems([
     _memoryItem('mem-1', 47.0, 11.0),

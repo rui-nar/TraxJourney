@@ -15,7 +15,7 @@ import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/polarsteps_import_notifier.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 http.Response _json(int status, Object body) =>
     http.Response(jsonEncode(body), status,

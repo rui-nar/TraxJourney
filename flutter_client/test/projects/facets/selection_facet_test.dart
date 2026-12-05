@@ -15,7 +15,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 import '../../helpers/signed_in.dart';
 
 const _me = 3;
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 const _key = 'project_ui_state_$_me:$_me:Trip';
 const _day1 = '2026-06-01';
 const _day2 = '2026-06-02';

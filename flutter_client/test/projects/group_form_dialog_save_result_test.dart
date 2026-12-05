@@ -31,7 +31,7 @@ import 'package:traxjourney_client/src/projects/group_form_dialog.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 // Opens the group dialog via a real showDialog(), like the app does —
 // pushing an actual second route so Navigator.of(context).pop() inside

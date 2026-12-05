@@ -121,7 +121,7 @@ void main() {
       ..setMapZoom(9)
       ..zoomRefetchDebounce = const Duration(milliseconds: 10);
 
-    await n.load(const ProjectRef(name: 'Trip'));
+    await n.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     expect(await _waitFor(() => _pointsOf(n) == 9), isTrue);
 
     n.setMapZoom(15); // schedules Trip@15, which will take 500 ms
@@ -131,7 +131,7 @@ void main() {
             u.queryParameters['zoom']!.startsWith('15'))),
         isTrue);
 
-    await n.load(const ProjectRef(name: 'Other')); // supersedes mid-refetch
+    await n.load(const ProjectRef(id: 'Other', name: 'Other', role: 'owner')); // supersedes mid-refetch
     expect(await _waitFor(() => _pointsOf(n) == 1015), isTrue,
         reason: 'Other at zoom 15 should land first');
 
@@ -150,7 +150,7 @@ void main() {
       ..setMapZoom(9)
       ..zoomRefetchDebounce = const Duration(milliseconds: 10);
 
-    await n.load(const ProjectRef(name: 'Trip'));
+    await n.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     expect(await _waitFor(() => _pointsOf(n) == 9), isTrue);
 
     n.setMapZoom(15);

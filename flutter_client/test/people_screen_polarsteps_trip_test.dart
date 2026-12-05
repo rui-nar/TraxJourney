@@ -40,7 +40,7 @@ class _FakeNotifier extends ProjectNotifier {
 }
 
 _FakeNotifier _notifier() {
-  final n = _FakeNotifier()..ref = const ProjectRef(name: 'Trip');
+  final n = _FakeNotifier()..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   n.itemsFacetWriter.setPeople([
     {'id': 1, 'name': 'Alice', 'polarsteps': 'alice'},
   ]);

@@ -19,9 +19,9 @@ import 'package:traxjourney_client/src/projects/trip_picker_screen.dart';
 class _FakeProjectsService extends ProjectsService {
   @override
   Future<List<Map<String, dynamic>>> list() async => [
-        {'name': 'Alps', 'role': 'owner'},
-        {'name': 'Lisbon', 'role': 'editor', 'owner_id': 7, 'owner_name': 'Bea'},
-        {'name': 'Peeked', 'role': 'viewer', 'owner_id': 8, 'owner_name': 'Cy'},
+        {'trip_id': 'Alps', 'name': 'Alps', 'role': 'owner'},
+        {'trip_id': 'Lisbon', 'name': 'Lisbon', 'role': 'editor', 'owner_id': 7, 'owner_name': 'Bea'},
+        {'trip_id': 'Peeked', 'name': 'Peeked', 'role': 'viewer', 'owner_id': 8, 'owner_name': 'Cy'},
       ];
 }
 
@@ -156,8 +156,8 @@ void main() {
     await tester.tap(find.text('Lisbon'));
     await tester.pumpAndSettle();
 
-    expect(find.text('trip project=Lisbon&owner=7'), findsOneWidget);
-    const lisbon = ProjectRef(name: 'Lisbon', ownerId: 7, role: 'editor');
+    expect(find.text('trip trip=Lisbon'), findsOneWidget);
+    const lisbon = ProjectRef(id: 'Lisbon', name: 'Lisbon', ownerId: 7, role: 'editor');
     expect(holder.takeFor(lisbon)!.name, 'ride.gpx');
   });
 

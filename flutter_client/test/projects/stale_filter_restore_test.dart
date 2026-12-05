@@ -31,7 +31,7 @@ import '../helpers/signed_in.dart';
 
 /// The signed-in account for every test unless one says otherwise.
 const _me = 3;
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 // UI state is keyed by account, owner and trip name (#409 review).
 const _key = 'project_ui_state_$_me:$_me:Trip';
 const _day1 = '2026-06-01';
@@ -362,10 +362,10 @@ void main() {
     // pruned it against someone else's data, and wrote the loss back. The
     // state is set up through the app and checked by reopening your own trip,
     // so these hold whatever the key looks like.
-    const mine = ProjectRef(name: 'Japan');
+    const mine = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
     // As AppScreen passes it: ?owner=7 from the URL, and a role guessed before
     // /meta answers — "editor" for anyone else's trip.
-    const theirs = ProjectRef(name: 'Japan', ownerId: 7, role: 'editor');
+    const theirs = ProjectRef(id: 'Japan', name: 'Japan', ownerId: 7, role: 'editor');
 
     Map<String, dynamic> hike(int id) => {
           'id': id,
@@ -450,7 +450,7 @@ void main() {
       await saveMyJapan();
 
       final fromList = await _loaded(myJapan(),
-          ref: const ProjectRef(name: 'Japan', ownerId: _me, role: 'editor'));
+          ref: const ProjectRef(id: 'Japan', name: 'Japan', ownerId: _me, role: 'editor'));
 
       expect(fromList.selectionFacet.activityTypeFilter, {'hike'});
       expect(fromList.selectionFacet.selectedActivityId, '2');
@@ -467,7 +467,7 @@ void main() {
       final shared = await _loaded(service, ref: theirs);
 
       service.metaGate = Completer<void>();
-      final reload = shared.load(const ProjectRef(name: 'Japan', ownerId: 7));
+      final reload = shared.load(const ProjectRef(id: 'Japan', name: 'Japan', ownerId: 7, role: 'owner'));
       shared.selectActivity(1);
       await pumpEventQueue();
       service.metaGate!.complete();
@@ -478,7 +478,7 @@ void main() {
     });
 
     group('a share link to a same-named trip', () {
-      // A share link's notifier loads ProjectRef(name: <token>), and once the
+      // A share link's notifier loads ProjectRef(id: <token>, name: <token>, role: 'owner'), and once the
       // public /meta lands its ref is the trip's name with no owner and no
       // caller_role — to the key, your own trip.
       http.Client shareServer() {
@@ -554,7 +554,7 @@ void main() {
 
     for (final (label, ref, first) in [
       ("a companion's trip from the projects list",
-          const ProjectRef(name: 'Japan', ownerId: 7), 7),
+          const ProjectRef(id: 'Japan', name: 'Japan', ownerId: 7, role: 'owner'), 7),
       ('an own trip of the same name, deep-linked', mine, _me),
     ]) {
       test('after a logout, the next account to open $label inherits nothing',
@@ -653,7 +653,7 @@ void main() {
       notifier.setFilters(activityTypes: {'hike'});
 
       service.name = 'Other';
-      await notifier.load(const ProjectRef(name: 'Other'));
+      await notifier.load(const ProjectRef(id: 'Other', name: 'Other', role: 'owner'));
       await pumpEventQueue();
 
       expect(notifier.selectionFacet.hasActiveFilter, isFalse);
@@ -679,7 +679,7 @@ void main() {
       notifier.setFilters(activityTypes: {'hike'});
 
       service.name = 'Other';
-      await notifier.load(const ProjectRef(name: 'Other'));
+      await notifier.load(const ProjectRef(id: 'Other', name: 'Other', role: 'owner'));
       await pumpEventQueue();
 
       expect(notifier.selectionFacet.hasActiveFilter, isFalse);
@@ -851,7 +851,7 @@ void main() {
         SharedPreferences.setMockInitialValues({legacyKey: legacyState});
 
         final own = await _loaded(myJapan(),
-            ref: const ProjectRef(name: 'Japan', ownerId: _me));
+            ref: const ProjectRef(id: 'Japan', name: 'Japan', ownerId: _me, role: 'owner'));
 
         expect(own.selectionFacet.activityTypeFilter, {'hike'});
       });

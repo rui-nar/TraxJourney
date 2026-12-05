@@ -88,7 +88,7 @@ Future<void> _pumpSettings(WidgetTester tester, ProjectNotifier n) async {
       routes: [
         GoRoute(
           path: 'settings',
-          builder: (_, _) => const ProjectSettingsScreen(projectName: 'Trip'),
+          builder: (_, _) => const ProjectSettingsScreen(tripId: 'Trip'),
         ),
       ],
     ),
@@ -138,7 +138,7 @@ void main() {
   tearDown(() => api = realApi);
 
   ProjectNotifier notifier() => ProjectNotifier(ProjectService())
-    ..ref = const ProjectRef(name: 'Trip')
+    ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
     ..itemsFacetWriter.setTripStart('2026-06-01');
 
   testWidgets('a refused rename says why and keeps the screen open',

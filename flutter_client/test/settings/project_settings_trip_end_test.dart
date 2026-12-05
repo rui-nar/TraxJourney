@@ -90,7 +90,7 @@ ProjectNotifier _notifier({
     for (final e in dayMeta.entries) e.key: Map<String, dynamic>.from(e.value)
   };
   final n = ProjectNotifier(ProjectService())
-    ..ref = const ProjectRef(name: 'Trip')
+    ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
     ..itemsFacetWriter.setTripStart('2026-06-01')
     ..itemsFacetWriter.setTripEnd(tripEnd)
     ..itemsFacetWriter.setDayMeta(dayMeta)
@@ -124,7 +124,7 @@ Future<void> _pumpSettings(WidgetTester tester, ProjectNotifier n) async {
       routes: [
         GoRoute(
           path: 'settings',
-          builder: (_, _) => const ProjectSettingsScreen(projectName: 'Trip'),
+          builder: (_, _) => const ProjectSettingsScreen(tripId: 'Trip'),
         ),
       ],
     ),

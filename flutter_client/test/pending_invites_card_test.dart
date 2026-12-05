@@ -30,7 +30,7 @@ class _FakeMembersService extends MembersService {
     final err = acceptError;
     if (err != null) throw err;
     accepted.add(token);
-    return ProjectRef(name: 'Trip', ownerId: 1, role: role);
+    return ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: role);
   }
 
   @override

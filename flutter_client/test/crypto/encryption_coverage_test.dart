@@ -163,7 +163,7 @@ void main() {
     final mock = MockClient((req) async {
       final path = req.url.path;
       if (req.method == 'GET' && path == '/api/projects/') {
-        return http.Response(jsonEncode([{'name': 'Trip1'}]), 200);
+        return http.Response(jsonEncode([{'trip_id': 'Trip1', 'name': 'Trip1'}]), 200);
       }
       if (req.method == 'GET' && path == '/api/projects/Trip1/meta') {
         return http.Response(

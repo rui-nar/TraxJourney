@@ -20,7 +20,7 @@ import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 Map<String, dynamic> _segmentItem(Map<String, dynamic> segment) =>
     {'item_type': 'segment', 'segment': segment};
@@ -378,11 +378,11 @@ void main() {
     testWidgets('a role change mid-poll does not cancel it', (tester) async {
       final server = _Server()..segments['a'] = _seg('a', status: 'pending');
       final n = _notifierOn(server)
-        ..ref = const ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
+        ..ref = const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor');
       final outcome = _await(n.pollSegmentResolution('a'));
 
       await tester.pump(const Duration(seconds: 3));
-      n.ref = const ProjectRef(name: 'Trip', ownerId: 7, role: 'viewer');
+      n.ref = const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'viewer');
       await tester.pump(const Duration(seconds: 3));
       server.resolve('a');
       await tester.pump(const Duration(seconds: 3));
@@ -400,7 +400,7 @@ void main() {
 
       await tester.pump(const Duration(seconds: 3));
       final calls = server.metaCalls;
-      n.ref = const ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
+      n.ref = const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor');
       await tester.pump(const Duration(minutes: 1));
 
       expect(outcome().result?['route_status'], 'cancelled');

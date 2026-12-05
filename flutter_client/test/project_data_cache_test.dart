@@ -11,7 +11,7 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 void main() {
   setUp(() => projectDataCache.resetForTest());
 
-  const ref = ProjectRef(name: 'Trip');
+  const ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
   test('a heavy payload is absent until written', () async {
     expect(await projectDataCache.readLowResGeo(ref), isNull);
@@ -66,7 +66,7 @@ void main() {
   });
 
   test('two different projects never share an entry', () async {
-    const other = ProjectRef(name: 'Other');
+    const other = ProjectRef(id: 'Other', name: 'Other', role: 'owner');
     projectDataCache.onMetaFetched(ref, {'lock_version': 1});
     projectDataCache.writeFullGeo(ref, {'trip': 'Trip'});
     projectDataCache.onMetaFetched(other, {'lock_version': 1});
@@ -77,8 +77,8 @@ void main() {
   });
 
   test('a shared (non-own) project is keyed by owner, not just name', () async {
-    const mine = ProjectRef(name: 'Trip');
-    const shared = ProjectRef(name: 'Trip', ownerId: 42);
+    const mine = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
+    const shared = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 42, role: 'owner');
     projectDataCache.onMetaFetched(mine, {'lock_version': 1});
     projectDataCache.writeFullGeo(mine, {'who': 'me'});
 

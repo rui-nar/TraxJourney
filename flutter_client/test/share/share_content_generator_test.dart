@@ -65,7 +65,7 @@ void main() {
 
       final key = await generateShareKey();
       final base64Key = await ShareContentGenerator(api)
-          .generate(const ProjectRef(name: 'Trip1'), decryptedItems);
+          .generate(const ProjectRef(id: 'Trip1', name: 'Trip1', role: 'owner'), decryptedItems);
 
       expect(base64Key, isNotNull);
       expect(putPath, '/api/projects/Trip1/share/content');
@@ -112,7 +112,7 @@ void main() {
 
       final api = ApiClient(baseUrl: '', httpClient: mock);
       final result = await ShareContentGenerator(api)
-          .generate(const ProjectRef(name: 'Trip1'), const [
+          .generate(const ProjectRef(id: 'Trip1', name: 'Trip1', role: 'owner'), const [
         {
           'item_type': 'memory',
           'memory': {'id': 1, 'name': 'Plain', 'description': 'Notes'},
@@ -147,7 +147,7 @@ void main() {
       final api = ApiClient(baseUrl: '', httpClient: mock);
       // decryptedItems does not contain memory 9 at all.
       final result = await ShareContentGenerator(api)
-          .generate(const ProjectRef(name: 'Trip1'), const []);
+          .generate(const ProjectRef(id: 'Trip1', name: 'Trip1', role: 'owner'), const []);
 
       expect(result, isNull);
       expect(putBody, isNull);

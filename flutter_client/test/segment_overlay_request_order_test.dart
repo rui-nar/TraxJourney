@@ -25,7 +25,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 
 import 'helpers/signed_in.dart';
 
-const _trip = ProjectRef(name: 'Trip');
+const _trip = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 // Stored route_polyline strings and their CRC-32 (Python's zlib.crc32), as
 // in segment_overlay_test.dart.

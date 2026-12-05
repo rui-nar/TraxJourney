@@ -24,7 +24,7 @@ import 'package:traxjourney_client/src/crypto/e2ee_crypto.dart' show EncryptedFi
 import 'package:traxjourney_client/src/crypto/encryption_migration.dart';
 import 'package:traxjourney_client/src/crypto/encryption_service.dart';
 
-const _trip = ProjectRef(name: 'Trip');
+const _trip = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 bool _isEnv(Object? v) => v is String && EncryptedField.isEnvelope(v);
 
