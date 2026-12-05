@@ -65,3 +65,17 @@ No envelope questions. No floor findings.
 
 No findings and no envelope questions. No Fix now, so the review stops here
 (§6). Plan approved for delivery.
+
+## Integrated review — round 1 — 2026-12-06, reviewed at 31164a70 (2623786e..31164a70)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+No envelope questions.
+
+### I1-1 — The colour dialog uses flex's ColorPicker uncontrolled, so a keyboard paste moves the wheel and the applied value but leaves the hex field on the old colour
+- Trigger: a user copies "#FF0000", opens a trip-settings colour dialog and presses Ctrl/Cmd+V → the wheel jumps to red and Select applies red, but the code field still shows, and is filled with, the previous colour.
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified (triager read the flex 4.0.0 path)
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
