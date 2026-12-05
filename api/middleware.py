@@ -31,7 +31,7 @@ _log = get_logger(__name__)
 # path parameters (job ids, tile coordinates, ...) don't matter.
 DEBUG_ROUTE_TEMPLATES = frozenset(
     {
-        "/api/projects/{name}/poster/{job_id}",  # poster job-status polling
+        "/api/projects/{trip_id}/poster/{job_id}",  # poster job-status polling
         "/api/share/{token}/tiles/{z}/{x}/{y}.png",  # raster tile serving
         "/api/geo/project",  # full-res project GeoJSON
         "/api/geo/project/low-res",  # low-res project GeoJSON

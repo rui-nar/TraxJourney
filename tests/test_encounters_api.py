@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import models.db as db_module
 from api.deps import get_current_user
@@ -18,6 +18,18 @@ from api.project_items import router as project_items_router
 from api.projects import router as projects_router
 from models.project_db import DBActivity, DBEncounter, DBPerson, DBPersonGroup, DBProject, DBProjectItem
 from models.user import UserInfo
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 def _seed(engine):
@@ -65,7 +77,7 @@ def env(monkeypatch):
 
 
 def _create(client, pid, date, **kw):
-    body = {"project_name": "My Trip", "person_id": pid, "date": date}
+    body = {"trip_id": _trip_id("My Trip"), "person_id": pid, "date": date}
     body.update(kw)
     r = client.post("/api/encounters/", json=body)
     assert r.status_code == 201, r.text
@@ -73,7 +85,7 @@ def _create(client, pid, date, **kw):
 
 
 def _create_with_group(client, gid, date, **kw):
-    body = {"project_name": "My Trip", "group_id": gid, "date": date}
+    body = {"trip_id": _trip_id("My Trip"), "group_id": gid, "date": date}
     body.update(kw)
     r = client.post("/api/encounters/", json=body)
     assert r.status_code == 201, r.text
@@ -92,7 +104,7 @@ def _seed_group(engine, pid, name="Crew"):
 def test_create_encounter_appears_as_item(env):
     client, _, _, pid = env
     eid = _create(client, pid, "2024-06-01", description="met at cafe")
-    items = client.get("/api/projects/My Trip").json()["items"]
+    items = client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
     enc_items = [it for it in items if it["item_type"] == "encounter"]
     assert len(enc_items) == 1
     enc = enc_items[0]["encounter"]
@@ -104,7 +116,7 @@ def test_create_encounter_appears_as_item(env):
 def test_encounter_defaults_to_day_location(env):
     client, _, _, pid = env
     _create(client, pid, "2024-06-01")  # start_of_day default
-    enc = [it for it in client.get("/api/projects/My Trip").json()["items"]
+    enc = [it for it in client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
            if it["item_type"] == "encounter"][0]["encounter"]
     assert enc["lat"] == 48.0 and enc["lon"] == 2.0
 
@@ -112,7 +124,7 @@ def test_encounter_defaults_to_day_location(env):
 def test_custom_geo_is_respected(env):
     client, _, _, pid = env
     _create(client, pid, "2024-06-01", geo_mode="custom", lat=10.0, lon=20.0)
-    enc = [it for it in client.get("/api/projects/My Trip").json()["items"]
+    enc = [it for it in client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
            if it["item_type"] == "encounter"][0]["encounter"]
     assert enc["lat"] == 10.0 and enc["lon"] == 20.0
 
@@ -131,8 +143,8 @@ def test_sort_orders_encounters_by_date(env):
     # Insert a later-dated encounter first, then an earlier one.
     _create(client, pid, "2024-06-03")
     _create(client, pid, "2024-06-01")
-    assert client.put("/api/projects/My Trip/items/sort", json={}).status_code == 204
-    items = client.get("/api/projects/My Trip").json()["items"]
+    assert client.put(f"/api/projects/{_trip_id('My Trip')}/items/sort", json={}).status_code == 204
+    items = client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
     enc_dates = [it["encounter"]["date"] for it in items if it["item_type"] == "encounter"]
     assert enc_dates == ["2024-06-01", "2024-06-03"]
 
@@ -145,7 +157,7 @@ def test_update_encounter(env):
         "lat": 1.0, "lon": 2.0, "description": "new",
     })
     assert r.status_code == 204
-    enc = [it for it in client.get("/api/projects/My Trip").json()["items"]
+    enc = [it for it in client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
            if it["item_type"] == "encounter"][0]["encounter"]
     assert enc["date"] == "2024-06-02" and enc["description"] == "new"
 
@@ -157,7 +169,7 @@ def test_delete_encounter_keeps_person(env):
     with Session(engine) as sess:
         assert sess.get(DBEncounter, eid) is None
         assert sess.get(DBPerson, pid) is not None
-    items = client.get("/api/projects/My Trip").json()["items"]
+    items = client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
     assert not any(it["item_type"] == "encounter" for it in items)
 
 
@@ -167,7 +179,7 @@ def test_deleting_person_cascades_encounters(env):
     assert client.delete(f"/api/people/{pid}").status_code == 204
     with Session(engine) as sess:
         assert sess.get(DBEncounter, eid) is None
-    items = client.get("/api/projects/My Trip").json()["items"]
+    items = client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
     assert not any(it["item_type"] == "encounter" for it in items)
 
 
@@ -181,7 +193,7 @@ def test_encounter_requires_person_in_project(env):
         sess.add(other_person); sess.commit(); sess.refresh(other_person)
         opid = other_person.id
     r = client.post("/api/encounters/", json={
-        "project_name": "My Trip", "person_id": opid, "date": "2024-06-01",
+        "trip_id": _trip_id("My Trip"), "person_id": opid, "date": "2024-06-01",
     })
     assert r.status_code == 404
 
@@ -192,7 +204,7 @@ def test_create_encounter_with_group(env):
     client, _, _, pid = env
     gid = _seed_group(env[1], pid)
     eid = _create_with_group(client, gid, "2024-06-01", description="met the crew")
-    enc = [it for it in client.get("/api/projects/My Trip").json()["items"]
+    enc = [it for it in client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
            if it["item_type"] == "encounter"][0]["encounter"]
     assert enc["id"] == eid
     assert enc["group_id"] == gid
@@ -204,12 +216,12 @@ def test_create_encounter_requires_exactly_one_of_person_or_group(env):
     gid = _seed_group(engine, pid)
     # Neither set.
     r = client.post("/api/encounters/", json={
-        "project_name": "My Trip", "date": "2024-06-01",
+        "trip_id": _trip_id("My Trip"), "date": "2024-06-01",
     })
     assert r.status_code == 400
     # Both set.
     r = client.post("/api/encounters/", json={
-        "project_name": "My Trip", "person_id": pid, "group_id": gid,
+        "trip_id": _trip_id("My Trip"), "person_id": pid, "group_id": gid,
         "date": "2024-06-01",
     })
     assert r.status_code == 400
@@ -224,7 +236,7 @@ def test_encounter_requires_group_in_project(env):
         sess.add(other_group); sess.commit(); sess.refresh(other_group)
         ogid = other_group.id
     r = client.post("/api/encounters/", json={
-        "project_name": "My Trip", "group_id": ogid, "date": "2024-06-01",
+        "trip_id": _trip_id("My Trip"), "group_id": ogid, "date": "2024-06-01",
     })
     assert r.status_code == 404
 
@@ -238,7 +250,7 @@ def test_update_encounter_switches_person_to_group(env):
         "lat": 1.0, "lon": 2.0,
     })
     assert r.status_code == 204
-    enc = [it for it in client.get("/api/projects/My Trip").json()["items"]
+    enc = [it for it in client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
            if it["item_type"] == "encounter"][0]["encounter"]
     assert enc["group_id"] == gid
     assert enc["person_id"] is None
@@ -252,5 +264,25 @@ def test_deleting_group_cascades_encounters(env):
     with Session(engine) as sess:
         assert sess.get(DBEncounter, eid) is None
         assert sess.get(DBPersonGroup, gid) is None
-    items = client.get("/api/projects/My Trip").json()["items"]
+    items = client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
     assert not any(it["item_type"] == "encounter" for it in items)
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine = env[0], env[1]
+    trip_id = _trip_id("My Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        stranger = UserInfo(display_name="Stranger", email="stranger@e.com")
+        sess.add(row); sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        stranger_id = stranger.id
+
+    def call():
+        return client.post("/api/encounters/", json={"trip_id": trip_id, "person_id": env[3], "date": "2024-06-01"})
+
+    r = call()
+    assert r.status_code == 201, r.text
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(stranger_id)}
+    assert call().status_code == 404

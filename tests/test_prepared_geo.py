@@ -543,7 +543,9 @@ def _count_decodes(monkeypatch) -> list:
 
 
 def _get(client, zoom, bbox=None):
-    url = f"/api/geo/project/simplified?name=Trip&zoom={zoom}"
+    with db_module.get_session() as sess:
+        trip_id = sess.exec(select(DBProject.public_id).where(DBProject.name == "Trip")).one()
+    url = f"/api/geo/project/simplified?trip_id={trip_id}&zoom={zoom}"
     if bbox is not None:
         url += "&bbox=" + ",".join(str(v) for v in bbox)
     resp = client.get(url)

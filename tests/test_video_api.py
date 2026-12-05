@@ -48,6 +48,18 @@ _BILLING_ENV = ("BILLING_ENABLED", "BILLING_ENFORCE_QUOTAS", "STRIPE_SECRET_KEY"
                 "FREE_MAX_VIDEOS_PER_MONTH", "FREE_MAX_VIDEO_HEIGHT")
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _trip_pk(sess, owner: int, name: str) -> int:
     """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
     return sess.exec(select(DBProject.id).where(
@@ -177,7 +189,7 @@ def test_happy_path_renders_and_downloads(env, monkeypatch):
     seen = _fake_renderer(monkeypatch)
     _run_inline(env, monkeypatch)
 
-    r = env.client.post("/api/projects/Trip/video", json={"length_s": 30})
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30})
     assert r.status_code == 201, r.text
     job_id = r.json()["job_id"]
 
@@ -189,14 +201,14 @@ def test_happy_path_renders_and_downloads(env, monkeypatch):
                                   "camera": "variable", "pacing": "fit"}
     assert seen[0]["geometry"] is None
 
-    status = env.client.get(f"/api/projects/Trip/video/{job_id}").json()
+    status = env.client.get(f"/api/projects/{_trip_id('Trip')}/video/{job_id}").json()
     assert status["status"] == "done" and status["progress"] == 1.0
     assert status["error_message"] is None and status["expires_at"] is not None
 
-    r = env.client.get(f"/api/projects/Trip/video/{job_id}/download")
+    r = env.client.get(f"/api/projects/{_trip_id('Trip')}/video/{job_id}/download")
     assert r.status_code == 200 and r.headers["content-type"] == "video/mp4"
     assert len(r.content) == 2048
-    r = env.client.get(f"/api/projects/Trip/video/{job_id}/download",
+    r = env.client.get(f"/api/projects/{_trip_id('Trip')}/video/{job_id}/download",
                        headers={"Range": "bytes=0-9"})
     assert r.status_code == 206 and r.content == bytes(range(10))
     assert len(env.mail) == 1 and "is ready" in env.mail[0].subject
@@ -204,7 +216,7 @@ def test_happy_path_renders_and_downloads(env, monkeypatch):
 
 def test_token_routes_serve_status_and_file_without_a_session(env, monkeypatch):
     _fake_renderer(monkeypatch)
-    job_id = env.client.post("/api/projects/Trip/video", json={"length_s": 60}).json()["job_id"]
+    job_id = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 60}).json()["job_id"]
     with Session(env.engine) as sess:
         token = sess.get(DBVideoJob, job_id).download_token
 
@@ -222,15 +234,15 @@ def test_token_routes_serve_status_and_file_without_a_session(env, monkeypatch):
 
 def test_download_routes_set_content_disposition_attachment(env, monkeypatch):
     _fake_renderer(monkeypatch)
-    job_id = env.client.post("/api/projects/Trip/video", json={"length_s": 30}).json()["job_id"]
+    job_id = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).json()["job_id"]
     with Session(env.engine) as sess:
         token = sess.get(DBVideoJob, job_id).download_token
     runner.run_video_job(job_id)
 
-    r = env.client.get(f"/api/projects/Trip/video/{job_id}/download")
+    r = env.client.get(f"/api/projects/{_trip_id('Trip')}/video/{job_id}/download")
     disposition = r.headers["content-disposition"]
     assert disposition.startswith("attachment") and ".mp4" in disposition
-    r = env.client.get(f"/api/projects/Trip/video/{job_id}/download",
+    r = env.client.get(f"/api/projects/{_trip_id('Trip')}/video/{job_id}/download",
                        headers={"Range": "bytes=0-9"})
     assert r.status_code == 206
 
@@ -243,34 +255,46 @@ def test_download_routes_set_content_disposition_attachment(env, monkeypatch):
 
 
 def test_ownership_404s(env):
-    job_id = env.client.post("/api/projects/Trip/video", json={"length_s": 30}).json()["job_id"]
+    job_id = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).json()["job_id"]
 
-    # A stranger can't reach the trip, with or without ?owner=.
+    # A stranger can't reach the trip.
     env.who["uid"] = env.stranger
-    assert env.client.get(f"/api/projects/Trip/video/{job_id}").status_code == 404
-    assert env.client.get(
-        f"/api/projects/Trip/video/{job_id}?owner={env.owner}").status_code == 404
-    assert env.client.post(f"/api/projects/Trip/video?owner={env.owner}",
+    assert env.client.get(f"/api/projects/{_trip_id('Trip')}/video/{job_id}").status_code == 404
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video",
                            json={"length_s": 30}).status_code == 404
 
     # A companion reaches the trip but not the owner's job.
     env.who["uid"] = env.friend
-    url = f"/api/projects/Trip/video/{job_id}?owner={env.owner}"
+    url = f"/api/projects/{_trip_id('Trip')}/video/{job_id}"
     assert env.client.get(url).status_code == 404
     assert env.client.get(
-        f"/api/projects/Trip/video/{job_id}/download?owner={env.owner}").status_code == 404
+        f"/api/projects/{_trip_id('Trip')}/video/{job_id}/download").status_code == 404
 
     # The owner: an unknown job, a job under another trip's name, a job not done.
     env.who["uid"] = env.owner
-    assert env.client.get("/api/projects/Trip/video/9999").status_code == 404
-    assert env.client.get(f"/api/projects/Empty/video/{job_id}").status_code == 404
-    assert env.client.get(f"/api/projects/Trip/video/{job_id}/download").status_code == 404
+    assert env.client.get(f"/api/projects/{_trip_id('Trip')}/video/9999").status_code == 404
+    assert env.client.get(f"/api/projects/{_trip_id('Empty')}/video/{job_id}").status_code == 404
+    assert env.client.get(f"/api/projects/{_trip_id('Trip')}/video/{job_id}/download").status_code == 404
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    trip_id = _trip_id("Trip")
+    with Session(env.engine) as sess:
+        row = sess.get(DBProject, env.trip_id)
+        row.name = "Renamed"
+        sess.add(row); sess.commit()
+
+    url = f"/api/projects/{trip_id}/video/plan"
+    assert env.client.post(url, json={"length_s": 30}).status_code == 200
+    env.who["uid"] = env.stranger
+    assert env.client.post(url, json={"length_s": 30}).status_code == 404
 
 
 # ── validation ───────────────────────────────────────────────────────────────
 
 def test_nothing_to_animate_is_422(env):
-    for url in ("/api/projects/Empty/video", "/api/projects/Empty/video/plan"):
+    for url in (f"/api/projects/{_trip_id('Empty')}/video", f"/api/projects/{_trip_id('Empty')}/video/plan"):
         r = env.client.post(url, json={"length_s": 30})
         assert r.status_code == 422, r.text
     assert _jobs(env) == []
@@ -278,7 +302,7 @@ def test_nothing_to_animate_is_422(env):
 
 @pytest.mark.parametrize("length", [0, 5, 45, 120, "sixty"])
 def test_length_other_than_10_30_60_90_is_422(env, length):
-    for url in ("/api/projects/Trip/video", "/api/projects/Trip/video/plan"):
+    for url in (f"/api/projects/{_trip_id('Trip')}/video", f"/api/projects/{_trip_id('Trip')}/video/plan"):
         assert env.client.post(url, json={"length_s": length}).status_code == 422
     assert _jobs(env) == []
 
@@ -295,9 +319,9 @@ def test_camera_mode_list_matches_the_renderers():
 def test_camera_is_stored_and_handed_to_the_renderer(env, monkeypatch, camera):
     seen = _fake_renderer(monkeypatch)
     _run_inline(env, monkeypatch)
-    r = env.client.post("/api/projects/Trip/video/plan", json={"length_s": 30, "camera": camera})
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={"length_s": 30, "camera": camera})
     assert r.status_code == 200, r.text
-    r = env.client.post("/api/projects/Trip/video", json={"length_s": 30, "camera": camera})
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30, "camera": camera})
     assert r.status_code == 201, r.text
     [job] = _jobs(env)
     assert json.loads(job.request_json)["camera"] == camera
@@ -306,14 +330,14 @@ def test_camera_is_stored_and_handed_to_the_renderer(env, monkeypatch, camera):
 
 @pytest.mark.parametrize("camera", ["", "Overview", "zoom", 1, None])
 def test_an_unknown_camera_is_422(env, camera):
-    for url in ("/api/projects/Trip/video", "/api/projects/Trip/video/plan"):
+    for url in (f"/api/projects/{_trip_id('Trip')}/video", f"/api/projects/{_trip_id('Trip')}/video/plan"):
         r = env.client.post(url, json={"length_s": 30, "camera": camera})
         assert r.status_code == 422, r.text
     assert _jobs(env) == []
 
 
 def test_plan_reports_clips_quota_and_resolutions(env):
-    r = env.client.post("/api/projects/Trip/video/plan", json={"length_s": 60})
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={"length_s": 60})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["available"] is True
@@ -330,13 +354,13 @@ def test_plan_reports_clips_quota_and_resolutions(env):
 
 def test_plan_reports_unavailable_without_ffmpeg(env, monkeypatch):
     monkeypatch.setattr(video_api, "ffmpeg_available", lambda: False)
-    assert env.client.post("/api/projects/Trip/video/plan", json={}).json()["available"] is False
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={}).json()["available"] is False
 
 
 # ── consent (D2) ─────────────────────────────────────────────────────────────
 
 def test_an_encrypted_only_trip_gets_409_consent_not_422(env):
-    for url in ("/api/projects/Secret/video", "/api/projects/Secret/video/plan"):
+    for url in (f"/api/projects/{_trip_id('Secret')}/video", f"/api/projects/{_trip_id('Secret')}/video/plan"):
         r = env.client.post(url, json={"length_s": 30})
         assert r.status_code == 409, r.text
         detail = r.json()["detail"]
@@ -348,13 +372,13 @@ def test_an_encrypted_only_trip_gets_409_consent_not_422(env):
 
 def test_consent_geometry_is_accepted_and_drawn(env, monkeypatch):
     geometry = {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}
-    plan = env.client.post("/api/projects/Secret/video/plan",
+    plan = env.client.post(f"/api/projects/{_trip_id('Secret')}/video/plan",
                            json={"length_s": 30, "decrypted_geometry": geometry})
     assert plan.status_code == 200, plan.text
     assert plan.json()["legs"] == 2 and plan.json()["skipped"] == []
 
     seen = _fake_renderer(monkeypatch)
-    r = env.client.post("/api/projects/Secret/video",
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video",
                         json={"length_s": 30, "decrypted_geometry": geometry})
     assert r.status_code == 201, r.text
     job_id = r.json()["job_id"]
@@ -377,7 +401,7 @@ def test_consent_geometry_is_accepted_and_drawn(env, monkeypatch):
 
 
 def test_partial_consent_is_still_409(env):
-    r = env.client.post("/api/projects/Secret/video",
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video",
                         json={"length_s": 30, "decrypted_geometry": {"201": SECRET_TRACK}})
     assert r.status_code == 409
     assert r.json()["detail"]["consent_required"] == [202]
@@ -392,7 +416,7 @@ def test_partial_consent_is_still_409(env):
     ("Secret", {"201": SECRET_TRACK, "202": "not a polyline"}),         # invalid
 ])
 def test_geometry_is_refused_for_plaintext_foreign_or_invalid_lines(env, trip, geometry):
-    for url in (f"/api/projects/{trip}/video", f"/api/projects/{trip}/video/plan"):
+    for url in (f"/api/projects/{_trip_id(trip)}/video", f"/api/projects/{_trip_id(trip)}/video/plan"):
         r = env.client.post(url, json={"length_s": 30, "decrypted_geometry": geometry})
         assert r.status_code == 422, r.text
         assert SECRET_TRACK not in r.text
@@ -427,7 +451,7 @@ def _one_hz_line(points):
 def test_a_line_one_character_too_long_is_422_before_any_decoding(env, monkeypatch):
     calls = _spy_decode(monkeypatch)
     line = "?" * (video_api.MAX_LINE_CHARS + 1)
-    for url in ("/api/projects/Secret/video", "/api/projects/Secret/video/plan"):
+    for url in (f"/api/projects/{_trip_id('Secret')}/video", f"/api/projects/{_trip_id('Secret')}/video/plan"):
         r = env.client.post(url, json={"length_s": 30, "decrypted_geometry": {
             "201": line, "202": SECRET_ENDPOINTS}})
         assert r.status_code == 422, r.text[:200]
@@ -442,7 +466,7 @@ def test_a_line_one_character_too_long_is_422_before_any_decoding(env, monkeypat
 def test_a_line_with_too_many_points_is_422(env):
     line = "??" * (video_api.MAX_LINE_POINTS + 1)       # 0,0 repeated
     assert len(line) <= video_api.MAX_LINE_CHARS
-    for url in ("/api/projects/Secret/video", "/api/projects/Secret/video/plan"):
+    for url in (f"/api/projects/{_trip_id('Secret')}/video", f"/api/projects/{_trip_id('Secret')}/video/plan"):
         r = env.client.post(url, json={"length_s": 30, "decrypted_geometry": {
             "201": line, "202": SECRET_ENDPOINTS}})
         assert r.status_code == 422, r.text[:200]
@@ -455,10 +479,10 @@ def test_a_line_with_too_many_points_is_422(env):
 def test_a_48_hour_1_hz_activity_passes(env):
     line = _one_hz_line(170_000)
     geometry = {"201": line, "202": SECRET_ENDPOINTS}
-    r = env.client.post("/api/projects/Secret/video/plan",
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video/plan",
                         json={"length_s": 30, "decrypted_geometry": geometry})
     assert r.status_code == 200, r.text[:200]
-    r = env.client.post("/api/projects/Secret/video",
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video",
                         json={"length_s": 30, "decrypted_geometry": geometry})
     assert r.status_code == 201, r.text[:200]
     assert paths.read_job_geometry(env.owner, r.json()["job_id"])[201] == line
@@ -476,7 +500,7 @@ def test_lines_over_the_total_are_422_with_nothing_written(env, monkeypatch):
     assert each <= video_api.MAX_LINE_CHARS
     line = "?" * each
     calls = _spy_decode(monkeypatch)
-    for url in ("/api/projects/Long/video", "/api/projects/Long/video/plan"):
+    for url in (f"/api/projects/{_trip_id('Long')}/video", f"/api/projects/{_trip_id('Long')}/video/plan"):
         r = env.client.post(url, json={"length_s": 30, "decrypted_geometry": {
             str(aid): line for aid in ids}})
         assert r.status_code == 422, r.text[:200]
@@ -493,11 +517,11 @@ def test_logs_never_contain_the_consent_geometry(env, monkeypatch, caplog):
     _run_inline(env, monkeypatch)
     good = {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}
     with caplog.at_level(logging.DEBUG):
-        env.client.post("/api/projects/Secret/video/plan",
+        env.client.post(f"/api/projects/{_trip_id('Secret')}/video/plan",
                         json={"length_s": 30, "decrypted_geometry": good})
-        env.client.post("/api/projects/Secret/video",
+        env.client.post(f"/api/projects/{_trip_id('Secret')}/video",
                         json={"length_s": 30, "decrypted_geometry": good})
-        env.client.post("/api/projects/Trip/video",
+        env.client.post(f"/api/projects/{_trip_id('Trip')}/video",
                         json={"length_s": 30, "decrypted_geometry": {"101": SECRET_TRACK}})
     assert len(caplog.records) > 0
     for secret in (SECRET_TRACK, SECRET_ENDPOINTS):
@@ -510,31 +534,31 @@ def test_logs_never_contain_the_consent_geometry(env, monkeypatch, caplog):
 
 def test_a_second_free_video_is_402(env, monkeypatch):
     _free_plan_enforced(monkeypatch)
-    assert env.client.post("/api/projects/Trip/video", json={"length_s": 30}).status_code == 201
-    r = env.client.post("/api/projects/Trip/video", json={"length_s": 30})
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).status_code == 201
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30})
     assert r.status_code == 402
     assert r.json()["resource"] == "videos"
     assert len(_jobs(env)) == 1
 
-    plan = env.client.post("/api/projects/Trip/video/plan", json={}).json()
+    plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={}).json()
     assert plan["quota"] == {"limit": 1, "used": 1, "remaining": 0}
 
 
 def test_1080p_on_free_is_402(env, monkeypatch):
     _free_plan_enforced(monkeypatch)
-    for url in ("/api/projects/Trip/video", "/api/projects/Trip/video/plan"):
+    for url in (f"/api/projects/{_trip_id('Trip')}/video", f"/api/projects/{_trip_id('Trip')}/video/plan"):
         r = env.client.post(url, json={"length_s": 30, "height": 1080})
         assert r.status_code == 402, r.text
         assert r.json()["resource"] == "video_height"
     assert _jobs(env) == []
-    plan = env.client.post("/api/projects/Trip/video/plan", json={"height": 720}).json()
+    plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={"height": 720}).json()
     assert plan["resolutions"] == [720]
 
 
 def test_a_companions_render_is_charged_to_the_companion(env, monkeypatch):
     _free_plan_enforced(monkeypatch)
     env.who["uid"] = env.friend
-    url = f"/api/projects/Trip/video?owner={env.owner}"
+    url = f"/api/projects/{_trip_id('Trip')}/video"
     assert env.client.post(url, json={"length_s": 30}).status_code == 201
     job = _jobs(env)[0]
     assert job.user_info_id == env.friend and job.project_id == env.trip_id
@@ -542,14 +566,14 @@ def test_a_companions_render_is_charged_to_the_companion(env, monkeypatch):
 
     # The owner's own allowance is untouched.
     env.who["uid"] = env.owner
-    assert env.client.post("/api/projects/Trip/video", json={"length_s": 30}).status_code == 201
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).status_code == 201
 
 
 def test_a_failed_job_does_not_count(env, monkeypatch):
     _free_plan_enforced(monkeypatch)
-    job_id = env.client.post("/api/projects/Trip/video", json={"length_s": 30}).json()["job_id"]
+    job_id = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).json()["job_id"]
     runner.mark_video_job_interrupted(job_id, runner.REASON_NEVER_STARTED)
-    assert env.client.post("/api/projects/Trip/video", json={"length_s": 30}).status_code == 201
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).status_code == 201
 
 
 def test_two_concurrent_free_posts_make_exactly_one_job(env, monkeypatch):
@@ -573,7 +597,7 @@ def test_two_concurrent_free_posts_make_exactly_one_job(env, monkeypatch):
     codes = []
 
     def post():
-        codes.append(env.client.post("/api/projects/Trip/video",
+        codes.append(env.client.post(f"/api/projects/{_trip_id('Trip')}/video",
                                      json={"length_s": 30}).status_code)
 
     threads = [threading.Thread(target=post) for _ in range(2)]
@@ -590,7 +614,7 @@ def test_two_concurrent_free_posts_make_exactly_one_job(env, monkeypatch):
 
 def test_no_broker_is_503_with_no_row_and_no_file(env, monkeypatch):
     monkeypatch.setattr(video_api, "queue_has_workers", lambda name: False)
-    r = env.client.post("/api/projects/Secret/video", json={
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video", json={
         "length_s": 30, "decrypted_geometry": {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}})
     assert r.status_code == 503
     assert _jobs(env) == [] and env.enqueued == []
@@ -600,7 +624,7 @@ def test_no_broker_is_503_with_no_row_and_no_file(env, monkeypatch):
 def test_enqueue_failure_fails_the_row_and_deletes_the_geometry(env, monkeypatch):
     _free_plan_enforced(monkeypatch)
     monkeypatch.setattr(video_api, "enqueue", lambda *a, **k: False)
-    r = env.client.post("/api/projects/Secret/video", json={
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video", json={
         "length_s": 30, "decrypted_geometry": {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}})
     assert r.status_code == 503
 
@@ -611,11 +635,11 @@ def test_enqueue_failure_fails_the_row_and_deletes_the_geometry(env, monkeypatch
 
     # It didn't cost the free video.
     monkeypatch.setattr(video_api, "enqueue", lambda *a, **k: True)
-    assert env.client.post("/api/projects/Trip/video", json={"length_s": 30}).status_code == 201
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).status_code == 201
 
 
 def test_geometry_file_is_written_0600_after_the_row(env):
-    r = env.client.post("/api/projects/Secret/video", json={
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video", json={
         "length_s": 30, "decrypted_geometry": {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}})
     job_id = r.json()["job_id"]
     path = paths.geometry_path(env.owner, job_id)
@@ -641,11 +665,11 @@ def fake_broker(env, monkeypatch):
 
 
 def test_a_broker_with_no_video_worker_is_unavailable(env, fake_broker):
-    plan = env.client.post("/api/projects/Trip/video/plan", json={"length_s": 30})
+    plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={"length_s": 30})
     assert plan.status_code == 200, plan.text
     assert plan.json()["available"] is False
 
-    r = env.client.post("/api/projects/Secret/video", json={
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video", json={
         "length_s": 30, "decrypted_geometry": {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}})
     assert r.status_code == 503
     assert _jobs(env) == [] and env.enqueued == []
@@ -659,9 +683,9 @@ def test_a_listening_video_worker_makes_it_available(env, fake_broker):
     connection = fakeredis.FakeStrictRedis(server=fake_broker)
     Worker([Queue("video", connection=connection)], connection=connection).register_birth()
 
-    assert env.client.post("/api/projects/Trip/video/plan",
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan",
                            json={"length_s": 30}).json()["available"] is True
-    assert env.client.post("/api/projects/Trip/video", json={"length_s": 30}).status_code == 201
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).status_code == 201
 
 
 def test_a_worker_on_another_queue_does_not_count(env, fake_broker):
@@ -671,7 +695,7 @@ def test_a_worker_on_another_queue_does_not_count(env, fake_broker):
     connection = fakeredis.FakeStrictRedis(server=fake_broker)
     Worker([Queue("poster", connection=connection)], connection=connection).register_birth()
 
-    assert env.client.post("/api/projects/Trip/video/plan",
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan",
                            json={"length_s": 30}).json()["available"] is False
 
 
@@ -685,15 +709,15 @@ def test_a_redis_error_in_the_worker_check_is_unavailable_not_500(env, monkeypat
     monkeypatch.setattr(video_api, "queue_has_workers", queue_mod.queue_has_workers)
     monkeypatch.setattr(queue_mod, "get_redis", lambda: _Exploding())
 
-    plan = env.client.post("/api/projects/Trip/video/plan", json={"length_s": 30})
+    plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={"length_s": 30})
     assert plan.status_code == 200 and plan.json()["available"] is False
-    assert env.client.post("/api/projects/Trip/video", json={"length_s": 30}).status_code == 503
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).status_code == 503
     assert _jobs(env) == []
 
 
 def test_unavailable_does_not_ask_for_consent(env, monkeypatch):
     monkeypatch.setattr(video_api, "queue_has_workers", lambda name: False)
-    r = env.client.post("/api/projects/Secret/video/plan", json={"length_s": 30})
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video/plan", json={"length_s": 30})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["available"] is False and body["consent_required"] == []
@@ -701,13 +725,13 @@ def test_unavailable_does_not_ask_for_consent(env, monkeypatch):
 
 def _spend_the_free_video(env, monkeypatch):
     _free_plan_enforced(monkeypatch)
-    assert env.client.post("/api/projects/Trip/video", json={"length_s": 30}).status_code == 201
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).status_code == 201
 
 
 def test_no_video_left_on_an_encrypted_trip_is_said_without_asking_consent(env, monkeypatch):
     _spend_the_free_video(env, monkeypatch)
 
-    r = env.client.post("/api/projects/Secret/video/plan", json={"length_s": 30})
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video/plan", json={"length_s": 30})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["quota"] == {"limit": 1, "used": 1, "remaining": 0}
@@ -720,10 +744,10 @@ def test_no_video_left_is_402_before_any_consent_or_geometry(env, monkeypatch):
     calls = _spy_decode(monkeypatch)
 
     # Without geometry: 402, not 409.
-    r = env.client.post("/api/projects/Secret/video", json={"length_s": 30})
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video", json={"length_s": 30})
     assert r.status_code == 402 and r.json()["resource"] == "videos"
     # With geometry: 402, the lines never decoded, nothing written.
-    r = env.client.post("/api/projects/Secret/video", json={
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video", json={
         "length_s": 30, "decrypted_geometry": {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}})
     assert r.status_code == 402
     assert calls == []
@@ -733,7 +757,7 @@ def test_no_video_left_is_402_before_any_consent_or_geometry(env, monkeypatch):
 
 def test_the_409_body_carries_quota_and_availability(env, monkeypatch):
     _free_plan_enforced(monkeypatch)
-    for url in ("/api/projects/Secret/video", "/api/projects/Secret/video/plan"):
+    for url in (f"/api/projects/{_trip_id('Secret')}/video", f"/api/projects/{_trip_id('Secret')}/video/plan"):
         r = env.client.post(url, json={"length_s": 30})
         assert r.status_code == 409, r.text
         detail = r.json()["detail"]
@@ -788,9 +812,9 @@ def _iso_days(n):
 
 
 def test_a_10_s_video_is_planned_and_stored(env):
-    plan = env.client.post("/api/projects/Trip/video/plan", json={"length_s": 10}).json()
+    plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={"length_s": 10}).json()
     assert plan["length_s"] == 10 and plan["clip_counts"]["10"] == 1
-    r = env.client.post("/api/projects/Trip/video", json={"length_s": 10})
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 10})
     assert r.status_code == 201, r.text
     assert json.loads(_jobs(env)[0].request_json) == {
         "length_s": 10, "pacing": "fit", "height": 720, "width": 1280, "camera": "variable"}
@@ -808,7 +832,7 @@ def test_a_real_time_video_stores_its_computed_length_and_the_worker_renders_it(
     _days_trip(env, "Week", [(401, "2026-06-10", False), (402, "2026-06-12", False)])
     length = video_options.real_time_length(3, 5.0)    # 10, 11 (rest), 12 June
 
-    plan = env.client.post("/api/projects/Week/video/plan", json={
+    plan = env.client.post(f"/api/projects/{_trip_id('Week')}/video/plan", json={
         "pacing": "per_day", "seconds_per_day": 5.0}).json()
     assert plan["days"] == 3 and plan["real_time_lengths"]["5.0"] == length
 
@@ -829,7 +853,7 @@ def test_a_real_time_video_stores_its_computed_length_and_the_worker_renders_it(
     monkeypatch.setattr(renderer, "render_timeline", fake_render_timeline)
     _run_inline(env, monkeypatch)
 
-    r = env.client.post("/api/projects/Week/video", json={
+    r = env.client.post(f"/api/projects/{_trip_id('Week')}/video", json={
         "pacing": "per_day", "seconds_per_day": 5.0, "length_s": 90})
     assert r.status_code == 201, r.text
     [job] = _jobs(env)
@@ -849,7 +873,7 @@ def test_a_real_time_video_stores_its_computed_length_and_the_worker_renders_it(
 
 def test_a_selection_is_stored_sorted_and_unique(env):
     _days_trip(env, "Week", [(401, "2026-06-10", False), (402, "2026-06-12", False)])
-    r = env.client.post("/api/projects/Week/video", json={
+    r = env.client.post(f"/api/projects/{_trip_id('Week')}/video", json={
         "length_s": 30, "days": ["2026-06-12", "2026-06-10", "2026-06-12"]})
     assert r.status_code == 201, r.text
     assert json.loads(_jobs(env)[0].request_json) == {
@@ -860,12 +884,12 @@ def test_a_selection_is_stored_sorted_and_unique(env):
 def test_real_time_needs_no_length_and_fit_does(env):
     _days_trip(env, "Week", [(401, "2026-06-10", False)])
     for url in URLS[1:]:
-        r = env.client.post(url.format("Week"), json={"pacing": "per_day",
+        r = env.client.post(url.format(_trip_id("Week")), json={"pacing": "per_day",
                                                       "seconds_per_day": 1.0})
         assert r.status_code == 201, r.text
         assert json.loads(_jobs(env)[-1].request_json)["length_s"] == 10    # the minimum
     for url in URLS[1:]:
-        r = env.client.post(url.format("Week"), json={})
+        r = env.client.post(url.format(_trip_id("Week")), json={})
         assert r.status_code == 422 and "length_s" in r.text
     assert len(_jobs(env)) == 2
 
@@ -876,7 +900,7 @@ def test_over_180_s_is_422_on_create_and_preview_with_nothing_written_and_no_quo
     _days_trip(env, "Long", [(401, "2026-06-01", False), (402, "2026-06-19", False)])
     body = {"pacing": "per_day", "seconds_per_day": 10.0}     # 19 days: 195.5 s
     for url in URLS[1:]:
-        r = env.client.post(url.format("Long"), json=body)
+        r = env.client.post(url.format(_trip_id("Long")), json=body)
         assert r.status_code == 422, r.text
         assert r.json()["detail"]["code"] == "video_too_long"
         assert r.json()["detail"]["max_length_s"] == 180
@@ -884,7 +908,7 @@ def test_over_180_s_is_422_on_create_and_preview_with_nothing_written_and_no_quo
     assert not (paths._DATA_DIR / "users").exists()
 
     # The plan answers 200: too long for 10 s a day, fine for 9 (R1-5).
-    r = env.client.post("/api/projects/Long/video/plan", json=body)
+    r = env.client.post(f"/api/projects/{_trip_id('Long')}/video/plan", json=body)
     assert r.status_code == 200, r.text
     plan = r.json()
     assert plan["days"] == 19
@@ -893,7 +917,7 @@ def test_over_180_s_is_422_on_create_and_preview_with_nothing_written_and_no_quo
     assert plan["quota"] == {"limit": 1, "used": 0, "remaining": 1}
 
     # The month's free video is still there.
-    r = env.client.post("/api/projects/Long/video", json={**body, "seconds_per_day": 9.0})
+    r = env.client.post(f"/api/projects/{_trip_id('Long')}/video", json={**body, "seconds_per_day": 9.0})
     assert r.status_code == 201, r.text
     assert json.loads(_jobs(env)[0].request_json)["length_s"] == 176.5
 
@@ -902,20 +926,20 @@ def test_real_time_on_an_undated_trip_is_422_no_dates_and_fit_still_works(env):
     _undated_trip(env, "Undated")
     body = {"pacing": "per_day", "seconds_per_day": 1.0}
     for url in URLS[1:]:
-        r = env.client.post(url.format("Undated"), json=body)
+        r = env.client.post(url.format(_trip_id("Undated")), json=body)
         assert r.status_code == 422, r.text
         assert r.json()["detail"]["code"] == "no_dates"
     assert _jobs(env) == []
 
     # The plan answers 200, with no day and no real-time length (R1-6).
-    r = env.client.post("/api/projects/Undated/video/plan", json=body)
+    r = env.client.post(f"/api/projects/{_trip_id('Undated')}/video/plan", json=body)
     assert r.status_code == 200, r.text
     plan = r.json()
     assert plan["days"] == 0 and plan["legs"] == 1
     assert set(plan["real_time_lengths"].values()) == {None}
     assert len(plan["real_time_lengths"]) == 20
 
-    assert env.client.post("/api/projects/Undated/video",
+    assert env.client.post(f"/api/projects/{_trip_id('Undated')}/video",
                            json={"length_s": 30}).status_code == 201
 
 
@@ -934,7 +958,7 @@ def test_real_time_on_an_undated_trip_is_422_no_dates_and_fit_still_works(env):
 def test_bad_pacing_options_are_422_with_nothing_written(env, body):
     geometry = {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}
     for url in URLS:
-        r = env.client.post(url.format("Secret"), json={**body, "decrypted_geometry": geometry})
+        r = env.client.post(url.format(_trip_id("Secret")), json={**body, "decrypted_geometry": geometry})
         assert r.status_code == 422, (url, r.text)
         # The error names the option, never echoes the body's geometry.
         assert SECRET_TRACK not in r.text and SECRET_ENDPOINTS not in r.text
@@ -956,7 +980,7 @@ def test_bad_pacing_options_are_422_with_nothing_written(env, body):
 def test_bad_days_are_422_with_nothing_written(env, days):
     geometry = {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}
     for url in URLS:
-        r = env.client.post(url.format("Secret"), json={"length_s": 30, "days": days,
+        r = env.client.post(url.format(_trip_id("Secret")), json={"length_s": 30, "days": days,
                                                          "decrypted_geometry": geometry})
         assert r.status_code == 422, (url, r.text[:300])
         assert SECRET_TRACK not in r.text and SECRET_ENDPOINTS not in r.text
@@ -966,7 +990,7 @@ def test_bad_days_are_422_with_nothing_written(env, days):
 def test_1000_days_are_allowed_and_empty_days_are_rest_days(env):
     days = _iso_days(1000)
     _days_trip(env, "Year", [(401, days[0], False), (402, days[-1], False)])
-    r = env.client.post("/api/projects/Year/video/plan", json={"length_s": 30, "days": days})
+    r = env.client.post(f"/api/projects/{_trip_id('Year')}/video/plan", json={"length_s": 30, "days": days})
     assert r.status_code == 200, r.text
     plan = r.json()
     assert plan["legs"] == 2 and plan["days"] == 1000
@@ -978,7 +1002,7 @@ def test_a_selection_with_no_leg_is_422_nothing_to_animate(env):
     for url in URLS:
         for body in ({"length_s": 30, "days": ["2026-06-12"]},
                      {"pacing": "per_day", "seconds_per_day": 1.0, "days": ["2026-06-12"]}):
-            r = env.client.post(url.format("Gap"), json=body)
+            r = env.client.post(url.format(_trip_id("Gap")), json=body)
             assert r.status_code == 422, r.text
             assert "Nothing in the selected days can be animated" in r.text
     assert _jobs(env) == []
@@ -991,23 +1015,23 @@ def test_days_outside_the_trip_are_422_naming_them_with_nothing_written(env, mon
     for url in URLS:
         for body in ({"length_s": 30, "days": days},
                      {"pacing": "per_day", "seconds_per_day": 1.0, "days": days}):
-            r = env.client.post(url.format("Week"), json=body)
+            r = env.client.post(url.format(_trip_id("Week")), json=body)
             assert r.status_code == 422, (url, r.text)
             detail = r.json()["detail"]
             assert detail["code"] == "days_outside_trip"
             assert detail["days"] == ["2026-06-08", "2026-06-15"]
     assert _jobs(env) == [] and env.enqueued == []
-    r = env.client.post("/api/projects/Week/video/plan", json={})
+    r = env.client.post(f"/api/projects/{_trip_id('Week')}/video/plan", json={})
     assert r.json()["quota"] == {"limit": 1, "used": 0, "remaining": 1}
 
 
 def test_a_selection_plans_only_its_days(env):
     _days_trip(env, "Week", [(401, "2026-06-10", False), (402, "2026-06-11", False),
                              (403, "2026-06-14", False)])
-    full = env.client.post("/api/projects/Week/video/plan", json={}).json()
+    full = env.client.post(f"/api/projects/{_trip_id('Week')}/video/plan", json={}).json()
     assert full["legs"] == 3 and full["days"] == 5               # 10 … 14 June
     # Non-consecutive days: both count, the gap between them doesn't.
-    some = env.client.post("/api/projects/Week/video/plan",
+    some = env.client.post(f"/api/projects/{_trip_id('Week')}/video/plan",
                            json={"days": ["2026-06-10", "2026-06-14"]}).json()
     assert some["legs"] == 2 and some["days"] == 2
     assert [c["date"] for c in some["clips"]] == ["2026-06-10", "2026-06-14"]
@@ -1024,14 +1048,14 @@ def _secret_week(env):
 def test_a_selection_asks_consent_only_for_its_encrypted_activities(env):
     _secret_week(env)
     for url in URLS:
-        r = env.client.post(url.format("SecretWeek"), json={"length_s": 30})
+        r = env.client.post(url.format(_trip_id("SecretWeek")), json={"length_s": 30})
         assert r.status_code == 409, r.text
         assert r.json()["detail"]["consent_required"] == [501, 502]
-        r = env.client.post(url.format("SecretWeek"),
+        r = env.client.post(url.format(_trip_id("SecretWeek")),
                             json={"length_s": 30, "days": ["2026-06-10"]})
         assert r.status_code == 409, r.text
         assert r.json()["detail"]["consent_required"] == [501]
-        r = env.client.post(url.format("SecretWeek"),
+        r = env.client.post(url.format(_trip_id("SecretWeek")),
                             json={"length_s": 30, "days": ["2026-06-12"]})
         assert r.status_code in (200, 201), r.text
     assert not (paths._DATA_DIR / "users").exists()
@@ -1043,10 +1067,10 @@ def test_geometry_outside_the_selection_is_checked_not_drawn_and_never_written(e
     geometry = {"501": SECRET_TRACK, "502": SECRET_ENDPOINTS}
     body = {"length_s": 30, "days": ["2026-06-10"], "decrypted_geometry": geometry}
 
-    plan = env.client.post(URLS[0].format("SecretWeek"), json=body).json()
+    plan = env.client.post(URLS[0].format(_trip_id("SecretWeek")), json=body).json()
     assert plan["legs"] == 1 and plan["skipped"] == []
 
-    r = env.client.post(url.format("SecretWeek"), json=body)
+    r = env.client.post(url.format(_trip_id("SecretWeek")), json=body)
     assert r.status_code == 201, r.text
     job_id = r.json()["job_id"]
     path = paths.geometry_path(env.owner, job_id)
@@ -1057,10 +1081,10 @@ def test_geometry_outside_the_selection_is_checked_not_drawn_and_never_written(e
     # A line outside the selection is still checked as today.
     bad = {**body, "decrypted_geometry": {"501": SECRET_TRACK, "502": "not a polyline"}}
     for u in (URLS[0], url):
-        r = env.client.post(u.format("SecretWeek"), json=bad)
+        r = env.client.post(u.format(_trip_id("SecretWeek")), json=bad)
         assert r.status_code == 422 and "[502]" in r.text
     foreign = {**body, "decrypted_geometry": {"501": SECRET_TRACK, "503": SECRET_TRACK}}
-    r = env.client.post(url.format("SecretWeek"), json=foreign)
+    r = env.client.post(url.format(_trip_id("SecretWeek")), json=foreign)
     assert r.status_code == 422 and "[503]" in r.text
     assert len(_jobs(env)) == 1
 
@@ -1069,7 +1093,7 @@ def test_the_worker_draws_only_the_selected_days_consented_lines(env, monkeypatc
     _secret_week(env)
     seen = _fake_renderer(monkeypatch)
     _run_inline(env, monkeypatch)
-    r = env.client.post("/api/projects/SecretWeek/video", json={
+    r = env.client.post(f"/api/projects/{_trip_id('SecretWeek')}/video", json={
         "length_s": 30, "days": ["2026-06-10", "2026-06-12"],
         "decrypted_geometry": {"501": SECRET_TRACK, "502": SECRET_ENDPOINTS}})
     assert r.status_code == 201, r.text

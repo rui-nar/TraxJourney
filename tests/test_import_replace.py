@@ -56,6 +56,18 @@ from models.user import UserInfo
 from src.project.project_io import ProjectIO
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     import api.router as router
@@ -177,15 +189,15 @@ def alps(env):
     assert r.status_code == 201, r.text
     project = _project(engine, ids["owner"])
 
-    token = client.post("/api/projects/Alps/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{_trip_id('Alps')}/members/invite").json()["token"]
     act_as("companion")
     assert client.post(f"/api/invites/{token}/accept").status_code == 200
-    r = client.post(f"/api/journal/?owner={ids['owner']}", json={
-        "project_name": "Alps", "date": "2024-06-01", "geo_mode": "custom",
+    r = client.post("/api/journal/", json={
+        "trip_id": _trip_id("Alps"), "date": "2024-06-01", "geo_mode": "custom",
         "lat": 45.0, "lon": 6.0, "description": "companion private note"})
     assert r.status_code == 201, r.text
     act_as("owner")
-    share = client.post("/api/projects/Alps/share").json()["share_token"]
+    share = client.post(f"/api/projects/{_trip_id('Alps')}/share").json()["share_token"]
 
     lake = next(m for m in _rows(engine, DBMemory, project_id=project.id)
                 if m.name == "Lake")
@@ -320,17 +332,17 @@ def test_replace_keeps_a_companions_journal_and_rewrites_the_owners(alps):
     assert notes == {(ids["owner"], "owner new note"),
                      (ids["companion"], "companion private note")}
     act_as("companion")
-    text = client.get(f"/api/projects/Alps?owner={ids['owner']}").text
+    text = client.get(f"/api/projects/{_trip_id('Alps')}").text
     assert "companion private note" in text and "owner new note" not in text
     act_as("owner")
-    text = client.get("/api/projects/Alps").text
+    text = client.get(f"/api/projects/{_trip_id('Alps')}").text
     assert "owner new note" in text and "companion private note" not in text
 
 
 def test_replace_refuses_a_stale_editors_save(alps):
     (client, engine, ids, act_as, _), project, lake, share, _dir = alps
     (old_id,) = _trip_activity_ids(engine, project.id)
-    seen = client.get(f"/api/projects/Alps/activities/{old_id}/track").json()["lock_version"]
+    seen = client.get(f"/api/projects/{_trip_id('Alps')}/activities/{old_id}/track").json()["lock_version"]
 
     r = _import(client, "Alps", _doc(
         [{"item_type": "activity", "activity_id": 1}],
@@ -340,7 +352,7 @@ def test_replace_refuses_a_stale_editors_save(alps):
     # The file's activity is a new row of the trip (#592); the editor's
     # counter is stale whichever row it then writes.
     (new_id,) = _trip_activity_ids(engine, project.id)
-    r = client.put(f"/api/projects/Alps/activities/{new_id}/track", json={
+    r = client.put(f"/api/projects/{_trip_id('Alps')}/activities/{new_id}/track", json={
         "points": [{"lat": 48.0, "lng": 2.0}, {"lat": 48.1, "lng": 2.1}],
         "lock_version": seen})
     assert r.status_code == 409, r.text
@@ -348,12 +360,12 @@ def test_replace_refuses_a_stale_editors_save(alps):
 
 def test_replace_shows_at_once_in_a_cached_view(alps):
     (client, engine, ids, act_as, _), project, lake, share, _dir = alps
-    assert "Summit" in client.get("/api/projects/Alps/meta").text
+    assert "Summit" in client.get(f"/api/projects/{_trip_id('Alps')}/meta").text
 
     r = _import(client, "Alps", _doc([_memory("Fresh", "pub-fresh")]), on_conflict="replace")
     assert r.status_code == 201, r.text
 
-    meta = client.get("/api/projects/Alps/meta").text
+    meta = client.get(f"/api/projects/{_trip_id('Alps')}/meta").text
     assert "Fresh" in meta and "Summit" not in meta
 
 
@@ -402,7 +414,7 @@ def test_a_malformed_file_never_replaces_anything(alps):
 
 def test_replacing_a_trip_with_its_own_export_loses_nothing(alps):
     (client, engine, ids, act_as, data_dir), project, lake, share, photo_dir = alps
-    exported = client.get("/api/projects/Alps/export-traxj").content
+    exported = client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj").content
     memories = {m.public_id: m.id for m in _rows(engine, DBMemory, project_id=project.id)}
     journals = {(j.id, j.user_info_id, j.description)
                 for j in _rows(engine, DBJournalEntry, project_id=project.id)}
@@ -476,7 +488,7 @@ def test_replace_gives_a_file_activity_a_new_row_and_leaves_anothers_alone(alps)
         mine = sess.get(DBActivity, copy_id)
         assert copy_id != 9001 and copy_id > 0  # a Strava activity: positive (Decision 3)
         assert (mine.user_info_id, mine.name, mine.strava_id) == (ids["owner"], "Mine now", 9001)
-    assert "Bob ride" not in client.get("/api/projects/Alps").text
+    assert "Bob ride" not in client.get(f"/api/projects/{_trip_id('Alps')}").text
 
 
 def test_replace_keeps_a_companions_strava_connection_and_a_copy_takes_the_importers(alps):
@@ -488,12 +500,12 @@ def test_replace_keeps_a_companions_strava_connection_and_a_copy_takes_the_impor
     companion: its rows are the owner's and come through the owner's."""
     (client, engine, ids, act_as, _), project, lake, share, _dir = alps
     act_as("companion")
-    r = client.post(f"/api/projects/Alps/activities?owner={ids['owner']}",
+    r = client.post(f"/api/projects/{_trip_id('Alps')}/activities",
                     json={"activities": [_activity(7001, "Companion ride")]})
     assert r.json()["added"] == 1, r.text
     act_as("owner")
     before = _trip_activity_ids(engine, project.id)
-    exported = client.get("/api/projects/Alps/export-traxj").content
+    exported = client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj").content
 
     r = _import(client, "Alps", exported, on_conflict="replace")
 
@@ -534,9 +546,9 @@ def _avatar(client, person_id: int) -> None:
 def test_replacing_with_its_own_export_keeps_people_groups_and_avatars(alps):
     (client, engine, ids, act_as, data_dir), project, lake, share, _dir = alps
     ann = _rows(engine, DBPerson, project_id=project.id)[0].id
-    added = [client.post("/api/people/", json={"project_name": "Alps", "name": n}).json()["id"]
+    added = [client.post("/api/people/", json={"trip_id": _trip_id("Alps"), "name": n}).json()["id"]
              for n in ("Ben", "Cleo")]
-    group = client.post("/api/groups/", json={"project_name": "Alps", "name": "Climbers"}).json()["id"]
+    group = client.post("/api/groups/", json={"trip_id": _trip_id("Alps"), "name": "Climbers"}).json()["id"]
     assert client.put(f"/api/groups/{group}/members",
                       json={"person_ids": added}).status_code == 204
     for pid in [ann, *added]:
@@ -553,7 +565,7 @@ def test_replacing_with_its_own_export_keeps_people_groups_and_avatars(alps):
     before_encounters = {e.person_id for e in _rows(engine, DBEncounter, project_id=project.id)}
     avatar_files = sorted((data_dir / "users" / str(ids["owner"]) / "people").rglob("*.jpg"))
     usage = _usage(engine, ids["owner"])
-    exported = client.get("/api/projects/Alps/export-traxj").content
+    exported = client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj").content
 
     r = _import(client, "Alps", exported, on_conflict="replace")
 
@@ -635,7 +647,7 @@ def test_replace_keeps_the_current_avatar_when_the_files_one_is_not_on_disk(alps
     (client, engine, ids, act_as, data_dir), project, lake, share, _dir = alps
     ann = _rows(engine, DBPerson, project_id=project.id)[0].id
     _avatar(client, ann)
-    exported = client.get("/api/projects/Alps/export-traxj").content
+    exported = client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj").content
     _avatar(client, ann)  # a newer avatar replaces the exported one
     current = _avatar_of(engine, ann)
     files = sorted(_person_folder(data_dir, ids, ann).glob("*.jpg"))
@@ -671,9 +683,9 @@ def test_replace_switches_to_the_files_avatar_when_it_is_on_disk(alps):
 def test_replace_deletes_a_group_the_file_no_longer_has(alps):
     (client, engine, ids, act_as, data_dir), project, lake, share, _dir = alps
     ann = _rows(engine, DBPerson, project_id=project.id)[0].id
-    group = client.post("/api/groups/", json={"project_name": "Alps", "name": "Gone"}).json()["id"]
+    group = client.post("/api/groups/", json={"trip_id": _trip_id("Alps"), "name": "Gone"}).json()["id"]
     assert client.put(f"/api/groups/{group}/members", json={"person_ids": [ann]}).status_code == 204
-    exported = json.loads(client.get("/api/projects/Alps/export-traxj").content)
+    exported = json.loads(client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj").content)
     exported["groups"] = []
     for p in exported["people"]:
         p["group_id"] = None
@@ -695,7 +707,7 @@ def test_a_person_replace_recreates_gets_no_avatar_name(alps):
     (client, engine, ids, act_as, data_dir), project, lake, share, _dir = alps
     ann = _rows(engine, DBPerson, project_id=project.id)[0].id
     _avatar(client, ann)
-    exported = client.get("/api/projects/Alps/export-traxj").content
+    exported = client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj").content
     assert client.delete(f"/api/people/{ann}").status_code == 204
 
     r = _import(client, "Alps", exported, on_conflict="replace")

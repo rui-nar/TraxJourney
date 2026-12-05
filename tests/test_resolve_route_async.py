@@ -35,6 +35,18 @@ from src.project.project_io import ProjectIO
 from src.project.project_repo import StaleWriteError, bump_lock_version
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _make_app(user_payload: dict) -> FastAPI:
@@ -138,7 +150,7 @@ def test_trigger_returns_202_and_marks_pending(env, monkeypatch):
                         lambda *a: calls.append(a))
 
     resp = client.post(
-        "/api/projects/My Trip/segments/seg-1/resolve-route",
+        f"/api/projects/{_trip_id('My Trip')}/segments/seg-1/resolve-route",
         json={"hafas_provider": "vr", "train_number": "273"},
     )
     assert resp.status_code == 202
@@ -169,7 +181,7 @@ def test_trigger_rearms_the_automatic_retry_budget(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "_resolve_route_job", lambda *a: None)
 
     resp = client.post(
-        "/api/projects/My Trip/segments/seg-1/resolve-route", json={})
+        f"/api/projects/{_trip_id('My Trip')}/segments/seg-1/resolve-route", json={})
     assert resp.status_code == 202
 
     stored = _load_segment(engine, project_id, "seg-1")
@@ -180,7 +192,7 @@ def test_trigger_404_for_missing_segment(env, monkeypatch):
     client, *_ = env
     monkeypatch.setattr(segments_mod, "_resolve_route_job", lambda *a: None)
     resp = client.post(
-        "/api/projects/My Trip/segments/nope/resolve-route", json={})
+        f"/api/projects/{_trip_id('My Trip')}/segments/nope/resolve-route", json={})
     assert resp.status_code == 404
 
 
@@ -190,7 +202,7 @@ def test_trigger_400_for_non_transport_segment(env, monkeypatch):
                  ConnectingSegment(id="flt", segment_type="flight"))
     monkeypatch.setattr(segments_mod, "_resolve_route_job", lambda *a: None)
     resp = client.post(
-        "/api/projects/My Trip/segments/flt/resolve-route", json={})
+        f"/api/projects/{_trip_id('My Trip')}/segments/flt/resolve-route", json={})
     assert resp.status_code == 400
 
 
@@ -574,7 +586,7 @@ def test_two_triggers_in_flight_both_succeed(env, monkeypatch):
 
     for seg_id in ("ferry-1", "ferry-2"):
         resp = client.post(
-            f"/api/projects/My Trip/segments/{seg_id}/resolve-route", json={})
+            f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/resolve-route", json={})
         assert resp.status_code == 202, resp.text
 
     for seg_id in ("ferry-1", "ferry-2"):
@@ -603,7 +615,7 @@ def test_the_trigger_enqueues_onto_the_resolve_queue(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "enqueue", _spy_enqueue)
 
     resp = client.post(
-        "/api/projects/My Trip/segments/ferry-1/resolve-route", json={})
+        f"/api/projects/{_trip_id('My Trip')}/segments/ferry-1/resolve-route", json={})
     assert resp.status_code == 202
 
     assert seen["queue"] == segments_mod.QUEUE_RESOLVE

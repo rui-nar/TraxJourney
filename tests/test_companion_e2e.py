@@ -64,13 +64,13 @@ def env(monkeypatch, tmp_path):
 
 def test_full_companion_journey(env):
     client, ids, act_as = env
-    owner_q = f"?owner={ids['owner']}"
 
     # Owner creates the trip and an invite link.
     act_as("owner")
     created = client.post("/api/projects/", json={"name": "Japan 2026"})
     assert created.status_code == 201
-    token = client.post("/api/projects/Japan 2026/members/invite").json()["token"]
+    trip_id = created.json()["trip_id"]
+    token = client.post(f"/api/projects/{trip_id}/members/invite").json()["token"]
 
     # Companion previews and accepts the invite.
     act_as("companion")
@@ -78,7 +78,7 @@ def test_full_companion_journey(env):
     assert preview == {"project_name": "Japan 2026", "owner_name": "Owner",
                        "role": "editor", "invited_email": None}
     accepted = client.post(f"/api/invites/{token}/accept").json()
-    assert accepted == {"trip_id": created.json()["trip_id"], "name": "Japan 2026",
+    assert accepted == {"trip_id": trip_id, "name": "Japan 2026",
                         "owner_id": ids["owner"]}
 
     # The shared trip shows up in the companion's project list as editor.
@@ -87,22 +87,22 @@ def test_full_companion_journey(env):
     assert entries[0]["owner_name"] == "Owner"
 
     # Companion adds a counter with a per-day value...
-    r = client.patch(f"/api/projects/Japan 2026/day-meta{owner_q}", json={
+    r = client.patch(f"/api/projects/{trip_id}/day-meta", json={
         "days": {"2026-07-01": {"counters": {"km": 42}}},
         "counters": [{"name": "km", "start": 0}],
     })
     assert r.status_code == 200
 
     # ...a memory (shared trip content)...
-    r = client.post(f"/api/memories/{owner_q}", json={
-        "project_name": "Japan 2026", "name": "Fuji sunrise", "date": "2026-07-01",
+    r = client.post("/api/memories/", json={
+        "trip_id": trip_id, "name": "Fuji sunrise", "date": "2026-07-01",
         "geo_mode": "custom", "lat": 35.36, "lon": 138.73,
     })
     assert r.status_code == 201, r.text
 
     # ...and a private journal entry.
-    r = client.post(f"/api/journal/{owner_q}", json={
-        "project_name": "Japan 2026", "date": "2026-07-01",
+    r = client.post("/api/journal/", json={
+        "trip_id": trip_id, "date": "2026-07-01",
         "geo_mode": "custom", "lat": 35.36, "lon": 138.73,
         "description": "companion private note",
     })
@@ -110,7 +110,7 @@ def test_full_companion_journey(env):
 
     # Owner sees the memory and the counter, but NOT the companion's journal.
     act_as("owner")
-    details = client.get("/api/projects/Japan 2026").json()
+    details = client.get(f"/api/projects/{trip_id}").json()
     item_types = [i["item_type"] for i in details["items"]]
     assert "memory" in item_types
     assert "journal" not in item_types
@@ -118,24 +118,24 @@ def test_full_companion_journey(env):
 
     # The companion still sees their own journal entry in the shared trip.
     act_as("companion")
-    details = client.get(f"/api/projects/Japan 2026{owner_q}").json()
+    details = client.get(f"/api/projects/{trip_id}").json()
     item_types = [i["item_type"] for i in details["items"]]
     assert "memory" in item_types and "journal" in item_types
 
     # Members list shows both, owner first.
     roles = [m["role"] for m in
-             client.get(f"/api/projects/Japan 2026/members{owner_q}").json()["members"]]
+             client.get(f"/api/projects/{trip_id}/members").json()["members"]]
     assert roles == ["owner", "editor"]
 
     # Companion leaves: access is gone and the list is empty again.
     r = client.delete(
-        f"/api/projects/Japan 2026/members/{ids['companion']}{owner_q}")
+        f"/api/projects/{trip_id}/members/{ids['companion']}")
     assert r.status_code == 204
-    assert client.get(f"/api/projects/Japan 2026{owner_q}").status_code == 404
+    assert client.get(f"/api/projects/{trip_id}").status_code == 404
     assert client.get("/api/projects/").json() == []
 
     # The owner keeps the companion's contributed memory.
     act_as("owner")
     item_types = [i["item_type"] for i in
-                  client.get("/api/projects/Japan 2026").json()["items"]]
+                  client.get(f"/api/projects/{trip_id}").json()["items"]]
     assert "memory" in item_types

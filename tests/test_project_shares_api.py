@@ -18,6 +18,18 @@ from models.project_db import DBProject, DBShareVisit
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _seed(engine) -> int:
     with Session(engine) as sess:
         u = UserInfo(display_name="A", email="a@e.com")
@@ -46,85 +58,85 @@ def env(monkeypatch):
 
 def test_create_share_link_is_idempotent(env):
     client, *_ = env
-    r1 = client.post("/api/projects/My Trip/share")
+    r1 = client.post(f"/api/projects/{_trip_id('My Trip')}/share")
     assert r1.status_code == 200, r1.text
     token1 = r1.json()["share_token"]
     assert token1
 
-    r2 = client.post("/api/projects/My Trip/share")
+    r2 = client.post(f"/api/projects/{_trip_id('My Trip')}/share")
     assert r2.json()["share_token"] == token1  # same token returned, not regenerated
 
 
 def test_create_share_link_project_not_found(env):
     client, *_ = env
-    resp = client.post("/api/projects/No Such Trip/share")
+    resp = client.post("/api/projects/no-such-trip/share")
     assert resp.status_code == 404
 
 
 def test_share_info_reflects_created_tokens(env):
     client, *_ = env
-    resp = client.get("/api/projects/My Trip/share-info")
+    resp = client.get(f"/api/projects/{_trip_id('My Trip')}/share-info")
     assert resp.status_code == 200
     assert resp.json() == {"share_token": None, "share_token_no_memories": None}
 
-    token = client.post("/api/projects/My Trip/share").json()["share_token"]
-    resp = client.get("/api/projects/My Trip/share-info")
+    token = client.post(f"/api/projects/{_trip_id('My Trip')}/share").json()["share_token"]
+    resp = client.get(f"/api/projects/{_trip_id('My Trip')}/share-info")
     assert resp.json()["share_token"] == token
     assert resp.json()["share_token_no_memories"] is None
 
 
 def test_revoke_share_link_clears_token(env):
     client, *_ = env
-    client.post("/api/projects/My Trip/share")
-    resp = client.delete("/api/projects/My Trip/share")
+    client.post(f"/api/projects/{_trip_id('My Trip')}/share")
+    resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/share")
     assert resp.status_code == 204
 
-    info = client.get("/api/projects/My Trip/share-info").json()
+    info = client.get(f"/api/projects/{_trip_id('My Trip')}/share-info").json()
     assert info["share_token"] is None
 
 
 def test_revoke_share_link_without_existing_token_is_noop(env):
     client, *_ = env
-    resp = client.delete("/api/projects/My Trip/share")
+    resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/share")
     assert resp.status_code == 204
 
 
 def test_create_no_memories_link_is_idempotent(env):
     client, *_ = env
-    r1 = client.post("/api/projects/My Trip/share/no-memories")
+    r1 = client.post(f"/api/projects/{_trip_id('My Trip')}/share/no-memories")
     assert r1.status_code == 200, r1.text
     token1 = r1.json()["share_token_no_memories"]
     assert token1
 
-    r2 = client.post("/api/projects/My Trip/share/no-memories")
+    r2 = client.post(f"/api/projects/{_trip_id('My Trip')}/share/no-memories")
     assert r2.json()["share_token_no_memories"] == token1
 
 
 def test_revoke_no_memories_link_clears_token(env):
     client, *_ = env
-    client.post("/api/projects/My Trip/share/no-memories")
-    resp = client.delete("/api/projects/My Trip/share/no-memories")
+    client.post(f"/api/projects/{_trip_id('My Trip')}/share/no-memories")
+    resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/share/no-memories")
     assert resp.status_code == 204
 
-    info = client.get("/api/projects/My Trip/share-info").json()
+    info = client.get(f"/api/projects/{_trip_id('My Trip')}/share-info").json()
     assert info["share_token_no_memories"] is None
 
 
 def test_full_and_no_memories_tokens_are_independent(env):
     client, *_ = env
-    full = client.post("/api/projects/My Trip/share").json()["share_token"]
-    no_mem = client.post("/api/projects/My Trip/share/no-memories").json()["share_token_no_memories"]
+    full = client.post(f"/api/projects/{_trip_id('My Trip')}/share").json()["share_token"]
+    no_mem = client.post(f"/api/projects/{_trip_id('My Trip')}/share/no-memories").json()["share_token_no_memories"]
     assert full != no_mem
 
-    client.delete("/api/projects/My Trip/share")
-    info = client.get("/api/projects/My Trip/share-info").json()
+    client.delete(f"/api/projects/{_trip_id('My Trip')}/share")
+    info = client.get(f"/api/projects/{_trip_id('My Trip')}/share-info").json()
     assert info["share_token"] is None
     assert info["share_token_no_memories"] == no_mem  # untouched by revoking the other
 
 
 def test_share_visitors_empty_when_no_visits(env):
     client, *_ = env
-    resp = client.get("/api/projects/My Trip/share/visitors")
+    resp = client.get(f"/api/projects/{_trip_id('My Trip')}/share/visitors")
     assert resp.status_code == 200
     assert resp.json() == {
         "full": {"anonymous_count": 0, "registered": []},
@@ -155,7 +167,7 @@ def test_share_visitors_counts_anonymous_and_registered(env):
         ))
         sess.commit()
 
-    resp = client.get("/api/projects/My Trip/share/visitors")
+    resp = client.get(f"/api/projects/{_trip_id('My Trip')}/share/visitors")
     assert resp.status_code == 200
     body = resp.json()
     assert body["full"]["anonymous_count"] == 1
@@ -193,7 +205,7 @@ def test_share_visitors_never_reveal_email(env):
     _add_registered_visit(engine, project_name="My Trip", token_type="no_memories",
                           display_name="", email="nameless@e.com")
 
-    resp = client.get("/api/projects/My Trip/share/visitors")
+    resp = client.get(f"/api/projects/{_trip_id('My Trip')}/share/visitors")
     assert resp.status_code == 200
     body = resp.json()
     for bucket in ("full", "no_memories"):
@@ -213,8 +225,8 @@ def test_share_visitor_key_is_stable_pseudonymous_and_owner_scoped(env):
     _add_registered_visit(engine, project_name="My Trip", token_type="full",
                           display_name="Two", email="two@e.com")
 
-    first = client.get("/api/projects/My Trip/share/visitors").json()
-    second = client.get("/api/projects/My Trip/share/visitors").json()
+    first = client.get(f"/api/projects/{_trip_id('My Trip')}/share/visitors").json()
+    second = client.get(f"/api/projects/{_trip_id('My Trip')}/share/visitors").json()
     keys = {e["display_name"]: e["visitor_key"] for e in first["full"]["registered"]}
     assert keys == {e["display_name"]: e["visitor_key"] for e in second["full"]["registered"]}
     assert keys["One"] != keys["Two"]
@@ -238,7 +250,7 @@ def test_share_visitor_key_is_stable_pseudonymous_and_owner_scoped(env):
         other_id = other.id
     client.app.dependency_overrides[get_current_user] = (
         lambda: {"sub": str(other_id), "email": "b@e.com"})
-    other_view = client.get("/api/projects/Other Trip/share/visitors").json()
+    other_view = client.get(f"/api/projects/{_trip_id('Other Trip')}/share/visitors").json()
     [entry] = other_view["full"]["registered"]
     assert entry["display_name"] == "One"
     assert entry["visitor_key"] != keys["One"]
@@ -246,5 +258,21 @@ def test_share_visitor_key_is_stable_pseudonymous_and_owner_scoped(env):
 
 def test_share_visitors_project_not_found(env):
     client, *_ = env
-    resp = client.get("/api/projects/No Such Trip/share/visitors")
+    resp = client.get("/api/projects/no-such-trip/share/visitors")
     assert resp.status_code == 404
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine, _ = env
+    trip_id = _trip_id("My Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        stranger = UserInfo(display_name="S", email="s@e.com")
+        sess.add(row); sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        stranger_id = stranger.id
+
+    assert client.get(f"/api/projects/{trip_id}/share-info").status_code == 200
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(stranger_id)}
+    assert client.get(f"/api/projects/{trip_id}/share-info").status_code == 404

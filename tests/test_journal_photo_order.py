@@ -42,6 +42,18 @@ from models.user import UserInfo
 _BASELINE_USAGE = 1_000_000
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     # File-backed, one connection per session: several tests run requests and
@@ -97,8 +109,8 @@ def _user(user_id) -> dict:
 
 def _new_entry(ids, date: str) -> int:
     """The companion creates an entry on the owner's trip (its author is them)."""
-    body = journal_mod.JournalBody(project_name="Trip", date=date, geo_mode="custom")
-    return journal_mod.create_journal(body, _user(ids["author"]), owner=ids["owner"])["id"]
+    body = journal_mod.JournalBody(trip_id=_trip_id("Trip"), date=date, geo_mode="custom")
+    return journal_mod.create_journal(body, _user(ids["author"]))["id"]
 
 
 def _delete_entry(ids, journal_id: int) -> None:

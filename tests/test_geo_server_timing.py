@@ -31,8 +31,20 @@ from models.user import UserInfo
 
 TOKEN = "tok-timing"
 
-_OWNER_URL = "/api/geo/project/simplified?name=Trip&zoom=9"
+_OWNER_URL = "/api/geo/project/simplified?trip_id={trip_id}&zoom=9"
 _SHARE_URL = f"/api/share/{TOKEN}/geo/simplified?zoom=9"
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -107,7 +119,7 @@ def _body(resp) -> bytes:
 
 @pytest.mark.parametrize("url", [_OWNER_URL, _SHARE_URL], ids=["owner", "share"])
 def test_a_build_reports_each_phase_and_the_total(client, url):
-    resp = client.get(url)
+    resp = client.get(url.format(trip_id=_trip_id('Trip')))
     assert resp.status_code == 200
     assert resp.headers["X-Cache"] == "MISS"
     timing = _parse(resp.headers["Server-Timing"])
@@ -120,8 +132,8 @@ def test_a_build_reports_each_phase_and_the_total(client, url):
 
 @pytest.mark.parametrize("url", [_OWNER_URL, _SHARE_URL], ids=["owner", "share"])
 def test_a_byte_cache_hit_reports_the_hit_and_the_total(client, url):
-    first = client.get(url)
-    resp = client.get(url)
+    first = client.get(url.format(trip_id=_trip_id('Trip')))
+    resp = client.get(url.format(trip_id=_trip_id('Trip')))
     assert resp.status_code == 200
     assert resp.headers["X-Cache"] == "HIT"
     timing = _parse(resp.headers["Server-Timing"])
@@ -136,9 +148,9 @@ def test_a_byte_cache_hit_reports_the_hit_and_the_total(client, url):
 def test_the_body_is_unchanged_by_the_header(client, url):
     # What goes on the wire is still exactly the gzip the builder made and
     # cached, on the build and on the HIT alike.
-    built = client.get(url)
+    built = client.get(url.format(trip_id=_trip_id('Trip')))
     (gz_bytes, _deadline, _gen), = _geo_cache.values()
-    hit = client.get(url)
+    hit = client.get(url.format(trip_id=_trip_id('Trip')))
     for resp in (built, hit):
         assert resp.headers["Content-Encoding"] == "gzip"
         assert _body(resp) == gzip.decompress(gz_bytes)
@@ -146,12 +158,12 @@ def test_the_body_is_unchanged_by_the_header(client, url):
 
 
 def test_both_routes_answer_the_same_body(client):
-    assert _body(client.get(_OWNER_URL)) == _body(client.get(_SHARE_URL))
+    assert _body(client.get(_OWNER_URL.format(trip_id=_trip_id('Trip')))) == _body(client.get(_SHARE_URL))
 
 
 @pytest.mark.parametrize("url", [_OWNER_URL, _SHARE_URL], ids=["owner", "share"])
 def test_a_cross_origin_client_may_read_it(client, url):
     # The deployed web client is same-origin; a dev client on another port
     # is not, and CORS hides any header not listed here.
-    for resp in (client.get(url), client.get(url)):
+    for resp in (client.get(url.format(trip_id=_trip_id('Trip'))), client.get(url.format(trip_id=_trip_id('Trip')))):
         assert "Server-Timing" in resp.headers["Access-Control-Expose-Headers"]

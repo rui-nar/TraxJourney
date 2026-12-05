@@ -36,6 +36,18 @@ from models.user import UserInfo
 _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def engine(monkeypatch, tmp_path):
     engine = db_module._make_engine(f"sqlite:///{(tmp_path / 'orphans.db').as_posix()}")
@@ -114,13 +126,13 @@ def _as(uid: int) -> TestClient:
 
 
 def _remove(uid: int, trip: str, index: int, owner: int | None = None) -> None:
-    url = f"/api/projects/{trip}/items/{index}"
-    resp = _as(uid).delete(url, params={"owner": owner} if owner else None)
+    url = f"/api/projects/{_trip_id(trip, owner or uid)}/items/{index}"
+    resp = _as(uid).delete(url)
     assert resp.status_code == 204, resp.text
 
 
 def _delete_trip(uid: int, trip: str) -> None:
-    resp = _as(uid).delete(f"/api/projects/{trip}")
+    resp = _as(uid).delete(f"/api/projects/{_trip_id(trip)}")
     assert resp.status_code == 204, resp.text
 
 
@@ -235,8 +247,8 @@ def test_owner_removes_a_departed_companions_split_tail_then_its_head(engine):
 # reconsider the root too, under the same rule (review I-R1-1).
 
 def _delete_local(uid: int, trip: str, act_id: int, owner: int | None = None) -> None:
-    url = f"/api/projects/{trip}/activities/{act_id}/local"
-    resp = _as(uid).delete(url, params={"owner": owner} if owner else None)
+    url = f"/api/projects/{_trip_id(trip, owner or uid)}/activities/{act_id}/local"
+    resp = _as(uid).delete(url)
     assert resp.status_code == 204, resp.text
 
 

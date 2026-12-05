@@ -34,6 +34,18 @@ from src.models.activity import parse_activities_or_log
 _TRACK = [(48.0, 2.0), (48.0, 2.01)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _valid_raw(act_id: int, start: str = "2024-06-02T10:00:00Z") -> dict:
     return {
         "id": act_id,
@@ -145,7 +157,7 @@ def test_add_activities_drops_malformed_and_logs(env, caplog):
     client, _engine, _owner_id = env
     with caplog.at_level(logging.WARNING, logger="src.models.activity"):
         resp = client.post(
-            "/api/projects/Trip/activities",
+            f"/api/projects/{_trip_id('Trip')}/activities",
             json={"activities": [_valid_raw(1), _MALFORMED_RAW, _valid_raw(2)]},
         )
 
@@ -182,7 +194,7 @@ def test_strava_sync_drops_malformed_and_logs(env, caplog, monkeypatch):
     monkeypatch.setattr(strava_module, "_fetch_all_strava", lambda *_a, **_k: raw_list)
 
     with caplog.at_level(logging.WARNING, logger="src.models.activity"):
-        resp = client.post("/api/projects/Trip/strava/sync")
+        resp = client.post(f"/api/projects/{_trip_id('Trip')}/strava/sync")
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["added"] == 2
@@ -205,7 +217,7 @@ def test_sync_check_drops_malformed_and_logs(env, caplog, monkeypatch):
     )
 
     with caplog.at_level(logging.WARNING, logger="src.models.activity"):
-        resp = client.get("/api/projects/Trip/sync/check")
+        resp = client.get(f"/api/projects/{_trip_id('Trip')}/sync/check")
 
     assert resp.status_code == 200, resp.text
     assert len(resp.json()["strava"]) == 2

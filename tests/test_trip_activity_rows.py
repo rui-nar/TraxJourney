@@ -36,6 +36,18 @@ _ENVELOPE = "v1.d3JhcHBlZA==.Y2lwaGVydGV4dA=="
 repo = ProjectRepo()
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def engine(monkeypatch):
     engine = create_engine("sqlite:///:memory:",
@@ -685,7 +697,7 @@ def test_adding_over_the_api_to_two_trips_gives_each_its_own_row(engine, client)
         "map": {"summary_polyline": _POLY}}]}
     for trip in ("One", "Two"):
         assert http.post("/api/projects/", json={"name": trip}).status_code == 201
-        assert http.post(f"/api/projects/{trip}/activities", json=body).status_code == 200
+        assert http.post(f"/api/projects/{_trip_id(trip)}/activities", json=body).status_code == 200
 
     with Session(engine) as sess:
         rows = sess.exec(select(DBActivity)).all()
@@ -699,7 +711,7 @@ def test_a_trip_payload_carries_no_shared_with_others(engine, client):
     _row(engine, 1, owner=uid, strava_id=_STRAVA_ID, strava_user_id=uid)
     _trip(engine, uid, "A", [1])
 
-    for path in ("/api/projects/A", "/api/projects/A/meta"):
+    for path in (f"/api/projects/{_trip_id('A')}", f"/api/projects/{_trip_id('A')}/meta"):
         resp = http.get(path)
         assert resp.status_code == 200, resp.text
         assert "shared_with_others" not in resp.text

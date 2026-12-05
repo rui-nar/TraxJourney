@@ -50,6 +50,18 @@ _DETAIL = ("Photos on this trip are being upgraded from Immich. "
            "Try again once that has finished.")
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """The real app, an owner and a companion, a file-backed DB, files under
@@ -205,20 +217,20 @@ def alps(env):
     client, engine, ids, act_as, data, db_path = env
     act_as("owner")
     assert _import_traxj(client, "Alps", _trip()).status_code == 201
-    items = client.get("/api/projects/Alps").json()["items"]
+    items = client.get(f"/api/projects/{_trip_id('Alps')}").json()["items"]
     (mid,) = [i["memory"]["id"] for i in items if i["item_type"] == "memory"]
     (jid,) = [i["journal"]["id"] for i in items if i["item_type"] == "journal"]
     _upload(client, "memories", mid, (200, 30, 30))
     _upload(client, "journal", jid, (30, 30, 200))
-    r = client.get("/api/projects/Alps/export-zip")
+    r = client.get(f"/api/projects/{_trip_id('Alps')}/export-zip")
     assert r.status_code == 200, r.text
     archive, traxj = _edited(r.content)
 
-    token = client.post("/api/projects/Alps/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{_trip_id('Alps')}/members/invite").json()["token"]
     act_as("companion")
     assert client.post(f"/api/invites/{token}/accept").status_code == 200
-    r = client.post(f"/api/journal/?owner={ids['owner']}", json={
-        "project_name": "Alps", "date": "2024-06-01", "geo_mode": "custom",
+    r = client.post("/api/journal/", json={
+        "trip_id": _trip_id("Alps"), "date": "2024-06-01", "geo_mode": "custom",
         "lat": 45.0, "lon": 6.0, "description": "companion private note"})
     assert r.status_code == 201, r.text
     act_as("owner")

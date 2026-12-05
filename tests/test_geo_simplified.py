@@ -17,6 +17,18 @@ from api.geo import _features_for, _prepare_track
 from src.models.simplify import simplify_lonlat, zoom_tolerance_m
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _simplified(features: list[dict], zoom: float, box: tuple | None = None) -> list[dict]:
     """Run *features* through the production path: prepare, then serve.
 
@@ -140,7 +152,7 @@ import json
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlmodel import Session, SQLModel
+from sqlmodel import Session, SQLModel, select
 
 import models.db as db_module
 from models.db import _configure_sqlite, _make_engine
@@ -212,16 +224,16 @@ def _points(resp) -> int:
 
 def test_route_returns_fewer_points_at_a_coarser_zoom(env):
     client, *_ = env
-    far = client.get("/api/geo/project/simplified?name=Trip&zoom=8")
-    near = client.get("/api/geo/project/simplified?name=Trip&zoom=17")
+    far = client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=8")
+    near = client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=17")
     assert far.status_code == near.status_code == 200
     assert _points(far) < _points(near) <= _POINTS
 
 
 def test_route_saves_substantially_against_full_resolution(env):
     client, *_ = env
-    full = client.get("/api/geo/project?name=Trip")
-    coarse = client.get("/api/geo/project/simplified?name=Trip&zoom=8")
+    full = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}")
+    coarse = client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=8")
     assert _points(coarse) * 10 < _points(full), (
         "the whole point is holding a fraction of the geometry at trip zoom"
     )
@@ -230,17 +242,17 @@ def test_route_saves_substantially_against_full_resolution(env):
 def test_second_request_for_the_same_level_is_a_cache_hit(env):
     client, *_ = env
     assert client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=10").headers["x-cache"] == "MISS"
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=10").headers["x-cache"] == "MISS"
     assert client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=10").headers["x-cache"] == "HIT"
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=10").headers["x-cache"] == "HIT"
 
 
 def test_zoom_is_rounded_up_so_a_level_is_never_under_detailed(env):
     # Flooring served 11.9 the zoom-11 tolerance — 1.87x too coarse, about two
     # pixels of visible drift. Ceiling shares a cache entry with 12, not 11.
     client, *_ = env
-    client.get("/api/geo/project/simplified?name=Trip&zoom=12")
-    hit = client.get("/api/geo/project/simplified?name=Trip&zoom=11.9")
+    client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12")
+    hit = client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=11.9")
     assert hit.headers["x-cache"] == "HIT"
 
 
@@ -248,27 +260,48 @@ def test_out_of_range_zoom_is_rejected(env):
     client, *_ = env
     for z in (-1, 23, 100):
         assert client.get(
-            f"/api/geo/project/simplified?name=Trip&zoom={z}").status_code == 400
+            f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom={z}").status_code == 400
 
 
 def test_unknown_project_is_404(env):
     client, *_ = env
     assert client.get(
-        "/api/geo/project/simplified?name=NoSuchTrip&zoom=10").status_code == 404
+        "/api/geo/project/simplified?trip_id=no-such-trip&zoom=10").status_code == 404
 
 
 def test_a_stranger_cannot_read_someone_elses_geometry(env):
     client, _uid, sid, act_as = env
     act_as(sid)
     assert client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=10").status_code in (403, 404)
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=10").status_code in (403, 404)
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, _uid, sid, act_as = env
+    trip_id = _trip_id("Trip")
+    with db_module.get_session() as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        sess.add(row)
+        sess.commit()
+
+    for url in (f"/api/geo/project?trip_id={trip_id}",
+                f"/api/geo/project/low-res?trip_id={trip_id}",
+                f"/api/geo/project/simplified?trip_id={trip_id}&zoom=10"):
+        assert client.get(url).status_code == 200, url
+    act_as(sid)
+    for url in (f"/api/geo/project?trip_id={trip_id}",
+                f"/api/geo/project/low-res?trip_id={trip_id}",
+                f"/api/geo/project/simplified?trip_id={trip_id}&zoom=10"):
+        assert client.get(url).status_code == 404, url
 
 
 def test_full_resolution_endpoint_is_unchanged(env):
     # It is an additional endpoint: shipped clients keep the geometry they
     # expect.
     client, *_ = env
-    assert _points(client.get("/api/geo/project?name=Trip")) == _POINTS
+    assert _points(client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}")) == _POINTS
 
 
 # ── Cost and coarseness bounds (issue #295 regressions) ──────────────────────
@@ -471,10 +504,10 @@ def test_touching_boxes_intersect():
 
 def test_the_box_shrinks_the_payload_for_an_off_screen_trip(env):
     client, *_ = env
-    whole = client.get("/api/geo/project/simplified?name=Trip&zoom=15")
+    whole = client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=15")
     # A viewport on the other side of Europe: the trip is off screen entirely.
     scoped = client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=15&bbox=20,50,21,51")
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=15&bbox=20,50,21,51")
     assert scoped.status_code == 200
     assert _points(scoped) < _points(whole)
     assert len(scoped.json()["features"]) == len(whole.json()["features"])
@@ -482,9 +515,9 @@ def test_the_box_shrinks_the_payload_for_an_off_screen_trip(env):
 
 def test_the_box_keeps_full_detail_for_what_is_on_screen(env):
     client, *_ = env
-    whole = client.get("/api/geo/project/simplified?name=Trip&zoom=15")
+    whole = client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=15")
     on_screen = client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=15&bbox=6,44,9,46")
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=15&bbox=6,44,9,46")
     assert _points(on_screen) == _points(whole)
 
 
@@ -493,8 +526,8 @@ def test_whole_trip_zoom_degenerates_to_the_trip_bounds(env):
     # scoped away. This must fall out, not need a special mode.
     client, *_ = env
     scoped = client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=6&bbox=-20,30,40,60")
-    plain = client.get("/api/geo/project/simplified?name=Trip&zoom=6")
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=6&bbox=-20,30,40,60")
+    plain = client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=6")
     assert _points(scoped) == _points(plain)
 
 
@@ -511,10 +544,10 @@ def test_a_second_box_at_the_same_level_does_not_rebuild(env):
     # zoom 17, where the on-box answer is far above the floor — at coarse
     # zooms both boxes land on it and the assertion below could not tell a
     # reused level from a rebuilt one.
-    first = client.get("/api/geo/project/simplified?name=Trip&zoom=17&bbox=6,44,9,46")
+    first = client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=17&bbox=6,44,9,46")
     assert first.headers["x-cache"] == "MISS"
     elsewhere = client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=17&bbox=20,50,21,51")
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=17&bbox=20,50,21,51")
     assert elsewhere.headers["x-cache"] == "HIT"
     # Reused the level, but still answered for *this* box: the track is
     # nowhere near it, so it comes back at the floor.
@@ -531,19 +564,19 @@ def test_a_bust_still_rebuilds_the_level(env):
     client, *_ = env
     with Session(db_module.engine) as sess:
         pid = sess.exec(select(DBProject.id)).one()
-    client.get("/api/geo/project/simplified?name=Trip&zoom=12")
+    client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12")
     assert client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=12").headers["x-cache"] == "HIT"
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12").headers["x-cache"] == "HIT"
     bust_geo_cache(pid)
     assert client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=12").headers["x-cache"] == "MISS"
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12").headers["x-cache"] == "MISS"
 
 
 def test_a_tiny_pan_reuses_the_cached_entry(env):
     client, *_ = env
-    client.get("/api/geo/project/simplified?name=Trip&zoom=12&bbox=7.30,45.30,7.32,45.32")
+    client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12&bbox=7.30,45.30,7.32,45.32")
     hit = client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=12&bbox=7.3001,45.3001,7.3201,45.3201")
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12&bbox=7.3001,45.3001,7.3201,45.3201")
     assert hit.headers["x-cache"] == "HIT", (
         "the server snaps the box itself, so an unsnapped client cannot mint "
         "an entry per pan pixel"
@@ -554,8 +587,8 @@ def test_a_boxed_response_does_not_poison_the_unboxed_one(env):
     client, *_ = env
     # zoom 17, where the unboxed answer is far above the floor, so "the boxed
     # entry was served instead" would be unmissable.
-    client.get("/api/geo/project/simplified?name=Trip&zoom=17&bbox=20,50,21,51")
-    plain = client.get("/api/geo/project/simplified?name=Trip&zoom=17")
+    client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=17&bbox=20,50,21,51")
+    plain = client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=17")
     # A cache hit here is correct now — the cached level is box-independent and
     # the box is applied per request. What must hold is the *content*: the
     # unboxed caller gets the unboxed answer, not the floored one the previous
@@ -565,9 +598,9 @@ def test_a_boxed_response_does_not_poison_the_unboxed_one(env):
 
 def test_an_older_client_sending_no_box_is_unaffected(env):
     client, *_ = env
-    before = _points(client.get("/api/geo/project/simplified?name=Trip&zoom=12"))
-    client.get("/api/geo/project/simplified?name=Trip&zoom=12&bbox=20,50,21,51")
-    assert _points(client.get("/api/geo/project/simplified?name=Trip&zoom=12")) == before
+    before = _points(client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12"))
+    client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12&bbox=20,50,21,51")
+    assert _points(client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12")) == before
 
 
 @pytest.mark.parametrize("bad", [
@@ -585,14 +618,14 @@ def test_a_malformed_box_is_rejected_rather_than_ignored(env, bad):
     # believed it held viewport-scoped geometry.
     client, *_ = env
     assert client.get(
-        f"/api/geo/project/simplified?name=Trip&zoom=12&bbox={bad}").status_code == 400
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12&bbox={bad}").status_code == 400
 
 
 def test_the_box_does_not_change_the_auth_boundary(env):
     client, _uid, sid, act_as = env
     act_as(sid)
     assert client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=12&bbox=6,44,9,46"
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12&bbox=6,44,9,46"
     ).status_code in (403, 404)
 
 
@@ -718,7 +751,7 @@ def test_a_zoom_sweep_decodes_the_trip_only_once(env, monkeypatch):
     client, *_ = env
     for zoom in (9, 11, 13, 15, 17):
         resp = client.get(
-            f"/api/geo/project/simplified?name=Trip&zoom={zoom}&bbox=6,44,9,46")
+            f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom={zoom}&bbox=6,44,9,46")
         assert resp.status_code == 200
     assert len(calls) == 1, "one decode for the whole sweep, not one per level"
 
@@ -929,7 +962,7 @@ def test_two_cold_requests_for_one_trip_prepare_it_once(env, monkeypatch):
 
     def fetch():
         both_in_flight.wait()
-        return client.get("/api/geo/project/simplified?name=Trip&zoom=12")
+        return client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = [f.result() for f in [pool.submit(fetch), pool.submit(fetch)]]
@@ -964,7 +997,7 @@ def test_a_waiter_still_reports_a_miss(env, monkeypatch):
 
     def fetch():
         barrier.wait()
-        return client.get("/api/geo/project/simplified?name=Trip&zoom=12")
+        return client.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=12")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = [f.result() for f in [pool.submit(fetch), pool.submit(fetch)]]

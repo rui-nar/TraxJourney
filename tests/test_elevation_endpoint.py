@@ -1,6 +1,6 @@
-"""``GET /api/projects/{name}/elevation`` — issue #295, Phase 4.2.
+"""``GET /api/projects/{trip_id}/elevation`` — issue #295, Phase 4.2.
 
-The point of this route is that it is *additional*. ``GET /{name}`` keeps
+The point of this route is that it is *additional*. ``GET /{trip_id}`` keeps
 serving ``elevation_profile`` inside the full details payload, because Android
 and iOS builds in the wild read it from there; a newer client can fetch the
 same series at a fraction of the size instead.
@@ -30,6 +30,18 @@ _EP = {
     "distances_km": [i * 0.01 for i in range(_POINTS)],
     "elevations_m": [500.0 + i * 0.5 for i in range(_POINTS)],
 }
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -83,7 +95,7 @@ def _body(resp) -> dict:
 
 def test_returns_the_profile_encoded(env):
     client, *_ = env
-    resp = client.get("/api/projects/Trip/elevation")
+    resp = client.get(f"/api/projects/{_trip_id('Trip')}/elevation")
     assert resp.status_code == 200
     decoded = decode_profile(_body(resp)["profiles"]["111"])
     assert len(decoded) == _POINTS
@@ -92,8 +104,8 @@ def test_returns_the_profile_encoded(env):
 
 def test_it_is_far_smaller_than_the_details_equivalent(env):
     client, *_ = env
-    encoded = _body(client.get("/api/projects/Trip/elevation"))["profiles"]["111"]
-    details_profile = _body(client.get("/api/projects/Trip"))["activities"][0]["elevation_profile"]
+    encoded = _body(client.get(f"/api/projects/{_trip_id('Trip')}/elevation"))["profiles"]["111"]
+    details_profile = _body(client.get(f"/api/projects/{_trip_id('Trip')}"))["activities"][0]["elevation_profile"]
     assert len(encoded) * 5 < len(json.dumps(details_profile))
 
 
@@ -101,21 +113,21 @@ def test_details_still_carries_the_raw_profile(env):
     # The compatibility guarantee: shipped mobile builds read elevation_profile
     # out of the full details payload and must keep working.
     client, *_ = env
-    assert len(_body(client.get("/api/projects/Trip"))["activities"][0]["elevation_profile"]) == _POINTS
+    assert len(_body(client.get(f"/api/projects/{_trip_id('Trip')}"))["activities"][0]["elevation_profile"]) == _POINTS
 
 
 def test_second_request_is_a_cache_hit(env):
     client, *_ = env
-    assert client.get("/api/projects/Trip/elevation").headers["x-cache"] == "MISS"
-    assert client.get("/api/projects/Trip/elevation").headers["x-cache"] == "HIT"
+    assert client.get(f"/api/projects/{_trip_id('Trip')}/elevation").headers["x-cache"] == "MISS"
+    assert client.get(f"/api/projects/{_trip_id('Trip')}/elevation").headers["x-cache"] == "HIT"
 
 
 def test_unknown_project_is_404(env):
     client, *_ = env
-    assert client.get("/api/projects/NoSuchTrip/elevation").status_code == 404
+    assert client.get("/api/projects/no-such-trip/elevation").status_code == 404
 
 
 def test_a_stranger_cannot_read_someone_elses_elevation(env):
     client, _uid, sid, act_as = env
     act_as(sid)
-    assert client.get("/api/projects/Trip/elevation").status_code in (403, 404)
+    assert client.get(f"/api/projects/{_trip_id('Trip')}/elevation").status_code in (403, 404)

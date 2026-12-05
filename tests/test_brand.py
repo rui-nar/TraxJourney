@@ -30,6 +30,18 @@ from src.email.templates import (
 _OLD_NAME = re.compile(r"view[ _-]?trip", re.IGNORECASE)
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def test_app_name_is_traxjourney():
     """The one literal pin. Renaming the product changes this line on purpose."""
     assert APP_NAME == "TraxJourney"
@@ -153,7 +165,7 @@ def test_project_gpx_export_creator_is_the_product(monkeypatch):
     app.dependency_overrides[get_current_user] = lambda: {"sub": str(uid)}
     app.include_router(project_transfer_router)
 
-    r = TestClient(app).get("/api/projects/Trip/export")
+    r = TestClient(app).get(f"/api/projects/{_trip_id('Trip')}/export")
 
     assert r.status_code == 200, r.text
     assert ET.fromstring(r.content).attrib["creator"] == APP_NAME

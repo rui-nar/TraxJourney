@@ -42,6 +42,18 @@ _NAN, _INF = float("nan"), float("inf")
 _BAD = {"NaN": _NAN, "Infinity": _INF, "-Infinity": -_INF}
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _finite(value) -> bool:
     return value is None or math.isfinite(value)
 
@@ -248,7 +260,7 @@ def app(monkeypatch, tmp_path):
 def _upload_gpx(client, elevations) -> int:
     track = [(48.0 + i * 0.001, 2.0 + i * 0.001, e) for i, e in enumerate(elevations)]
     r = client.post(
-        "/api/projects/Trip/activities/import-gpx",
+        f"/api/projects/{_trip_id('Trip')}/activities/import-gpx",
         files={"file": ("t.gpx", _gpx_xml([[track]]).encode(), "application/gpx+xml")},
         data={"date": "2024-06-01", "start_time": "09:00", "end_time": "10:00",
               "activity_type": "Hike"})
@@ -274,14 +286,14 @@ def test_a_gpx_upload_with_a_non_finite_ele_opens_exports_and_imports_back(app, 
     assert row.elev_high == 130.0 and row.elev_low == 100.0
     assert json.loads(row.elevation_profile_json)["elevations_m"][2] == pytest.approx(120.0, abs=1.0)
 
-    r = client.get("/api/projects/Trip")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert r.status_code == 200, r.text
     _strict_json(r.text)
-    r = client.get("/api/projects/Trip/meta")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/meta")
     assert r.status_code == 200, r.text
     _strict_json(r.text)
 
-    exported = client.get("/api/projects/Trip/export-traxj")
+    exported = client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj")
     assert exported.status_code == 200, exported.text
     r = client.post("/api/projects/import", files={
         "file": (f"Back{ProjectIO.EXTENSION}", exported.content, "application/json")})
@@ -305,7 +317,7 @@ def _edit(client, activity_id, elevs, token=None):
     if token is not None:
         body = body.replace('"elev": 0.0', f'"elev": {token}')
         assert token in body
-    return client.put(f"/api/projects/Trip/activities/{activity_id}/track", content=body,
+    return client.put(f"/api/projects/{_trip_id('Trip')}/activities/{activity_id}/track", content=body,
                       headers={"Content-Type": "application/json"})
 
 

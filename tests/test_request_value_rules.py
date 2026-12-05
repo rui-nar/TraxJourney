@@ -26,6 +26,18 @@ from tests.test_elevation_non_finite import _upload_gpx, app  # noqa: F401
 _ENVELOPE = "v1.d3JhcHBlZA.Y2lwaGVy"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _raw(client, method, url, text):
     """A request whose body is *text* as is: a JSON library would not write
     NaN, Infinity or a lone surrogate for us."""
@@ -39,7 +51,7 @@ def _count(engine, model) -> int:
 
 
 def _memory(**kw):
-    body = {"project_name": "Trip", "date": "2024-06-01", "geo_mode": "custom",
+    body = {"trip_id": _trip_id("Trip"), "date": "2024-06-01", "geo_mode": "custom",
             "name": "Lake", "lat": 45.9, "lon": 6.8}
     body.update(kw)
     return body
@@ -86,8 +98,8 @@ def test_the_check_covers_every_route(app):  # noqa: F811
     is checked too."""
     client, _ = app
     for method, url, body in [
-        ("PUT", "/api/projects/Trip/track-style", '{"track_width": NaN}'),
-        ("PATCH", "/api/projects/Trip/day-meta",
+        ("PUT", f"/api/projects/{_trip_id('Trip')}/track-style", '{"track_width": NaN}'),
+        ("PATCH", f"/api/projects/{_trip_id('Trip')}/day-meta",
          '{"days": {"2024-06-01": {"counters": [{"name": "Coffee", "value": Infinity}]}}}'),
     ]:
         r = _raw(client, method, url, body)
@@ -97,7 +109,7 @@ def test_the_check_covers_every_route(app):  # noqa: F811
 # ── Coordinates ─────────────────────────────────────────────────────────────
 
 def _person(client) -> int:
-    r = client.post("/api/people/", json={"project_name": "Trip", "name": "Ann"})
+    r = client.post("/api/people/", json={"trip_id": _trip_id("Trip"), "name": "Ann"})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
@@ -115,14 +127,14 @@ def test_an_out_of_range_coordinate_is_refused_everywhere(app, lat, lon):  # noq
     pid = _person(client)
     assert client.post("/api/memories/", json=_memory(lat=lat, lon=lon)).status_code == 422
     assert client.post("/api/journal/", json={
-        "project_name": "Trip", "date": "2024-06-01", "geo_mode": "custom",
+        "trip_id": _trip_id("Trip"), "date": "2024-06-01", "geo_mode": "custom",
         "lat": lat, "lon": lon}).status_code == 422
     assert client.post("/api/encounters/", json={
-        "project_name": "Trip", "person_id": pid, "date": "2024-06-01",
+        "trip_id": _trip_id("Trip"), "person_id": pid, "date": "2024-06-01",
         "geo_mode": "custom", "lat": lat, "lon": lon}).status_code == 422
-    assert client.post("/api/projects/Trip/segments",
+    assert client.post(f"/api/projects/{_trip_id('Trip')}/segments",
                        json=_segment(client, start_lat=lat, start_lon=lon)).status_code == 422
-    assert client.post("/api/projects/Trip/segments",
+    assert client.post(f"/api/projects/{_trip_id('Trip')}/segments",
                        json=_segment(client, end_lat=lat, end_lon=lon)).status_code == 422
 
     # And on update.
@@ -130,12 +142,12 @@ def test_an_out_of_range_coordinate_is_refused_everywhere(app, lat, lon):  # noq
     r = client.put(f"/api/memories/{mid}", json={
         "date": "2024-06-01", "geo_mode": "custom", "lat": lat, "lon": lon})
     assert r.status_code == 422, r.text
-    seg = client.post("/api/projects/Trip/segments", json=_segment(client))
+    seg = client.post(f"/api/projects/{_trip_id('Trip')}/segments", json=_segment(client))
     assert seg.status_code == 201, seg.text
     seg_id = seg.json()["id"]
-    r = client.put(f"/api/projects/Trip/segments/{seg_id}", json=_segment(client, end_lat=lat, end_lon=lon))
+    r = client.put(f"/api/projects/{_trip_id('Trip')}/segments/{seg_id}", json=_segment(client, end_lat=lat, end_lon=lon))
     assert r.status_code == 422, r.text
-    r = client.put(f"/api/projects/Trip/segments/{seg_id}/track", json={"points": [
+    r = client.put(f"/api/projects/{_trip_id('Trip')}/segments/{seg_id}/track", json={"points": [
         {"lat": 45.9, "lng": 6.8}, {"lat": lat, "lng": lon}]})
     assert r.status_code == 422, r.text
 
@@ -149,7 +161,7 @@ def test_an_out_of_range_coordinate_is_refused_everywhere(app, lat, lon):  # noq
 def test_a_day_note_of_the_wrong_type_is_refused(app, day):  # noqa: F811
     client, engine = app
 
-    r = client.patch("/api/projects/Trip/day-meta", json={"days": {"2024-06-01": day}})
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta", json={"days": {"2024-06-01": day}})
 
     assert r.status_code == 422, r.text
     with Session(engine) as sess:
@@ -159,7 +171,7 @@ def test_a_day_note_of_the_wrong_type_is_refused(app, day):  # noqa: F811
 def test_a_well_formed_day_note_still_goes_through(app):  # noqa: F811
     client, _ = app
 
-    r = client.patch("/api/projects/Trip/day-meta", json={"days": {"2024-06-01": {
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta", json={"days": {"2024-06-01": {
         "journal": "Big day", "tags": ["alps"], "sleeping": "Hut",
         "difficulty": "hard", "weather": "clear", "counters": [{"name": "Coffee", "value": 2}]}}})
 
@@ -189,7 +201,7 @@ def test_an_activity_the_import_would_refuse_is_not_added(app, monkeypatch, capl
     client, engine = app
 
     with caplog.at_level(logging.WARNING):
-        r = client.post("/api/projects/Trip/activities", json={"activities": [
+        r = client.post(f"/api/projects/{_trip_id('Trip')}/activities", json={"activities": [
             _strava(**bad), _strava(id=16900000002)]})
 
     assert r.status_code == 200, r.text
@@ -205,7 +217,7 @@ def test_a_strava_activity_can_still_be_added(app, monkeypatch):  # noqa: F811
     monkeypatch.setattr(activities_module, "_enrich_activities_background", lambda *a, **k: None)
     client, engine = app
 
-    r = client.post("/api/projects/Trip/activities", json={"activities": [
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities", json={"activities": [
         _strava(start_latlng=[], end_latlng=[], max_heartrate=171.0, elev_high=65535.0)]})
 
     assert r.status_code == 200, r.text
@@ -249,16 +261,16 @@ def test_a_trip_written_through_the_api_exports_and_imports_back(app, monkeypatc
     pid = _person(client)
     assert client.post("/api/memories/", json=_memory(lat=-90.0, lon=180.0)).status_code == 201
     assert client.post("/api/encounters/", json={
-        "project_name": "Trip", "person_id": pid, "date": "2024-06-01",
+        "trip_id": _trip_id("Trip"), "person_id": pid, "date": "2024-06-01",
         "geo_mode": "custom", "lat": 90.0, "lon": -180.0}).status_code == 201
-    assert client.post("/api/projects/Trip/segments", json=_segment(client)).status_code == 201
-    assert client.post("/api/projects/Trip/activities", json={"activities": [
+    assert client.post(f"/api/projects/{_trip_id('Trip')}/segments", json=_segment(client)).status_code == 201
+    assert client.post(f"/api/projects/{_trip_id('Trip')}/activities", json={"activities": [
         _strava(elev_high=65535.0)]}).status_code == 200
     _upload_gpx(client, [100.0, "NaN", 99999.0, 130.0])
-    assert client.patch("/api/projects/Trip/day-meta", json={"days": {"2024-06-01": {
+    assert client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta", json={"days": {"2024-06-01": {
         "journal": "Big day", "tags": ["alps"]}}}).status_code == 200
 
-    exported = client.get("/api/projects/Trip/export-traxj")
+    exported = client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj")
     assert exported.status_code == 200, exported.text
     r = client.post("/api/projects/import", files={
         "file": (f"Back{ProjectIO.EXTENSION}", exported.content, "application/json")})
@@ -281,7 +293,7 @@ def test_a_stored_legacy_day_does_not_block_a_save(app):  # noqa: F811
     client, engine = app
     _store_day_meta(engine, {"2024-05-01": {"journal": 5, "tags": "old", "sleeping": "Hut"}})
 
-    r = client.patch("/api/projects/Trip/day-meta", json={"days": {
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta", json={"days": {
         "2024-05-01": {"journal": 5, "tags": "old", "sleeping": "Hut"},
         "2024-06-01": {"journal": "Big day", "tags": ["alps"]}}})
 
@@ -293,11 +305,11 @@ def test_a_changed_field_of_a_legacy_day_is_still_checked(app):  # noqa: F811
     _store_day_meta(engine, {"2024-05-01": {"journal": 5, "sleeping": "Hut"}})
 
     # The untouched field passes; the one being written is judged.
-    r = client.patch("/api/projects/Trip/day-meta", json={"days": {
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta", json={"days": {
         "2024-05-01": {"journal": 5, "sleeping": ["Tent"]}}})
     assert r.status_code == 422, r.text
 
-    r = client.patch("/api/projects/Trip/day-meta", json={"days": {
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta", json={"days": {
         "2024-05-01": {"journal": 5, "sleeping": "Tent"}}})
     assert r.status_code == 200, r.text
 
@@ -308,7 +320,7 @@ def test_a_changed_type_is_a_change(app):  # noqa: F811
     client, engine = app
     _store_day_meta(engine, {"2024-05-01": {"journal": 1}})
 
-    r = client.patch("/api/projects/Trip/day-meta", json={"days": {
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta", json={"days": {
         "2024-05-01": {"journal": True}}})
 
     assert r.status_code == 422, r.text

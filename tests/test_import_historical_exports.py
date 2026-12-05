@@ -60,6 +60,18 @@ _HISTORY = Path(__file__).parent / "fixtures" / "traxj_history"
 _ENVELOPE = "v1.d3JhcHBlZA.Y2lwaGVy"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     import api.router as router
@@ -102,10 +114,10 @@ def _strict_json(text: str):
 
 def _loads_and_exports(client, name: str) -> bytes:
     """The imported trip opens in the app, and exports again."""
-    r = client.get(f"/api/projects/{name}")
+    r = client.get(f"/api/projects/{_trip_id(name)}")
     assert r.status_code == 200, r.text
     _strict_json(r.text)
-    r = client.get(f"/api/projects/{name}/export-traxj")
+    r = client.get(f"/api/projects/{_trip_id(name)}/export-traxj")
     assert r.status_code == 200, r.text
     return r.content
 
@@ -175,7 +187,7 @@ def test_the_trip_file_inside_the_zip_export_imports(env):
     r = client.post(f"/api/memories/{memory_id}/photos",
                     files={"file": ("p.jpg", buf.getvalue(), "image/jpeg")})
     assert r.status_code == 201, r.text
-    r = client.get("/api/projects/Alps/export-zip")
+    r = client.get(f"/api/projects/{_trip_id('Alps')}/export-zip")
     assert r.status_code == 200, r.text
     zf = zipfile.ZipFile(io.BytesIO(r.content))
     (name,) = [n for n in zf.namelist() if n.endswith(ProjectIO.EXTENSION)]

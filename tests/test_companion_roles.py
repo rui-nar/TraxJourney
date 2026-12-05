@@ -28,6 +28,18 @@ from models.project_db import (
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch):
     engine = create_engine(
@@ -80,9 +92,9 @@ def _invite(client, act_as, role: str | None = None) -> str:
     specific role must not silently inherit a stale one.
     """
     act_as("owner")
-    client.delete("/api/projects/Trip/members/invite")
+    client.delete(f"/api/projects/{_trip_id('Trip')}/members/invite")
     body = {"role": role} if role else None
-    r = client.post("/api/projects/Trip/members/invite", json=body)
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite", json=body)
     assert r.status_code == 200, r.text
     return r.json()["token"]
 
@@ -99,7 +111,7 @@ def _join(client, act_as, who: str, role: str | None = None) -> None:
 def test_invite_defaults_to_editor_role(env):
     client, _, _, act_as = env
     act_as("owner")
-    r = client.post("/api/projects/Trip/members/invite")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite")
     assert r.status_code == 200, r.text
     assert r.json()["role"] == "editor"
 
@@ -126,11 +138,11 @@ def test_only_owner_may_create_coowner_invite(env):
     client, _, ids, act_as = env
     _join(client, act_as, "coowner", role="co-owner")
     act_as("coowner")
-    r = client.post(f"/api/projects/Trip/members/invite?owner={ids['owner']}",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                      json={"role": "co-owner"})
     assert r.status_code == 403
     # ...but a co-owner may still create editor/viewer invites.
-    r = client.post(f"/api/projects/Trip/members/invite?owner={ids['owner']}",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                      json={"role": "viewer"})
     assert r.status_code == 200
 
@@ -141,9 +153,9 @@ def test_viewer_and_editor_cannot_create_or_revoke_invite(env):
     _join(client, act_as, "viewer", role="viewer")
     for who in ("editor", "viewer"):
         act_as(who)
-        r = client.post(f"/api/projects/Trip/members/invite?owner={ids['owner']}")
+        r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite")
         assert r.status_code == 403
-        r = client.delete(f"/api/projects/Trip/members/invite?owner={ids['owner']}")
+        r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/invite")
         assert r.status_code == 403
 
 
@@ -151,9 +163,9 @@ def test_coowner_can_create_and_revoke_invite(env):
     client, _, ids, act_as = env
     _join(client, act_as, "coowner", role="co-owner")
     act_as("coowner")
-    r = client.post(f"/api/projects/Trip/members/invite?owner={ids['owner']}")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite")
     assert r.status_code == 200
-    r = client.delete(f"/api/projects/Trip/members/invite?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/invite")
     assert r.status_code == 204
 
 
@@ -163,12 +175,11 @@ def test_viewer_can_read_but_not_write(env):
     client, _, ids, act_as = env
     _join(client, act_as, "viewer", role="viewer")
     act_as("viewer")
-    q = f"?owner={ids['owner']}"
-    assert client.get(f"/api/projects/Trip/meta{q}").status_code == 200
-    assert client.get(f"/api/projects/Trip/members{q}").status_code == 200
-    r = client.patch(f"/api/projects/Trip/day-meta{q}", json={"days": {}})
+    assert client.get(f"/api/projects/{_trip_id('Trip')}/meta").status_code == 200
+    assert client.get(f"/api/projects/{_trip_id('Trip')}/members").status_code == 200
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta", json={"days": {}})
     assert r.status_code == 403
-    r = client.put(f"/api/projects/Trip{q}", json={"trip_start": "2026-01-01"})
+    r = client.put(f"/api/projects/{_trip_id('Trip')}", json={"trip_start": "2026-01-01"})
     assert r.status_code == 403
 
 
@@ -176,14 +187,14 @@ def test_viewer_can_read_person_but_not_create_one(env):
     client, _, ids, act_as = env
     act_as("owner")
     person_id = client.post(
-        f"/api/people/", json={"project_name": "Trip", "name": "Ana"}
+        "/api/people/", json={"trip_id": _trip_id("Trip"), "name": "Ana"}
     ).json()["id"]
     _join(client, act_as, "viewer", role="viewer")
     act_as("viewer")
     r = client.get(f"/api/people/{person_id}")
     assert r.status_code == 200
-    r = client.post(f"/api/people/?owner={ids['owner']}",
-                     json={"project_name": "Trip", "name": "Bob"})
+    r = client.post("/api/people/",
+                     json={"trip_id": _trip_id("Trip"), "name": "Bob"})
     assert r.status_code == 403
 
 
@@ -191,9 +202,9 @@ def test_viewer_can_leave_but_not_remove_others(env):
     client, engine, ids, act_as = env
     _join(client, act_as, "viewer", role="viewer")
     act_as("viewer")
-    r = client.delete(f"/api/projects/Trip/members/{ids['stranger']}?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['stranger']}")
     assert r.status_code == 403
-    r = client.delete(f"/api/projects/Trip/members/{ids['viewer']}?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['viewer']}")
     assert r.status_code == 204
     with Session(engine) as sess:
         assert sess.exec(select(DBProjectMember)).first() is None
@@ -205,10 +216,9 @@ def test_coowner_can_rename_but_not_delete(env):
     client, _, ids, act_as = env
     _join(client, act_as, "coowner", role="co-owner")
     act_as("coowner")
-    q = f"?owner={ids['owner']}"
-    r = client.put(f"/api/projects/Trip{q}", json={"new_name": "Renamed"})
+    r = client.put(f"/api/projects/{_trip_id('Trip')}", json={"new_name": "Renamed"})
     assert r.status_code == 200, r.text
-    r = client.delete(f"/api/projects/Renamed{q}")
+    r = client.delete(f"/api/projects/{_trip_id('Renamed')}")
     assert r.status_code == 403
 
 
@@ -217,7 +227,7 @@ def test_coowner_can_remove_editor_and_viewer(env):
     _join(client, act_as, "coowner", role="co-owner")
     _join(client, act_as, "editor", role="editor")
     act_as("coowner")
-    r = client.delete(f"/api/projects/Trip/members/{ids['editor']}?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['editor']}")
     assert r.status_code == 204
     with Session(engine) as sess:
         remaining = {m.user_info_id for m in sess.exec(select(DBProjectMember)).all()}
@@ -230,10 +240,10 @@ def test_coowner_cannot_remove_another_coowner(env):
     # Only the strict owner can create a second co-owner invite.
     _join(client, act_as, "editor", role="co-owner")
     act_as("coowner")
-    r = client.delete(f"/api/projects/Trip/members/{ids['editor']}?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['editor']}")
     assert r.status_code == 403
     act_as("owner")
-    r = client.delete(f"/api/projects/Trip/members/{ids['editor']}?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['editor']}")
     assert r.status_code == 204
     with Session(engine) as sess:
         remaining = {m.user_info_id for m in sess.exec(select(DBProjectMember)).all()}
@@ -244,7 +254,7 @@ def test_coowner_can_still_leave_without_owner_permission(env):
     client, engine, ids, act_as = env
     _join(client, act_as, "coowner", role="co-owner")
     act_as("coowner")
-    r = client.delete(f"/api/projects/Trip/members/{ids['coowner']}?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['coowner']}")
     assert r.status_code == 204
     with Session(engine) as sess:
         assert sess.exec(select(DBProjectMember)).first() is None
@@ -255,15 +265,14 @@ def test_coowner_can_still_leave_without_owner_permission(env):
 def test_meta_and_full_payload_carry_caller_role(env):
     client, _, ids, act_as = env
     _join(client, act_as, "viewer", role="viewer")
-    q = f"?owner={ids['owner']}"
 
     act_as("owner")
-    assert client.get("/api/projects/Trip/meta").json()["caller_role"] == "owner"
-    assert client.get("/api/projects/Trip").json()["caller_role"] == "owner"
+    assert client.get(f"/api/projects/{_trip_id('Trip')}/meta").json()["caller_role"] == "owner"
+    assert client.get(f"/api/projects/{_trip_id('Trip')}").json()["caller_role"] == "owner"
 
     act_as("viewer")
-    assert client.get(f"/api/projects/Trip/meta{q}").json()["caller_role"] == "viewer"
-    assert client.get(f"/api/projects/Trip{q}").json()["caller_role"] == "viewer"
+    assert client.get(f"/api/projects/{_trip_id('Trip')}/meta").json()["caller_role"] == "viewer"
+    assert client.get(f"/api/projects/{_trip_id('Trip')}").json()["caller_role"] == "viewer"
 
 
 # ── Invite emails (issue #113) ──────────────────────────────────────────────
@@ -292,7 +301,7 @@ def test_invite_with_email_queues_a_send(env, fake_email):
     client, engine, _, act_as = env
     act_as("owner")
 
-    r = client.post("/api/projects/Trip/members/invite",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                      json={"role": "editor", "email": "friend@example.com"})
 
     assert r.status_code == 200, r.text
@@ -316,7 +325,7 @@ def test_invite_without_email_sends_nothing(env, fake_email):
     client, _, _, act_as = env
     act_as("owner")
 
-    r = client.post("/api/projects/Trip/members/invite", json={"role": "editor"})
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite", json={"role": "editor"})
 
     assert r.status_code == 200, r.text
     assert fake_email.sent == []
@@ -326,7 +335,7 @@ def test_invite_email_rejects_a_malformed_address(env, fake_email):
     client, _, _, act_as = env
     act_as("owner")
 
-    r = client.post("/api/projects/Trip/members/invite",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                      json={"role": "editor", "email": "not-an-email"})
 
     assert r.status_code == 422
@@ -338,7 +347,7 @@ def test_invite_email_still_enforces_the_coowner_gate(env, fake_email):
     _join(client, act_as, "editor", role="editor")
     act_as("editor")
 
-    r = client.post(f"/api/projects/Trip/members/invite?owner={ids['owner']}",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                      json={"role": "editor", "email": "friend@example.com"})
 
     assert r.status_code == 403
@@ -355,9 +364,9 @@ def test_invite_email_reuses_the_existing_token_and_can_be_resent(env, fake_emai
     client, engine, _, act_as = env
     act_as("owner")
 
-    r1 = client.post("/api/projects/Trip/members/invite",
+    r1 = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                       json={"email": "one@example.com"})
-    r2 = client.post("/api/projects/Trip/members/invite",
+    r2 = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                       json={"email": "two@example.com"})
 
     assert r1.json()["token"] == r2.json()["token"]

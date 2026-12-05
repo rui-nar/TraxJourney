@@ -25,9 +25,21 @@ from api.deps import get_current_user
 from models.project_db import DBActivity, DBProject, DBProjectItem
 from models.user import UserInfo
 
-_URL = "/api/projects/Trip/activities/{aid}/split/encrypted"
+_URL = "/api/projects/{trip_id}/activities/{aid}/split/encrypted"
 _START = "2026-05-01T08:00:00Z"
 _START_LOCAL = "2026-05-01T10:00:00Z"
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 def _env(seed: int) -> str:
@@ -128,7 +140,7 @@ def _activity_count(engine):
 def _split(env, aid=111, **over):
     body = dict(head=_piece(20), tail=_piece(40), tail_name=_TAIL_NAME, lock_version=7)
     body.update(over)
-    return env["client"].post(_URL.format(aid=aid), json=body)
+    return env["client"].post(_URL.format(trip_id=_trip_id('Trip'), aid=aid), json=body)
 
 
 def _shifted(iso: str, seconds: int) -> str:
@@ -198,7 +210,7 @@ def test_the_head_snapshots_its_pre_split_track_and_the_tail_its_own_values(env)
 
 def test_resetting_the_head_undoes_the_split_and_restores_it_exactly(env):
     tail_id = _split(env).json()["tail_id"]
-    resp = env["client"].post("/api/projects/Trip/activities/111/reset",
+    resp = env["client"].post(f"/api/projects/{_trip_id('Trip')}/activities/111/reset",
                               json={"lock_version": 8})
     assert resp.status_code == 200, resp.text
     assert _row(env["engine"], tail_id) is None
@@ -221,7 +233,7 @@ def test_stale_lock_version_is_refused_and_creates_nothing(env):
 
 def test_lock_version_is_required(env):
     body = dict(head=_piece(20), tail=_piece(40), tail_name=_TAIL_NAME)
-    assert env["client"].post(_URL.format(aid=111), json=body).status_code == 422
+    assert env["client"].post(_URL.format(trip_id=_trip_id('Trip'), aid=111), json=body).status_code == 422
 
 
 def test_plaintext_row_is_refused_as_not_encrypted(env):

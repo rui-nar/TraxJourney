@@ -43,6 +43,18 @@ _START = json.dumps([48.0, 2.0])
 _END = json.dumps([48.0, 2.02])
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _trip_pk(sess, owner: int, name: str) -> int:
     """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
     return sess.exec(select(DBProject.id).where(
@@ -177,9 +189,7 @@ def test_a_traxj_export_carries_no_plain_fields(env):
 
 
 def _track(env, aid):
-    url = f"/api/projects/Trip/activities/{aid}/track"
-    if env["caller"]["id"] != env["ids"]["owner"]:
-        url += f"?owner={env['ids']['owner']}"
+    url = f"/api/projects/{_trip_id('Trip')}/activities/{aid}/track"
     resp = env["client"].get(url)
     assert resp.status_code == 200, resp.text
     return resp.json()

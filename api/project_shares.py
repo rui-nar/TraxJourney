@@ -1,13 +1,13 @@
 """REST project sharing endpoints — share-link create/revoke, share info, visitors.
 
 Routes:
-    POST   /api/projects/{name}/share                    — create share link
-    DELETE /api/projects/{name}/share                     — revoke share link
-    PUT    /api/projects/{name}/share/content              — upload per-share encrypted memory content
-    GET    /api/projects/{name}/share-info                — get share tokens
-    POST   /api/projects/{name}/share/no-memories         — create no-memories share link
-    DELETE /api/projects/{name}/share/no-memories         — revoke no-memories share link
-    GET    /api/projects/{name}/share/visitors            — get share link visitor stats
+    POST   /api/projects/{trip_id}/share                 — create share link
+    DELETE /api/projects/{trip_id}/share                  — revoke share link
+    PUT    /api/projects/{trip_id}/share/content           — upload per-share encrypted memory content
+    GET    /api/projects/{trip_id}/share-info             — get share tokens
+    POST   /api/projects/{trip_id}/share/no-memories      — create no-memories share link
+    DELETE /api/projects/{trip_id}/share/no-memories      — revoke no-memories share link
+    GET    /api/projects/{trip_id}/share/visitors         — get share link visitor stats
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from api.deps import get_current_user, jwt_secret
 from api.members import public_name_given_username
 from api.memories import _utc_now
-from api.project_access import OwnerParam, resolve_project
+from api.project_access import resolve_trip
 from models.project_db import DBMemory, DBShareMemoryContent, DBShareVisit
 from models.user import LocalUser, UserInfo
 from src.utils.encryption_check import is_encrypted_envelope
@@ -59,16 +59,15 @@ class ShareMemoryContentOut(BaseModel):
 
 # ── Project sharing ────────────────────────────────────────────────────────────
 
-@router.post("/{name}/share", response_model=ShareTokenOut, summary="Create share link")
+@router.post("/{trip_id}/share", response_model=ShareTokenOut, summary="Create share link")
 def create_share_link(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Generate (or return existing) share token for public read-only access."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="co-owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
         if not row.share_token:
             row.share_token = str(uuid.uuid4())
             sess.add(row)
@@ -77,11 +76,10 @@ def create_share_link(
     return {"share_token": token}
 
 
-@router.delete("/{name}/share", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{trip_id}/share", status_code=status.HTTP_204_NO_CONTENT)
 def revoke_share_link(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Revoke the share token — the project becomes private again.
 
@@ -92,7 +90,7 @@ def revoke_share_link(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="co-owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
         if row.share_token:
             from src.tile_renderer import invalidate_tile_cache
             from api.share import invalidate_share_cache
@@ -121,13 +119,12 @@ def _delete_share_memory_content(sess, project_id: int, token_type: str) -> None
         sess.delete(row)
 
 
-@router.put("/{name}/share/content", response_model=ShareMemoryContentOut,
+@router.put("/{trip_id}/share/content", response_model=ShareMemoryContentOut,
             summary="Upload per-share encrypted memory content")
 def upload_share_memory_content(
-    name: str,
+    trip_id: str,
     body: ShareMemoryContentBody,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Bulk-upsert re-encrypted memory content for the project's "full" share
     token (issue #28). This is a client-driven bulk upsert, not per-memory
@@ -144,7 +141,7 @@ def upload_share_memory_content(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="co-owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
 
         updated = 0
         now = _utc_now()
@@ -182,33 +179,31 @@ def upload_share_memory_content(
     return {"updated": updated}
 
 
-@router.get("/{name}/share-info", response_model=ShareInfoOut, summary="Get share tokens")
+@router.get("/{trip_id}/share-info", response_model=ShareInfoOut, summary="Get share tokens")
 def get_share_info(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Return both share tokens for the project (null when not yet created)."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         return {
             "share_token": row.share_token,
             "share_token_no_memories": row.share_token_no_memories,
         }
 
 
-@router.post("/{name}/share/no-memories", response_model=ShareTokenNoMemoriesOut,
+@router.post("/{trip_id}/share/no-memories", response_model=ShareTokenNoMemoriesOut,
              summary="Create no-memories share link")
 def create_share_link_no_memories(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Create (idempotent) a share token that strips memory items."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="co-owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
         if not row.share_token_no_memories:
             row.share_token_no_memories = str(uuid.uuid4())
             sess.add(row)
@@ -216,17 +211,16 @@ def create_share_link_no_memories(
         return {"share_token_no_memories": row.share_token_no_memories}
 
 
-@router.delete("/{name}/share/no-memories", status_code=status.HTTP_204_NO_CONTENT,
+@router.delete("/{trip_id}/share/no-memories", status_code=status.HTTP_204_NO_CONTENT,
                summary="Revoke no-memories share link")
 def revoke_share_link_no_memories(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Revoke the no-memories share token."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="co-owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
         if row.share_token_no_memories:
             from src.tile_renderer import invalidate_tile_cache
             from api.share import invalidate_share_cache
@@ -251,11 +245,10 @@ def _visitor_key(owner_id: int, visitor_id: int) -> str:
     return hmac.new(jwt_secret().encode(), msg, hashlib.sha256).hexdigest()[:16]
 
 
-@router.get("/{name}/share/visitors", summary="Get share link visitor stats")
+@router.get("/{trip_id}/share/visitors", summary="Get share link visitor stats")
 def get_share_visitors(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Return visitor stats for both share link types.
 
@@ -271,7 +264,7 @@ def get_share_visitors(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project_id = row.id
         owner_id = row.user_info_id
 

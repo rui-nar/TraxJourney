@@ -28,6 +28,18 @@ from models.user import UserInfo
 from src.project.project_io import ProjectIO
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """The real app, one account, a file-backed DB."""
@@ -86,17 +98,17 @@ def test_a_stats_refresh_and_a_route_resolve_queued_before_a_rename_complete(
     monkeypatch.setattr(queue_mod, "enqueue", _hold)
     monkeypatch.setattr(segments_mod, "enqueue", _hold)
 
-    r = client.post("/api/projects/Alps/segments", json={
+    r = client.post(f"/api/projects/{_trip_id('Alps')}/segments", json={
         "segment_type": "train", "label": "Geneva - Chamonix", "date": "2026-07-01",
         "start_lat": 46.21, "start_lon": 6.14, "end_lat": 45.92, "end_lon": 6.87})
     assert r.status_code == 201, r.text
     seg_id = r.json()["id"]
-    r = client.post(f"/api/projects/Alps/segments/{seg_id}/resolve-route", json={})
+    r = client.post(f"/api/projects/{_trip_id('Alps')}/segments/{seg_id}/resolve-route", json={})
     assert r.status_code == 202, r.text
     names = [func.__name__ for func, _ in queued]
     assert "_refresh_stats_background" in names and "_resolve_route_job" in names
 
-    r = client.put("/api/projects/Alps", json={"new_name": "Pyrenees"})
+    r = client.put(f"/api/projects/{_trip_id('Alps')}", json={"new_name": "Pyrenees"})
     assert r.status_code == 200, r.text
     with Session(engine) as sess:
         row = sess.exec(select(DBProject).where(DBProject.name == "Pyrenees")).one()

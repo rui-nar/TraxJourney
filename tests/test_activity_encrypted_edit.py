@@ -29,7 +29,19 @@ from api.deps import get_current_user
 from models.project_db import DBActivity, DBProject, DBProjectItem, DBProjectMember
 from models.user import UserInfo
 
-_URL = "/api/projects/Trip/activities/{aid}/track/encrypted"
+_URL = "/api/projects/{trip_id}/activities/{aid}/track/encrypted"
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 def _env(seed: int) -> str:
@@ -122,9 +134,7 @@ def _lock(engine):
 
 
 def _put(env, aid=111, **body):
-    url = _URL.format(aid=aid)
-    if env["caller"]["id"] != env["ids"]["owner"]:
-        url += f"?owner={env['ids']['owner']}"
+    url = _URL.format(trip_id=_trip_id('Trip'), aid=aid)
     return env["client"].put(url, json=body)
 
 
@@ -257,7 +267,7 @@ def test_a_figure_out_of_bounds_is_422_and_writes_nothing(env, field, value):
     raw = json.dumps(body).replace(f'"{field}": {json.dumps(body[field])}',
                                    f'"{field}": {value}')
     assert f'"{field}": {value}' in raw
-    resp = env["client"].put(_URL.format(aid=111), content=raw,
+    resp = env["client"].put(_URL.format(trip_id=_trip_id('Trip'), aid=111), content=raw,
                              headers={"content-type": "application/json"})
     assert resp.status_code == 422, resp.text
     assert _row(env["engine"]) == before

@@ -1,7 +1,7 @@
 """GeoJSON endpoints — converts a project's tracks and segments to GeoJSON.
 
 Routes:
-    GET /api/geo/project?name=   — GeoJSON FeatureCollection for an open project
+    GET /api/geo/project?trip_id=   — GeoJSON FeatureCollection for an open project
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from sqlalchemy import text
 from sqlmodel import select
 
 from api.deps import get_current_user
-from api.project_access import OwnerParam, resolve_project
+from api.project_access import resolve_trip
 from src.brand import USER_AGENT
 from src.models.prepared_geo import (
     COORD_SCALE,
@@ -684,9 +684,8 @@ def places(
 
 @router.get("/project/low-res", summary="Low-res GeoJSON for fast map render")
 def project_geo_low_res(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Return low-res GeoJSON — straight lines per activity, arcs per segment.
 
@@ -708,7 +707,7 @@ def project_geo_low_res(
     user_info_id = int(current_user["sub"])
     t0 = time.time()
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project_id = row.id
 
         cache_key = (project_id, "low-res")
@@ -730,8 +729,8 @@ def project_geo_low_res(
     t1 = time.time()
     gz_bytes = gzip_lib.compress(_compute_low_res_geo(project).encode(), compresslevel=6)
     _geo_cache_store(cache_key, gz_bytes, gen)
-    _log.info("geo_low_res name=%s load=%.3fs build=%.3fs cache=MISS",
-              name, t1 - t0, time.time() - t1)
+    _log.info("geo_low_res trip_id=%s load=%.3fs build=%.3fs cache=MISS",
+              trip_id, t1 - t0, time.time() - t1)
     return Response(
         content=gz_bytes,
         media_type="application/json",
@@ -1170,10 +1169,9 @@ def load_project_for_geo(project_id: int) -> Project | None:
 
 @router.get("/project/simplified", summary="Zoom-appropriate GeoJSON (gzip)")
 def project_geo_simplified(
-    name: str,
+    trip_id: str,
     zoom: float,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
     bbox: str | None = None,
 ):
     """Full-res geometry simplified to roughly one pixel at *zoom*.
@@ -1209,7 +1207,7 @@ def project_geo_simplified(
     started = time.perf_counter()
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        project_id = resolve_project(sess, user_info_id, name, owner).id
+        project_id = resolve_trip(sess, user_info_id, trip_id).id
     return serve_simplified_geo(
         project_id, zoom, bbox, lambda: load_project_for_geo(project_id),
         started=started)
@@ -1217,12 +1215,11 @@ def project_geo_simplified(
 
 @router.get("/project", summary="Full-resolution GeoJSON (gzip)")
 def project_geo(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
     encoded: bool = False,
-    owner: OwnerParam = None,
 ):
-    """Return a GeoJSON FeatureCollection for *name*.
+    """Return a GeoJSON FeatureCollection for the trip *trip_id*.
 
     Pass ``encoded=1`` to receive activity tracks as Google-encoded ``polyline``
     properties (empty ``coordinates``) for a much smaller payload — the client
@@ -1234,7 +1231,7 @@ def project_geo(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project_id = row.id
 
         cache_key = (project_id, encoded)

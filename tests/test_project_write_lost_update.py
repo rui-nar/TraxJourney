@@ -36,6 +36,18 @@ from models.project_db import DBProject
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _gpx_bytes():
     pts = [(48.0, 2.0, 100.0), (48.001, 2.001, 110.0), (48.002, 2.002, 105.0)]
     body = "".join(
@@ -99,7 +111,7 @@ def _concurrent_day_meta_write(client, name: str, payload: dict):
     the tests certified a compare-and-swap that could never fire in
     production. Drive the real route or prove nothing.
     """
-    r = client.patch(f"/api/projects/{name}/day-meta", json={"days": payload})
+    r = client.patch(f"/api/projects/{_trip_id(name)}/day-meta", json={"days": payload})
     assert r.status_code == 200, r.text
 
 
@@ -132,7 +144,7 @@ def test_gpx_import_does_not_revert_a_day_meta_write_made_while_it_ran(env, monk
     monkeypatch.setattr(activities_mod, "ensure_trip_days_quota", _quota_then_race)
 
     r = client.post(
-        f"/api/projects/{ids['name']}/activities/import-gpx",
+        f"/api/projects/{_trip_id(ids['name'])}/activities/import-gpx",
         files={"file": ("t.gpx", _gpx_bytes(), "application/gpx+xml")},
         data={"date": "2024-06-01", "start_time": "09:00", "end_time": "10:00",
               "activity_type": "Hike"},
@@ -191,7 +203,7 @@ def test_strava_sync_does_not_revert_a_day_meta_write_made_during_the_fetch(
                         lambda token_row: _FakeStravaClient())
     monkeypatch.setattr(strava_mod, "_fetch_all_strava", _fetch)
 
-    r = client.post(f"/api/projects/{ids['name']}/strava/sync")
+    r = client.post(f"/api/projects/{_trip_id(ids['name'])}/strava/sync")
     assert r.status_code == 200, r.text
     assert fired["done"], "the fetch never ran — test is not exercising the window"
 
@@ -236,7 +248,7 @@ def test_the_conflict_is_actually_detected_and_the_mutation_re_runs(env, monkeyp
     monkeypatch.setattr(repo_core.ProjectCoreMixin, "save_project", _counting_save)
 
     r = client.post(
-        f"/api/projects/{ids['name']}/activities/import-gpx",
+        f"/api/projects/{_trip_id(ids['name'])}/activities/import-gpx",
         files={"file": ("t.gpx", _gpx_bytes(), "application/gpx+xml")},
         data={"date": "2024-06-01", "start_time": "09:00", "end_time": "10:00",
               "activity_type": "Hike"},
@@ -266,7 +278,7 @@ def test_a_quota_refusal_surfaces_as_402_instead_of_being_retried(env, monkeypat
     monkeypatch.setattr(activities_mod, "ensure_trip_days_quota", _refuse)
 
     r = client.post(
-        f"/api/projects/{ids['name']}/activities/import-gpx",
+        f"/api/projects/{_trip_id(ids['name'])}/activities/import-gpx",
         files={"file": ("t.gpx", _gpx_bytes(), "application/gpx+xml")},
         data={"date": "2024-06-01", "start_time": "09:00", "end_time": "10:00",
               "activity_type": "Hike"},
@@ -331,12 +343,12 @@ def test_every_direct_project_write_advances_the_lock_past_a_concurrent_bump(
                         _cas_after_someone_else)
 
     writes = {
-        "day-meta": ("PATCH", f"/api/projects/{name}/day-meta",
+        "day-meta": ("PATCH", f"/api/projects/{_trip_id(name)}/day-meta",
                      {"days": {"2024-06-05": {"note": "a"}}}),
-        "trip dates": ("PUT", f"/api/projects/{name}", {"trip_start": "2024-06-01"}),
-        "track style": ("PUT", f"/api/projects/{name}/track-style",
+        "trip dates": ("PUT", f"/api/projects/{_trip_id(name)}", {"trip_start": "2024-06-01"}),
+        "track style": ("PUT", f"/api/projects/{_trip_id(name)}/track-style",
                         {"track_color": "#ff0000"}),
-        "languages": ("PUT", f"/api/projects/{name}/languages", {"languages": ["fr"]}),
+        "languages": ("PUT", f"/api/projects/{_trip_id(name)}/languages", {"languages": ["fr"]}),
     }
     for label, (method, url, body) in writes.items():
         before = lock_version()

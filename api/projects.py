@@ -3,21 +3,21 @@
 Routes:
     GET    /api/projects/                — list saved projects for current user
     POST   /api/projects/                — create new project
-    GET    /api/projects/{name}          — get project data (GeoJSON + metadata)
-    GET    /api/projects/{name}/meta     — get project metadata (lightweight)
-    GET    /api/projects/{name}/elevation  — compact per-activity elevation profiles
-    GET    /api/projects/{name}/memory-photos — photo uuids per memory (poll-sized)
-    GET    /api/projects/{name}/content-days  — day keys holding content for any member
-    GET    /api/projects/{name}/stats    — get project statistics
-    PUT    /api/projects/{name}          — update project name or dates
-    DELETE /api/projects/{name}          — delete a project
-    PATCH  /api/projects/{name}/day-meta      — set or delete individual days' metadata
-    PUT    /api/projects/{name}/day-meta      — retired, answers 426 (issue #397)
-    GET    /api/projects/{name}/sync-meta     — get sync configuration
-    PUT    /api/projects/{name}/sync-meta     — update sync configuration
-    PUT    /api/projects/{name}/track-style   — update track style
-    PUT    /api/projects/{name}/languages     — update translation languages
-    GET    /api/projects/{name}/sync/check    — check for new activities to sync
+    GET    /api/projects/{trip_id}       — get project data (GeoJSON + metadata)
+    GET    /api/projects/{trip_id}/meta  — get project metadata (lightweight)
+    GET    /api/projects/{trip_id}/elevation  — compact per-activity elevation profiles
+    GET    /api/projects/{trip_id}/memory-photos — photo uuids per memory (poll-sized)
+    GET    /api/projects/{trip_id}/content-days  — day keys holding content for any member
+    GET    /api/projects/{trip_id}/stats    — get project statistics
+    PUT    /api/projects/{trip_id}       — update project name or dates
+    DELETE /api/projects/{trip_id}       — delete a project
+    PATCH  /api/projects/{trip_id}/day-meta   — set or delete individual days' metadata
+    PUT    /api/projects/{trip_id}/day-meta   — retired, answers 426 (issue #397)
+    GET    /api/projects/{trip_id}/sync-meta  — get sync configuration
+    PUT    /api/projects/{trip_id}/sync-meta  — update sync configuration
+    PUT    /api/projects/{trip_id}/track-style   — update track style
+    PUT    /api/projects/{trip_id}/languages  — update translation languages
+    GET    /api/projects/{trip_id}/sync/check    — check for new activities to sync
 
 Import/export, activities, item ordering, segments, and sharing endpoints live in
 their own sibling modules (api.project_transfer, api.activities, api.project_items,
@@ -47,7 +47,7 @@ from api.geo import (
     project_cache_get,
     project_cache_store,
 )
-from api.project_access import OwnerParam, require_role, resolve_project
+from api.project_access import require_role, resolve_trip
 from src.project.elevation_codec import build_elevation_payload
 from api.project_shared import (
     _refresh_stats_background,
@@ -147,8 +147,8 @@ def list_projects(current_user: Annotated[dict, Depends(get_current_user)]):
     """Return the current user's own projects plus those shared with them.
 
     Each entry carries ``owner_id``/``owner_name``/``role`` ("owner" |
-    "editor"); shared entries are addressed by passing ``?owner=owner_id`` on
-    the project routes (issue #106).
+    "editor") and the ``trip_id`` that addresses it on the project routes,
+    own or shared alike (issues #106, #681).
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
@@ -243,11 +243,10 @@ def create_project(
     return {"trip_id": trip_id, "name": name, "filename": name + ProjectIO.EXTENSION}
 
 
-@router.get("/{name}", summary="Get full project data")
+@router.get("/{trip_id}", summary="Get full project data")
 def get_project(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Full project data — the same shape as ``/meta`` but with elevation_profile
     and map.summary_polyline present on each activity.
@@ -262,7 +261,7 @@ def get_project(
     user_info_id = int(current_user["sub"])
     t0 = time.time()
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project_id = row.id
         cache_key = details_cache_key(project_id, user_info_id)
         cached = project_cache_get(cache_key)
@@ -277,20 +276,19 @@ def get_project(
 
     gz_bytes = gzip_json(data)
     project_cache_store(cache_key, gz_bytes, gen)
-    _log.info("project_details name=%s load=%.3fs gzip=%.3fs cache=MISS",
-              name, t1 - t0, time.time() - t1)
+    _log.info("project_details trip_id=%s load=%.3fs gzip=%.3fs cache=MISS",
+              trip_id, t1 - t0, time.time() - t1)
     return _gzip_response(gz_bytes, "MISS")
 
 
-@router.get("/{name}/elevation", summary="Elevation profiles (compact)")
+@router.get("/{trip_id}/elevation", summary="Elevation profiles (compact)")
 def get_project_elevation(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Per-activity elevation profiles, delta+varint encoded (issue #295).
 
-    An *additional* endpoint, not a change to ``GET /{name}``: Android and iOS
+    An *additional* endpoint, not a change to ``GET /{trip_id}``: Android and iOS
     builds in the wild expect elevation_profile to arrive inside the full
     details payload, and they keep being served it.
 
@@ -307,7 +305,7 @@ def get_project_elevation(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project_id = row.id
 
         cache_key = (project_id, "elevation")
@@ -332,13 +330,12 @@ def get_project_elevation(
     return _gzip_response(gz_bytes, "MISS")
 
 
-@router.get("/{name}/meta", summary="Get project metadata (lightweight)")
+@router.get("/{trip_id}/meta", summary="Get project metadata (lightweight)")
 def get_project_meta(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
-    """Same shape as GET /{name} but with elevation_profile and map.summary_polyline
+    """Same shape as GET /{trip_id} but with elevation_profile and map.summary_polyline
     absent from each activity.  Uses lightweight loading (deferred heavy columns).
 
     Served from the per-project payload cache when warm (issue #178): the client
@@ -351,7 +348,7 @@ def get_project_meta(
     user_info_id = int(current_user["sub"])
     t0 = time.time()
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project_id = row.id
         cache_key = meta_cache_key(project_id, user_info_id)
         cached = project_cache_get(cache_key)
@@ -366,22 +363,21 @@ def get_project_meta(
 
     gz_bytes = gzip_json(data)
     project_cache_store(cache_key, gz_bytes, gen)
-    _log.info("project_meta name=%s load=%.3fs gzip=%.3fs cache=MISS",
-              name, t1 - t0, time.time() - t1)
+    _log.info("project_meta trip_id=%s load=%.3fs gzip=%.3fs cache=MISS",
+              trip_id, t1 - t0, time.time() - t1)
     return _gzip_response(gz_bytes, "MISS")
 
 
-@router.get("/{name}/memory-photos", summary="Photo uuids per memory (poll-sized)")
+@router.get("/{trip_id}/memory-photos", summary="Photo uuids per memory (poll-sized)")
 def get_project_memory_photos(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """``{"photos": {memory_id: [uuid, ...]}}`` and nothing else (issue #308).
 
     The client polls this every few seconds for three minutes after a
     Polarsteps import, waiting for background photo downloads to land. It used
-    to poll ``GET /{name}`` with the cache bypassed: 36 MB on a 180-day trip,
+    to poll ``GET /{trip_id}`` with the cache bypassed: 36 MB on a 180-day trip,
     up to 60 times, while the server was busy fetching those very photos.
 
     ``/meta`` also carries these uuids — memory photos are hydrated whatever
@@ -402,7 +398,7 @@ def get_project_memory_photos(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         rows = sess.exec(
             select(DBMemory.id, DBMemory.photos_json)
             .where(DBMemory.project_id == row.id)
@@ -497,11 +493,10 @@ def _content_day_keys(sess, project, visible_to: int | None = None) -> set[str]:
     return days
 
 
-@router.get("/{name}/content-days", summary="Days holding content for any member")
+@router.get("/{trip_id}/content-days", summary="Days holding content for any member")
 def get_project_content_days(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """``{"days": ["YYYY-MM-DD", ...]}`` — every day this trip holds content on
     for *any* member: activities, memories, journal entries, encounters and
@@ -527,21 +522,20 @@ def get_project_content_days(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         return {"days": sorted(_content_day_keys(sess, row))}
 
 
-@router.get("/{name}/stats", summary="Get project statistics")
+@router.get("/{trip_id}/stats", summary="Get project statistics")
 def get_project_stats(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
     tags: Optional[List[str]] = Query(default=None),
-    owner: OwnerParam = None,
 ):
     """Return project statistics, optionally filtered to days with matching tags."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project_id = row.id
 
         if tags:
@@ -554,7 +548,7 @@ def get_project_stats(
         # Unfiltered: use cached stats
         if row.stats_json is None:
             _repo.compute_and_cache_stats(sess, project_id)
-            row = resolve_project(sess, user_info_id, name, owner)
+            row = resolve_trip(sess, user_info_id, trip_id)
         stats = json.loads(row.stats_json or "{}")
 
         # Always derive tag_options live from day_meta_json so they are never
@@ -571,17 +565,17 @@ class ProjectUpdateRequest(BaseModel):
     trip_end: Optional[str] = None    # "YYYY-MM-DD" or None to clear
 
 
-@router.put("/{name}", response_model=ProjectUpdatedOut, summary="Update project name or dates")
+@router.put("/{trip_id}", response_model=ProjectUpdatedOut, summary="Update project name or dates")
 def update_project(
-    name: str,
+    trip_id: str,
     body: ProjectUpdateRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
+        name = row.name
 
         # Rename if requested — co-owner+; editors may still update trip dates
         if body.new_name is not None:
@@ -800,13 +794,12 @@ def _served_day_meta(day_meta: dict) -> dict:
     return ProjectIO.to_dict(project)["day_meta"]
 
 
-@router.patch("/{name}/day-meta", summary="Set or delete individual days' metadata")
+@router.patch("/{trip_id}/day-meta", summary="Set or delete individual days' metadata")
 def patch_day_meta(
-    name: str,
+    trip_id: str,
     body: DayMetaPatchRequest,
     background_tasks: BackgroundTasks,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Merge day metadata per day (issue #397) and return the merged map.
 
@@ -831,7 +824,7 @@ def patch_day_meta(
     delete = set(body.delete)
     for attempt in range(DEFAULT_ATTEMPTS):
         with get_session() as sess:
-            row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+            row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
             project_id = row.id
             expected = row.lock_version
             stored_json = row.day_meta_json
@@ -876,8 +869,8 @@ def patch_day_meta(
                 check_and_bump_lock_version(sess, row.id, expected)
             except StaleWriteError:
                 if attempt == DEFAULT_ATTEMPTS - 1:
-                    _log.warning("patch_day_meta gave up on project=%r after %d attempts",
-                                 name, DEFAULT_ATTEMPTS)
+                    _log.warning("patch_day_meta gave up on trip_id=%r after %d attempts",
+                                 trip_id, DEFAULT_ATTEMPTS)
                     raise
             else:
                 sess.add(row)
@@ -889,9 +882,9 @@ def patch_day_meta(
     return {"day_meta": _served_day_meta(merged)}
 
 
-@router.put("/{name}/day-meta", summary="Retired: answers 426 Upgrade Required")
+@router.put("/{trip_id}/day-meta", summary="Retired: answers 426 Upgrade Required")
 def update_day_meta(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
     """The whole-map write, retired for ``PATCH /day-meta`` (issue #397).
@@ -916,15 +909,14 @@ def _get_sync_meta(sess, project_id: int) -> DBProjectSyncMeta:
     return row
 
 
-@router.get("/{name}/sync-meta", response_model=SyncMetaOut, summary="Get sync configuration")
+@router.get("/{trip_id}/sync-meta", response_model=SyncMetaOut, summary="Get sync configuration")
 def get_sync_meta(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ) -> dict:
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        proj = resolve_project(sess, user_info_id, name, owner)
+        proj = resolve_trip(sess, user_info_id, trip_id)
         meta = _get_sync_meta(sess, proj.id)
     return {
         "auto_sync_enabled": meta.auto_sync_enabled,
@@ -948,17 +940,16 @@ class TrackStyleUpdateRequest(BaseModel):
     type_styles: Optional[Dict[str, Dict[str, Any]]] = None
 
 
-@router.put("/{name}/track-style", status_code=status.HTTP_204_NO_CONTENT,
+@router.put("/{trip_id}/track-style", status_code=status.HTTP_204_NO_CONTENT,
             summary="Update track style")
 def update_track_style(
-    name: str,
+    trip_id: str,
     body: TrackStyleUpdateRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ) -> None:
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         if body.track_color is not None:
             row.track_color = body.track_color
         if 'track_secondary_color' in body.model_fields_set:
@@ -987,17 +978,16 @@ class LanguagesUpdateRequest(BaseModel):
     languages: List[str]  # ISO 639-1 codes, e.g. ["fr", "de"]
 
 
-@router.put("/{name}/languages", status_code=status.HTTP_204_NO_CONTENT,
+@router.put("/{trip_id}/languages", status_code=status.HTTP_204_NO_CONTENT,
             summary="Update translation languages")
 def update_languages(
-    name: str,
+    trip_id: str,
     body: LanguagesUpdateRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ) -> None:
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         row.languages_json = json.dumps(body.languages)
         row.updated_at = time.time()
         project_id = row.id
@@ -1014,16 +1004,15 @@ class SyncMetaUpdateRequest(BaseModel):
     last_ps_sync_at: Optional[float] = None
 
 
-@router.put("/{name}/sync-meta", response_model=SyncMetaOut, summary="Update sync configuration")
+@router.put("/{trip_id}/sync-meta", response_model=SyncMetaOut, summary="Update sync configuration")
 def update_sync_meta(
-    name: str,
+    trip_id: str,
     body: SyncMetaUpdateRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ) -> dict:
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        proj = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        proj = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         meta = _get_sync_meta(sess, proj.id)
         if meta.project_id != proj.id:
             meta.project_id = proj.id
@@ -1049,17 +1038,16 @@ def update_sync_meta(
     return result
 
 
-@router.get("/{name}/sync/check", summary="Check for new activities to sync")
+@router.get("/{trip_id}/sync/check", summary="Check for new activities to sync")
 def sync_check(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ) -> dict:
     """Return new Strava activities and Polarsteps steps not yet in this project."""
     user_info_id = int(current_user["sub"])
 
     with get_session() as sess:
-        proj = resolve_project(sess, user_info_id, name, owner)
+        proj = resolve_trip(sess, user_info_id, trip_id)
         meta = _get_sync_meta(sess, proj.id)
 
         if not meta.auto_sync_enabled:
@@ -1146,15 +1134,14 @@ def sync_check(
     return {"strava": strava_results, "polarsteps": ps_results}
 
 
-@router.delete("/{name}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a project")
+@router.delete("/{trip_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a project")
 def delete_project(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="owner")
         project_id = row.id
         # Read before the row goes: the share module caches the trip per token
         # for up to 60s, and those entries are dropped after the commit.
