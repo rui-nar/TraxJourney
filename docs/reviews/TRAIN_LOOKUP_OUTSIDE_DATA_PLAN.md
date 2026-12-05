@@ -50,3 +50,32 @@ review stops here (§6).
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Integrated review — round 1 — 2026-12-05, reviewed at fa6b4e27 (298af3fe..fa6b4e27)
+
+No findings, so no triage, and the review stops here (§6).
+
+Envelope question raised: a date **after the end** of Transitous's data
+(a train entered for a trip months ahead) gets an empty forward board, so no
+probe runs (`scan.first_after is None`) and `route_error` still says "not
+found departing": the same wrong-cause report as #669, on the other side of
+the data range. The plan maps an empty forward board to "not found" (R1-1).
+Owner decision: pending.
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Detect and report a date before the timetable data | Sonnet | — | 1 | — | yes | — |
+
+Notes:
+- U1 was built in an earlier session whose implementer ended before reporting;
+  the work was found uncommitted in `E:/Dev/TraxJourney-669-u1` and verified on
+  its own diff (pass), then committed as c3f920be.
+- Integration: `test_every_plan_is_in_the_index` failed on the base because
+  the plan was not in `docs/plans/README.md`; fixed by the orchestrator in
+  fa6b4e27 (index row only).
+- Full suite (verifier, 2026-12-05): 7499 passed, 39 skipped. Osmium-importing
+  rail tests could not be collected locally (Smart App Control blocks the
+  DLL) and were left to CI. Four poster tests failed on a full disk (E: at
+  100%) and passed once space was recovered.
