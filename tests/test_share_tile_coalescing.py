@@ -54,10 +54,11 @@ def env(tmp_path, monkeypatch):
             start_latlng_json=json.dumps(list(_LINE_BEFORE[0])),
             end_latlng_json=json.dumps(list(_LINE_BEFORE[-1])),
         ))
-        sess.add(DBProjectItem(project_id=project.id, position=0,
+        pid = project.id
+        sess.add(DBProjectItem(project_id=pid, position=0,
                                item_type="activity", activity_id=111))
         sess.commit()
-    return engine, uid
+    return engine, pid
 
 
 def _mutate(engine, line) -> None:
@@ -75,7 +76,7 @@ def test_burst_of_mutations_coalesces_into_one_final_render(env, monkeypatch):
     carry the older snapshot; with it, N calls arriving during an in-flight render
     collapse to exactly one rerun, which reads after the final commit.
     """
-    engine, uid = env
+    engine, pid = env
     rendered: list[list] = []
     started = threading.Event()
     release = threading.Event()
@@ -90,14 +91,14 @@ def test_burst_of_mutations_coalesces_into_one_final_render(env, monkeypatch):
     monkeypatch.setattr(share_mod, "invalidate_share_cache", lambda token: None)
 
     worker = threading.Thread(
-        target=shared_module._refresh_share_tiles, args=(uid, "Trip"))
+        target=shared_module._refresh_share_tiles, args=(pid,))
     worker.start()
     assert started.wait(5), "first tile render never started"
 
     # The newest state commits while the first (now stale) render is still in flight.
     _mutate(engine, _LINE_AFTER)
     for _ in range(5):
-        shared_module._refresh_share_tiles(uid, "Trip")
+        shared_module._refresh_share_tiles(pid)
 
     release.set()
     worker.join(10)
@@ -112,13 +113,13 @@ def test_burst_of_mutations_coalesces_into_one_final_render(env, monkeypatch):
 
 def test_single_refresh_still_renders(env, monkeypatch):
     """The coalescing wrapper must not swallow an uncontended refresh."""
-    engine, uid = env
+    engine, pid = env
     rendered: list[tuple] = []
     monkeypatch.setattr(tile_renderer, "refresh_tile_cache",
                         lambda token, build: rendered.append((token, build())))
     monkeypatch.setattr(share_mod, "invalidate_share_cache", lambda token: None)
 
-    shared_module._refresh_share_tiles(uid, "Trip")
+    shared_module._refresh_share_tiles(pid)
 
     assert len(rendered) == 1
     token, features = rendered[0]

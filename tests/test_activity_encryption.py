@@ -21,7 +21,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import models.db as db_module
 from api.deps import get_current_user
@@ -53,6 +53,12 @@ _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02)]
 # ---------------------------------------------------------------------------
 # 1. Shared helper
 # ---------------------------------------------------------------------------
+
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
 
 class TestIsEncryptedEnvelope:
     def test_plaintext_is_not_envelope(self):
@@ -166,9 +172,9 @@ class TestSaveActivityGuard:
         self._trip_holding_111(engine, uid, repo)
         fresh = _make_activity(id=111, name="Renamed On Strava", kudos_count=42)
         with Session(engine) as sess:
-            project = repo.get_project(sess, uid, "Trip")
+            project = repo.get_project(sess, _trip_pk(sess, uid, "Trip"))
             project.activities = [fresh]
-            repo.save_project(sess, uid, project)
+            repo.save_project(sess, _trip_pk(sess, uid, "Trip"), project)
         with Session(engine) as sess:
             row = sess.get(DBActivity, 111)
             assert row.name == _ENC_NAME
@@ -178,9 +184,9 @@ class TestSaveActivityGuard:
         self._trip_holding_111(engine, uid, repo)
         fresh = _make_activity(id=111, summary_polyline="freshencodedpolyline")
         with Session(engine) as sess:
-            project = repo.get_project(sess, uid, "Trip")
+            project = repo.get_project(sess, _trip_pk(sess, uid, "Trip"))
             project.activities = [fresh]
-            repo.save_project(sess, uid, project)
+            repo.save_project(sess, _trip_pk(sess, uid, "Trip"), project)
         with Session(engine) as sess:
             row = sess.get(DBActivity, 111)
             assert row.summary_polyline == _ENC_POLY

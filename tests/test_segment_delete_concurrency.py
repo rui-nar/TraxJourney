@@ -42,6 +42,12 @@ from src.project.project_repo import ProjectRepo
 _repo = ProjectRepo()
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 def _segment_body(**overrides) -> dict:
     body = {
         "segment_type": "flight",
@@ -101,7 +107,7 @@ def _positions(engine, project_id) -> list[int]:
 
 def _segment_ids(engine, uid) -> list[str]:
     with Session(engine) as sess:
-        project = _repo.get_project(sess, uid, "My Trip")
+        project = _repo.get_project(sess, _trip_pk(sess, uid, "My Trip"))
     return [i.segment.id for i in project.items if i.item_type == "segment"]
 
 
@@ -125,20 +131,20 @@ class TestConcurrentDeletes:
         fired = {"n": 0}
         real_get_project = ProjectRepo.get_project
 
-        def _sibling_deletes_first(self, sess, user_id, name, **kw):
-            project = real_get_project(self, sess, user_id, name, **kw)
+        def _sibling_deletes_first(self, sess, project_id, **kw):
+            project = real_get_project(self, sess, project_id, **kw)
             if fired["n"] == 0:
                 # The other in-flight DELETE finishes here — after this request
                 # captured its lock_version, before it writes.
                 fired["n"] += 1
                 with Session(engine) as other:
-                    theirs = real_get_project(self, other, user_id, name)
+                    theirs = real_get_project(self, other, project_id)
                     theirs.items = [
                         i for i in theirs.items
                         if not (i.item_type == "segment" and i.segment
                                 and i.segment.id == sibling_id)
                     ]
-                    self.save_project(other, user_id, theirs, check_version=True)
+                    self.save_project(other, project_id, theirs, check_version=True)
             return project
 
         monkeypatch.setattr(ProjectRepo, "get_project", _sibling_deletes_first)
@@ -245,7 +251,7 @@ class TestPositionGap:
             assert resp.status_code == 201, resp.text
 
             with Session(engine) as sess:
-                project = _repo.get_project(sess, uid, "My Trip")
+                project = _repo.get_project(sess, _trip_pk(sess, uid, "My Trip"))
             types = [i.item_type for i in project.items]
             assert types[expected_at] == "encounter", types
 

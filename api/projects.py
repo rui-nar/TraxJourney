@@ -224,13 +224,15 @@ def create_project(
     user_info_id = int(current_user["sub"])
     name = body.name.strip() or "My Trip"
     with get_session() as sess:
-        if _repo.project_exists(sess, user_info_id, name):
+        if _repo.name_taken(sess, user_info_id, name):
             raise _name_taken(name)
         # Plan limit (issue #121) — raises QuotaExceeded → 402. No-op unless the
         # deployment sells plans *and* has quota enforcement switched on.
         ensure_project_quota(sess, user_info_id)
         try:
-            _repo.create_project(sess, user_info_id, name)
+            # The id of the row written, not a lookup by name after the
+            # commit, which a rename in between would defeat (U1R1-1).
+            trip_id = _repo.create_project(sess, user_info_id, name)
         except IntegrityError as exc:
             # A concurrent request took the name after the check above
             # (issue #467); the unique index refused this insert.
@@ -238,12 +240,6 @@ def create_project(
             if not _is_name_clash(exc):
                 raise
             raise _name_taken(name) from None
-        trip_id = sess.exec(
-            select(DBProject.public_id).where(
-                DBProject.user_info_id == user_info_id,
-                DBProject.name == name,
-            )
-        ).one()
     return {"trip_id": trip_id, "name": name, "filename": name + ProjectIO.EXTENSION}
 
 
@@ -267,14 +263,14 @@ def get_project(
     t0 = time.time()
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner)
-        owner_id = row.user_info_id
-        cache_key = details_cache_key(owner_id, name, user_info_id)
+        project_id = row.id
+        cache_key = details_cache_key(project_id, user_info_id)
         cached = project_cache_get(cache_key)
         if cached is not None:
             return _gzip_response(cached, "HIT")
 
-        gen = project_cache_generation(owner_id, name)  # before the read, so a bust wins
-        data = build_details_payload(sess, row, name, user_info_id)
+        gen = project_cache_generation(project_id)  # before the read, so a bust wins
+        data = build_details_payload(sess, row, user_info_id)
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     t1 = time.time()
@@ -312,20 +308,20 @@ def get_project_elevation(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner)
-        owner_id = row.user_info_id
+        project_id = row.id
 
-        cache_key = (owner_id, name, "elevation")
+        cache_key = (project_id, "elevation")
         cached = project_cache_get(cache_key)
         if cached is not None:
             return _gzip_response(cached, "HIT")
 
-        gen = project_cache_generation(owner_id, name)
+        gen = project_cache_generation(project_id)
         # journal_user_id scopes journal items to the caller, as every other
         # read-only serialising path does. Without it this materialises every
         # member's journal to serialise elevation — needless work on an
         # endpoint whose whole purpose is spending less memory (#209, #276).
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             journal_user_id=user_info_id,
         )
     if project is None:
@@ -356,14 +352,14 @@ def get_project_meta(
     t0 = time.time()
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner)
-        owner_id = row.user_info_id
-        cache_key = meta_cache_key(owner_id, name, user_info_id)
+        project_id = row.id
+        cache_key = meta_cache_key(project_id, user_info_id)
         cached = project_cache_get(cache_key)
         if cached is not None:
             return _gzip_response(cached, "HIT")
 
-        gen = project_cache_generation(owner_id, name)  # before the read, so a bust wins
-        data = build_meta_payload(sess, row, name, user_info_id)
+        gen = project_cache_generation(project_id)  # before the read, so a bust wins
+        data = build_meta_payload(sess, row, user_info_id)
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     t1 = time.time()
@@ -546,18 +542,18 @@ def get_project_stats(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner)
-        owner_id = row.user_info_id
+        project_id = row.id
 
         if tags:
             # Tag-filtered request: compute on-demand (bypass cache)
-            project = _repo.get_project(sess, owner_id, name)
+            project = _repo.get_project(sess, project_id)
             if project is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
             return _compute_stats(project, tag_filter=tags)
 
         # Unfiltered: use cached stats
         if row.stats_json is None:
-            _repo.compute_and_cache_stats(sess, owner_id, name)
+            _repo.compute_and_cache_stats(sess, project_id)
             row = resolve_project(sess, user_info_id, name, owner)
         stats = json.loads(row.stats_json or "{}")
 
@@ -593,7 +589,7 @@ def update_project(
             new_name = body.new_name.strip()
             if not new_name:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Name cannot be empty")
-            if new_name != name and _repo.project_exists(sess, owner_id, new_name):
+            if new_name != name and _repo.name_taken(sess, owner_id, new_name):
                 raise _name_taken(new_name)
             row.name = new_name
             try:
@@ -625,7 +621,8 @@ def update_project(
         if 'trip_end' in body.model_fields_set:
             row.trip_end = body.trip_end or None
 
-        bump_lock_version(sess, row.id)
+        project_id = row.id
+        bump_lock_version(sess, project_id)
         sess.add(row)
         sess.commit()
         result_trip_id = row.public_id
@@ -634,17 +631,13 @@ def update_project(
         # Read inside the session, used after it: the share module caches the
         # project object per token, and that copy carries the old name.
         share_tokens = [t for t in (row.share_token, row.share_token_no_memories) if t]
-    # Both names: cache entries are keyed by project name, so a rename would
-    # otherwise strand the old name's payload for whoever still asks for it.
-    bust_project_cache(owner_id, name)
+    # Cache entries are keyed by the trip's row id (#681, D7), which a rename
+    # keeps: one bust covers the payloads that carry the name.
+    bust_project_cache(project_id)
     if result_name != name:
-        bust_project_cache(owner_id, result_name)
         # The share module's per-token project cache still holds the old name
-        # for up to 60s, and the share geo routes resolve a project by
-        # (owner, name) — so a shared link would 404 on the zoom-simplified
-        # endpoint until that expired, and any level it did build would be
-        # keyed under a name no later bust will ever target (issue #321).
-        # Mirrors what the revoke paths in api/project_shares.py already do.
+        # for up to 60s. Mirrors what the revoke paths in
+        # api/project_shares.py already do.
         from api.share import invalidate_share_cache
         for token in share_tokens:
             invalidate_share_cache(token)
@@ -839,7 +832,7 @@ def patch_day_meta(
     for attempt in range(DEFAULT_ATTEMPTS):
         with get_session() as sess:
             row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-            owner_id = row.user_info_id
+            project_id = row.id
             expected = row.lock_version
             stored_json = row.day_meta_json
             # A fresh copy per attempt: the counter merge writes the stored
@@ -891,8 +884,8 @@ def patch_day_meta(
                 sess.commit()
                 break
         time.sleep(_backoff(attempt))
-    bust_project_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
+    bust_project_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
     return {"day_meta": _served_day_meta(merged)}
 
 
@@ -983,11 +976,11 @@ def update_track_style(
         if body.type_styles is not None:
             row.type_styles_json = json.dumps(body.type_styles)
         row.updated_at = time.time()
-        bump_lock_version(sess, row.id)
+        project_id = row.id
+        bump_lock_version(sess, project_id)
         sess.add(row)
-        owner_id = row.user_info_id
         sess.commit()
-    bust_project_cache(owner_id, name)
+    bust_project_cache(project_id)
 
 
 class LanguagesUpdateRequest(BaseModel):
@@ -1007,11 +1000,11 @@ def update_languages(
         row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
         row.languages_json = json.dumps(body.languages)
         row.updated_at = time.time()
-        bump_lock_version(sess, row.id)
+        project_id = row.id
+        bump_lock_version(sess, project_id)
         sess.add(row)
-        owner_id = row.user_info_id
         sess.commit()
-    bust_project_cache(owner_id, name)
+    bust_project_cache(project_id)
 
 
 class SyncMetaUpdateRequest(BaseModel):
@@ -1162,25 +1155,32 @@ def delete_project(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner, min_role="owner")
-        owner_id = row.user_info_id
+        project_id = row.id
+        # Read before the row goes: the share module caches the trip per token
+        # for up to 60s, and those entries are dropped after the commit.
+        share_tokens = [t for t in (row.share_token, row.share_token_no_memories) if t]
         # The trip's activity rows go with it, whatever they came from and
         # whoever added them: a row belongs to the one trip holding it (#592,
         # plan Decision 9). With them, their prepared geometry and any split
         # ancestor only they still name.
         held = sess.exec(select(DBProjectItem.activity_id).where(
-            DBProjectItem.project_id == row.id,
+            DBProjectItem.project_id == project_id,
             DBProjectItem.activity_id.is_not(None),
         )).all()
-        found = _repo.delete_project(sess, owner_id, name)
-        renamed = []
+        found = _repo.delete_project(sess, project_id)
+        renamed_ids = []
         if found:
             renamed_ids = _repo.delete_unreferenced_activities(sess, held)
             sess.commit()
-            renamed = sess.exec(select(DBProject.user_info_id, DBProject.name).where(
-                DBProject.id.in_(renamed_ids))).all() if renamed_ids else []
-    bust_project_cache(owner_id, name)
+    bust_project_cache(project_id)
+    if found:
+        # A deleted trip's share link answers 404 at once, not after the
+        # share cache expires. Mirrors the rename path above.
+        from api.share import invalidate_share_cache
+        for token in share_tokens:
+            invalidate_share_cache(token)
     # Another trip holding the surviving pieces shows them renumbered.
-    for other_owner, other_name in renamed:
-        bust_project_cache(other_owner, other_name)
+    for other_id in renamed_ids:
+        bust_project_cache(other_id)
     if not found:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")

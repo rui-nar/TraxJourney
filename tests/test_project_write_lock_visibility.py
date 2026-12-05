@@ -44,6 +44,12 @@ from src.project.project_repo import ProjectRepo, bump_lock_version
 from src.project.repo_core import StaleWriteError
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     # File-backed: these tests need two sessions to be genuinely independent
@@ -113,7 +119,7 @@ def test_a_structural_save_cannot_resurrect_a_deleted_item(env):
     repo = ProjectRepo()
     with Session(engine) as sess:
         # A structural writer loads the project — snapshot still holds the item.
-        stale = repo.get_project(sess, ids["owner"], "Trip")
+        stale = repo.get_project(sess, _trip_pk(sess, ids["owner"], "Trip"))
         assert stale is not None
 
         r = client.delete(f"/api/journal/{journal_id}")
@@ -122,7 +128,7 @@ def test_a_structural_save_cannot_resurrect_a_deleted_item(env):
         # Its compare-and-swap must now fail rather than rewrite the item list
         # from the snapshot and re-create the row.
         with pytest.raises(StaleWriteError):
-            repo.save_project(sess, ids["owner"], stale, check_version=True)
+            repo.save_project(sess, _trip_pk(sess, ids["owner"], "Trip"), stale, check_version=True)
 
     with Session(engine) as sess:
         rows = sess.exec(
@@ -145,7 +151,7 @@ def test_a_blind_save_adds_to_a_concurrent_bump_instead_of_erasing_it(env):
         # to be right — which is why this bug survived: it is invisible unless
         # the caller looks like a real caller.
         row = sess.exec(select(DBProject).where(DBProject.name == "Trip")).one()
-        project = repo.get_project(sess, ids["owner"], "Trip")
+        project = repo.get_project(sess, _trip_pk(sess, ids["owner"], "Trip"))
         assert project is not None
         before = row.lock_version
 
@@ -155,7 +161,7 @@ def test_a_blind_save_adds_to_a_concurrent_bump_instead_of_erasing_it(env):
             other.commit()
         assert _lock_version(engine) == before + 1
 
-        repo.save_project(sess, ids["owner"], project)   # blind mode
+        repo.save_project(sess, _trip_pk(sess, ids["owner"], "Trip"), project)   # blind mode
         sess.commit()
 
     assert _lock_version(engine) == before + 2, (

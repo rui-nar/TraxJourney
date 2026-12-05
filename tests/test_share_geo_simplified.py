@@ -166,6 +166,12 @@ def _by_kind(resp, kind: str) -> list[dict]:
     return [f for f in _features(resp) if f["properties"].get("type") == kind]
 
 
+def _pid(engine, uid) -> int:
+    """The row id of *uid*'s one trip: caches are keyed by it (#681, D7)."""
+    with Session(engine) as sess:
+        return sess.exec(select(DBProject.id).where(DBProject.user_info_id == uid)).one()
+
+
 def _mutate(engine, uid, offset: float) -> None:
     """Move the activity's track, exactly as a mutating route would.
 
@@ -181,7 +187,7 @@ def _mutate(engine, uid, offset: float) -> None:
         sess.add(act)
         store_prepared_geometry(sess, act)
         sess.commit()
-    bust_geo_cache(uid, "Trip")
+    bust_geo_cache(_pid(engine, uid))
 
 
 # ── the pre-step: one builder, or one cache key is a lie ─────────────────────
@@ -460,7 +466,7 @@ def test_a_renamed_project_is_still_bustable_for_shared_viewers(env):
     before = _coords(_simplified(client, 10))
 
     _mutate(engine, uid, 5.0)
-    bust_geo_cache(uid, "Trip Renamed")
+    bust_geo_cache(_pid(engine, uid))
     after = _simplified(client, 10)
     assert after.status_code == 200
     assert _coords(after) == before  # same shape, moved
@@ -489,3 +495,57 @@ def test_the_share_and_owner_low_res_payloads_are_one_builder(env):
     owner = client.get("/api/geo/project/low-res?name=Trip").json()
 
     assert shared == owner
+
+
+# ── a deleted trip's link stops at once (#681, U3R1-1) ───────────────────────
+
+def test_a_deleted_trip_link_answers_404_at_once(env):
+    """The share module caches the trip per token for 60 s, keyed to its row
+    id. Deleting the trip must drop that entry: until it expired, the link
+    still answered, and once another trip reused the id, served that one."""
+    client, _uid, _engine = env
+    # Warm the per-token caches for both tokens, through each route.
+    for token in (TOKEN, TOKEN_NO_MEM):
+        assert client.get(f"/api/share/{token}/meta").status_code == 200
+        assert _simplified(client, 10, token=token).status_code == 200
+
+    assert client.delete("/api/projects/Trip").status_code == 204
+
+    for token in (TOKEN, TOKEN_NO_MEM):
+        assert _simplified(client, 10, token=token).status_code == 404
+        assert client.get(f"/api/share/{token}/meta").status_code == 404
+
+
+# ── a load that straddles an invalidation is not cached (#681, U3R2-2) ───────
+
+@pytest.mark.parametrize("resolve, cache, load", [
+    ("_get_project_and_type", "_project_cache", "get_project_by_id"),
+    ("_get_meta_project_and_type", "_project_meta_cache", "get_project_by_id_meta"),
+])
+def test_a_load_invalidated_before_its_set_is_not_cached(
+        env, monkeypatch, caplog, resolve, cache, load):
+    """The trip is deleted (and the token invalidated) while a share request
+    is loading it: storing that load would serve the deleted trip for 60 s."""
+    _client, _uid, engine = env
+    real = getattr(share_mod._repo, load)
+
+    def _load_then_invalidate(sess, project_id):
+        project = real(sess, project_id)
+        share_mod.invalidate_share_cache(TOKEN)
+        return project
+
+    monkeypatch.setattr(share_mod._repo, load, _load_then_invalidate)
+    with caplog.at_level("WARNING", logger="api.share"):
+        result = getattr(share_mod, resolve)(TOKEN)
+
+    assert result[2] == _pid(engine, _uid)
+    assert getattr(share_mod, cache).get(TOKEN) is None
+    warnings = [r for r in caplog.records
+                if "share cache filled after invalidation" in r.getMessage()]
+    assert len(warnings) == 1
+    assert TOKEN not in warnings[0].getMessage()  # a prefix only
+
+    # The next load, begun after the invalidation, is cached again.
+    monkeypatch.setattr(share_mod._repo, load, real)
+    getattr(share_mod, resolve)(TOKEN)
+    assert getattr(share_mod, cache).get(TOKEN) is not None

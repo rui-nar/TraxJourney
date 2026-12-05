@@ -837,12 +837,12 @@ def strava_sync(
     # trip and by far the widest window in the app, was silently overwritten
     # with pre-request values. Mirrors the bulk import in api/activities.py.
     project = _project_repo.save_project_with_retry(
-        owner_id, name, _add, activity_user_id=user_info_id,
+        project_row_id, _add, activity_user_id=user_info_id,
     )
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     added = added_holder["added"]
 
     if added > 0:
-        bust_geo_cache(owner_id, name)
+        bust_geo_cache(project_row_id)
     return {"added": added, "total": len(project.activities)}

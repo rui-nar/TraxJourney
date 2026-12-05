@@ -507,7 +507,8 @@ def test_a_replace_busts_the_projects_cached_payloads(env, monkeypatch, kind):
 
     _replace(ids, kind, _image_bytes(shade=50))
 
-    assert busted == [(ids["user"], "My Trip")]
+    # The trip's cache key: its row id (#681).
+    assert busted == [ids["project"]]
 
 
 @pytest.mark.parametrize("kind", ["memory", "journal"])

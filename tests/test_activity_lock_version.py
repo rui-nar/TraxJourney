@@ -158,7 +158,7 @@ class TestLockVersionBump:
             activities_mod, "_strava_client_for_user", lambda _uid: _FakeClient())
 
         before = _lock_version(engine)
-        activities_mod._enrich_activities_background([111], 1, 1, "My Trip")
+        activities_mod._enrich_activities_background([111], 1, 1)
         assert _lock_version(engine) == before + 1
 
     def test_background_enrichment_without_writes_does_not_bump(self, env, monkeypatch):
@@ -171,7 +171,7 @@ class TestLockVersionBump:
             activities_mod, "_strava_client_for_user", lambda _uid: None)
 
         before = _lock_version(engine)
-        activities_mod._enrich_activities_background([111], 1, 1, "My Trip")
+        activities_mod._enrich_activities_background([111], 1, 1)
         assert _lock_version(engine) == before
 
 

@@ -175,7 +175,7 @@ def test_a_resolve_verdict_is_served_past_the_caches(env, payload):
         _repo.update_segment_fields(sess, pid, "resolved", {
             "route_status": "resolved", "route_polyline": _NEW_ROUTE})
         sess.commit()
-    bust_geo_cache(uid, "Trip")
+    bust_geo_cache(pid)
 
     segs = _segments(fetch(client))
     assert segs["pending"]["route_status"] == "resolved"

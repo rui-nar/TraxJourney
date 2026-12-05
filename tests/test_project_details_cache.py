@@ -135,7 +135,9 @@ def test_mutating_the_activity_and_busting_manually_is_reflected(env):
         act.summary_polyline = polyline_lib.encode(_LINE_AFTER)
         sess.add(act)
         sess.commit()
-    bust_project_cache(uid, "Trip")
+    with Session(engine) as sess:
+        pid = sess.exec(select(DBProject.id)).one()
+    bust_project_cache(pid)
 
     resp = client.get("/api/projects/Trip")
     assert resp.headers["x-cache"] == "MISS"

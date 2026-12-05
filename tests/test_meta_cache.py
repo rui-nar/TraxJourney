@@ -19,7 +19,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import api.project_shared as shared_mod
 import models.db as db_module
@@ -215,8 +215,10 @@ def test_losing_membership_invalidates_the_cached_role(env):
 def test_warming_makes_the_owners_next_load_a_hit(env):
     """warm_meta_cache runs after a mutation's background work, so reopening a
     just-edited trip is a HIT instead of the cold load that timed out."""
-    client, owner_id, *_ = env
-    warm_meta_cache(owner_id, "Trip")
+    client, *_rest, engine = env
+    with Session(engine) as sess:
+        pid = sess.exec(select(DBProject.id)).one()
+    warm_meta_cache(pid)
     assert _meta(client).headers["x-cache"] == "HIT"
 
 
@@ -235,7 +237,7 @@ def test_a_read_racing_a_mutation_does_not_refill_the_cache(env, monkeypatch):
             sess.commit()
         from api.geo import bust_geo_cache
 
-        bust_geo_cache(owner_id, "Trip")
+        bust_geo_cache(1)
         return orig_gzip(payload)
 
     monkeypatch.setattr(shared_mod, "gzip_json", _mutate_then_gzip)

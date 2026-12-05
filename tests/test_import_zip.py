@@ -144,6 +144,13 @@ def _trip_id(engine, uid, name) -> str:
             DBProject.user_info_id == uid, DBProject.name == name)).one()
 
 
+def _trip_pk(engine, uid, name) -> int:
+    """The row id of *uid*'s trip *name*: caches are keyed by it (#681)."""
+    with Session(engine) as sess:
+        return sess.exec(select(DBProject.id).where(
+            DBProject.user_info_id == uid, DBProject.name == name)).one()
+
+
 def _names(engine, uid) -> set[str]:
     with Session(engine) as sess:
         return set(sess.exec(select(DBProject.name).where(DBProject.user_info_id == uid)))
@@ -464,6 +471,7 @@ def test_a_replace_renamed_after_its_commit_still_places_its_photos(env, monkeyp
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         assert _import_traxj(client, "Alps", zf.read(f"Alps{ProjectIO.EXTENSION}")).status_code == 201
     kept_trip_id = _trip_id(engine, ids["other"], "Alps")
+    kept_pk = _trip_pk(engine, ids["other"], "Alps")
     busts = _after_commit(monkeypatch, "replace_project",
                           lambda: _rename(engine, ids["other"], "Alps", "Pyrenees"))
 
@@ -474,7 +482,8 @@ def test_a_replace_renamed_after_its_commit_still_places_its_photos(env, monkeyp
     m, j = _rows(engine, ids["other"], "Pyrenees")
     _placed(data, ids["other"], "memories", m.id, mem)
     _placed(data, ids["other"], "journal", j.id, jnl)
-    assert busts == [(ids["other"], "Alps")]
+    # By the trip's row id (#681), which the rename kept.
+    assert busts == [(kept_pk,)]
     assert _staging_dirs(data) == []
 
 
@@ -488,12 +497,13 @@ def test_a_new_trip_renamed_after_its_commit_still_places_its_photos(env, monkey
     r = _import_zip(client, "Alps.zip", archive)
 
     assert r.status_code == 201, r.text
-    # No trip of that name any more: the id is unknown, not a wrong one.
-    assert r.json() == {"trip_id": None, "name": "Alps", "outcome": "created"}
+    # The id of the row written, which a rename keeps (#681, U3).
+    assert r.json() == {"trip_id": _trip_id(engine, ids["other"], "Pyrenees"),
+                        "name": "Alps", "outcome": "created"}
     m, j = _rows(engine, ids["other"], "Pyrenees")
     _placed(data, ids["other"], "memories", m.id, mem)
     _placed(data, ids["other"], "journal", j.id, jnl)
-    assert busts == [(ids["other"], "Alps")]
+    assert busts == [(_trip_pk(engine, ids["other"], "Pyrenees"),)]
     assert _staging_dirs(data) == []
 
 
@@ -502,17 +512,23 @@ def test_a_new_trip_deleted_after_its_commit_answers_without_failing(env, monkey
     archive, *_ = _source(client, act_as)
     act_as("other")
 
+    deleted = {}
+
     def _delete():
         with Session(engine) as sess:
-            assert transfer_mod._repo.delete_project(sess, ids["other"], "Alps")
+            row = sess.exec(select(DBProject).where(
+                DBProject.user_info_id == ids["other"], DBProject.name == "Alps")).one()
+            deleted.update(pk=row.id, trip_id=row.public_id)
+            assert transfer_mod._repo.delete_project(sess, row.id)
 
     busts = _after_commit(monkeypatch, "import_project", _delete)
 
     r = _import_zip(client, "Alps.zip", archive)
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"trip_id": None, "name": "Alps", "outcome": "created"}
-    assert busts == [(ids["other"], "Alps")]
+    # The id of the row written, captured before its commit (#681, U3).
+    assert r.json() == {"trip_id": deleted["trip_id"], "name": "Alps", "outcome": "created"}
+    assert busts == [(deleted["pk"],)]
     assert _staging_dirs(data) == []
 
 

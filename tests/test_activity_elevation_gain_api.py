@@ -88,15 +88,16 @@ def env(monkeypatch):
 
     calls = []
     monkeypatch.setattr(activities_mod, "bust_geo_cache",
-                        lambda owner, name: calls.append(("geo", owner, name)))
+                        lambda project_id: calls.append(("geo", project_id)))
     monkeypatch.setattr(activities_mod, "queue_stats_refresh",
-                        lambda bt, owner, name: calls.append(("stats", owner, name)))
+                        lambda bt, project_id: calls.append(("stats", project_id)))
 
     caller = {"id": ids["owner"]}
     app = FastAPI()
     app.dependency_overrides[get_current_user] = lambda: {"sub": str(caller["id"])}
     app.include_router(activity_fields_router)
-    return dict(client=TestClient(app), engine=engine, ids=ids, caller=caller, calls=calls)
+    return dict(client=TestClient(app), engine=engine, ids=ids, pids=pids, caller=caller,
+                calls=calls)
 
 
 def _gain(engine, aid=111):
@@ -122,9 +123,9 @@ def test_owner_writes_the_gain_of_an_encrypted_profile(env):
     # other trip's copy of the same activity is not touched (#592).
     assert _locks(env["engine"]) == {"Trip": 8, "Other": 3, "Theirs": 5}
     assert _gain(env["engine"], 112) == 10.0
-    owner = env["ids"]["owner"]
-    assert [c for c in env["calls"] if c[0] == "stats"] == [("stats", owner, "Trip")]
-    assert [c for c in env["calls"] if c[0] == "geo"] == [("geo", owner, "Trip")]
+    trip = env["pids"]["Trip"]
+    assert [c for c in env["calls"] if c[0] == "stats"] == [("stats", trip)]
+    assert [c for c in env["calls"] if c[0] == "geo"] == [("geo", trip)]
 
 
 def test_a_flat_activity_may_be_written_zero(env):
@@ -184,8 +185,7 @@ def test_the_rows_owner_writes_it_in_another_users_trip(env):
     assert _put(env, aid=-334, total_elevation_gain=77.0).status_code == 200
     assert _gain(env["engine"], -334) == 77.0
     assert _locks(env["engine"]) == {"Trip": 7, "Other": 3, "Theirs": 6}
-    stranger = env["ids"]["stranger"]
-    assert [c for c in env["calls"] if c[0] == "stats"] == [("stats", stranger, "Theirs")]
+    assert [c for c in env["calls"] if c[0] == "stats"] == [("stats", env["pids"]["Theirs"])]
 
 
 def test_a_plaintext_profile_is_refused_as_not_encrypted(env):

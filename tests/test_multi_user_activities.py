@@ -232,9 +232,9 @@ def test_enrichment_uses_importer_client_and_owner_cache(env, monkeypatch):
     busts, warms = [], []
     monkeypatch.setattr(activities_module, "_strava_client_for_user", _factory)
     monkeypatch.setattr(activities_module, "bust_geo_cache",
-                        lambda uid, name: busts.append((uid, name)))
+                        lambda project_id: busts.append(project_id))
     monkeypatch.setattr(activities_module, "warm_geo_cache",
-                        lambda uid, name: warms.append((uid, name)))
+                        lambda project_id: warms.append(project_id))
 
     # Companion imports → enrichment must be constructed for the COMPANION.
     act_as("editor")
@@ -243,10 +243,11 @@ def test_enrichment_uses_importer_client_and_owner_cache(env, monkeypatch):
     assert r.status_code == 200, r.text
     assert factory_calls == [ids["editor"]]
 
-    # ...and the geo cache busted/warmed for the OWNER's project key.
-    assert (ids["owner"], "Trip") in busts
-    assert (ids["owner"], "Trip") in warms
-    assert all(uid == ids["owner"] for uid, _ in busts + warms)
+    # ...and the geo cache busted/warmed for the OWNER's project key: the
+    # trip's row id (#681), never anything of the companion's.
+    assert ids["project"] in busts
+    assert ids["project"] in warms
+    assert all(pid == ids["project"] for pid in busts + warms)
 
     # Owner imports next → enrichment for the OWNER. Never the wrong user.
     act_as("owner")
@@ -327,7 +328,7 @@ def test_enrichment_asks_nothing_once_the_importer_left_the_trip(env, monkeypatc
     monkeypatch.setattr(activities_module, "_strava_client_for_user",
                         lambda uid: used.append(uid) or _Streams())
 
-    activities_module._enrich_activities_background([row_id], ids["editor"], ids["owner"], "Trip")
+    activities_module._enrich_activities_background([row_id], ids["editor"], ids["project"])
 
     assert used == []
     assert _row_for(engine, 777).summary_polyline == polyline_lib.encode(_TRACK)

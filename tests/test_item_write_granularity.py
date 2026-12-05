@@ -28,6 +28,7 @@ import models.db as db_module
 from models.project_db import DBActivity, DBEncounter, DBProject, DBProjectItem
 from models.user import UserInfo
 from src.project.project_repo import ProjectRepo, StaleWriteError, bump_lock_version
+from src.project.repo_core import ProjectNotFoundError
 
 _repo = ProjectRepo()
 
@@ -121,7 +122,7 @@ class TestDirectInsertVsRewrite:
 
         # 1. A structural mutation loads its snapshot (two activity items).
         with Session(engine) as sess:
-            snapshot = _repo.get_project(sess, user_id, "Trip")
+            snapshot = _repo.get_project(sess, project_id)
         assert len(snapshot.items) == 2
 
         # 2. A concurrent request inserts an encounter item and commits.
@@ -132,7 +133,7 @@ class TestDirectInsertVsRewrite:
         #    the encounter out of existence.
         with Session(engine) as sess:
             with pytest.raises(StaleWriteError):
-                _repo.save_project(sess, user_id, snapshot, check_version=True)
+                _repo.save_project(sess, project_id, snapshot, check_version=True)
 
         assert _item_types(engine, project_id) == ["activity", "encounter", "activity"]
 
@@ -144,7 +145,7 @@ class TestDirectInsertVsRewrite:
         def _reverse(project):
             project.items.reverse()
 
-        saved = _repo.save_project_with_retry(user_id, "Trip", _reverse)
+        saved = _repo.save_project_with_retry(project_id, _reverse)
 
         assert saved is not None
         # All three items survive, in reversed order — the encounter was never lost.
@@ -152,45 +153,73 @@ class TestDirectInsertVsRewrite:
         assert [i.item_type for i in saved.items] == ["activity", "encounter", "activity"]
 
     def test_retry_helper_returns_none_for_a_missing_project(self, engine, seeded):
-        user_id, _project_id = seeded
-        assert _repo.save_project_with_retry(user_id, "No Such Trip", lambda p: None) is None
+        _user_id, project_id = seeded
+        assert _repo.save_project_with_retry(project_id + 1000, lambda p: None) is None
+
+    def test_save_never_recreates_a_deleted_trip(self, engine, seeded):
+        """save_project updates the row by id and never inserts one (#681,
+        D7): a snapshot of a trip deleted since is refused, not written back
+        as a new trip."""
+        _user_id, project_id = seeded
+        with Session(engine) as sess:
+            snapshot = _repo.get_project(sess, project_id)
+        with Session(engine) as sess:
+            assert _repo.delete_project(sess, project_id)
+
+        with Session(engine) as sess:
+            with pytest.raises(ProjectNotFoundError):
+                _repo.save_project(sess, project_id, snapshot)
+        with Session(engine) as sess:
+            assert sess.exec(select(DBProject)).all() == []
+
+    def test_retry_helper_returns_none_for_a_project_deleted_before_its_save(
+            self, engine, seeded, monkeypatch):
+        """Deleted between an attempt's load and its save: None, as for a
+        trip that was never there."""
+        _user_id, project_id = seeded
+
+        def _gone(*_a, **_kw):
+            raise ProjectNotFoundError("deleted meanwhile")
+
+        monkeypatch.setattr(ProjectRepo, "save_project", _gone)
+        assert _repo.save_project_with_retry(project_id, lambda p: None) is None
 
     def test_retry_helper_gives_up_and_raises_when_every_attempt_loses(
             self, engine, seeded, monkeypatch):
         """Exhaustion surfaces as StaleWriteError — the caller decides what it means."""
-        user_id, project_id = seeded
+        _user_id, project_id = seeded
 
         def _always_conflict(*_a, **_kw):
             raise StaleWriteError("forced")
 
         monkeypatch.setattr(ProjectRepo, "save_project", _always_conflict)
         with pytest.raises(StaleWriteError):
-            _repo.save_project_with_retry(user_id, "Trip", lambda p: None, attempts=3)
+            _repo.save_project_with_retry(project_id, lambda p: None, attempts=3)
 
     def test_retry_helper_reloads_between_attempts(self, engine, seeded, monkeypatch):
         """A retry must re-read; re-applying to the rejected snapshot drops work."""
-        user_id, _project_id = seeded
+        _user_id, project_id = seeded
         loads: list[int] = []
         real_get = ProjectRepo.get_project
 
-        def _counting_get(self, sess, uid, name, **kw):
-            project = real_get(self, sess, uid, name, **kw)
+        def _counting_get(self, sess, pid, **kw):
+            project = real_get(self, sess, pid, **kw)
             loads.append(id(project))
             return project
 
         calls = {"n": 0}
         real_save = ProjectRepo.save_project
 
-        def _fail_once(self, sess, uid, project, **kw):
+        def _fail_once(self, sess, pid, project, **kw):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise StaleWriteError("first attempt loses")
-            return real_save(self, sess, uid, project, **kw)
+            return real_save(self, sess, pid, project, **kw)
 
         monkeypatch.setattr(ProjectRepo, "get_project", _counting_get)
         monkeypatch.setattr(ProjectRepo, "save_project", _fail_once)
 
-        _repo.save_project_with_retry(user_id, "Trip", lambda p: None, attempts=3)
+        _repo.save_project_with_retry(project_id, lambda p: None, attempts=3)
 
         assert calls["n"] == 2, "expected exactly one retry"
         assert len(loads) == 2, "each attempt must load its own project"
@@ -206,27 +235,27 @@ class TestFilteredViewIsNotSaveable:
     """
 
     def test_a_filtered_load_is_marked_partial(self, engine, seeded):
-        user_id, _project_id = seeded
+        user_id, project_id = seeded
         with Session(engine) as sess:
-            whole = _repo.get_project(sess, user_id, "Trip")
-            view = _repo.get_project(sess, user_id, "Trip", journal_user_id=user_id)
+            whole = _repo.get_project(sess, project_id)
+            view = _repo.get_project(sess, project_id, journal_user_id=user_id)
         assert whole.partial_items is False
         assert view.partial_items is True
 
     def test_saving_a_filtered_view_is_refused(self, engine, seeded):
         user_id, project_id = seeded
         with Session(engine) as sess:
-            view = _repo.get_project(sess, user_id, "Trip", journal_user_id=user_id)
+            view = _repo.get_project(sess, project_id, journal_user_id=user_id)
 
         with Session(engine) as sess:
             with pytest.raises(ValueError, match="filtered view"):
-                _repo.save_project(sess, user_id, view)
+                _repo.save_project(sess, project_id, view)
 
         # Refused before any write — the timeline is untouched.
         assert _item_types(engine, project_id) == ["activity", "activity"]
 
     def test_the_retry_helper_refuses_it_too(self, engine, seeded):
         """save_project_with_retry loads unfiltered, so it stays usable."""
-        user_id, _project_id = seeded
-        saved = _repo.save_project_with_retry(user_id, "Trip", lambda p: None)
+        _user_id, project_id = seeded
+        saved = _repo.save_project_with_retry(project_id, lambda p: None)
         assert saved is not None and saved.partial_items is False

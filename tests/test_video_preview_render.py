@@ -32,6 +32,7 @@ from src.video.camera import CAMERA_MODES, Shot, camera_path, frame_count
 from src.video.legs import build_legs
 from src.video.renderer import FrameRenderer, render_preview
 from src.video.timeline import build_timeline
+from tests.test_video_bench import _trip_id
 from tests.test_video_renderer import HIKE, RIDE, _activity, _differs, db, fake_tile  # noqa: F401
 
 TARGET_720 = (1280, 720)
@@ -438,7 +439,7 @@ def test_bench_preview_writes_the_webp_and_logs_the_summary(db, tmp_path, monkey
                         lambda tl, size, *a, **kw: targets.append(size) or real(tl, size, *a, **kw))
     out_dir = tmp_path / "out"
     with caplog.at_level(logging.INFO, logger="src.video.renderer"):
-        rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+        rc = bench.main(["--trip-id", _trip_id(db),
                          "--length", "10", "--height", "720", "--camera", "variable",
                          "--preview", "--out", str(out_dir)])
     assert rc == 0

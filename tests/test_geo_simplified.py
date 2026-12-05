@@ -525,12 +525,16 @@ def test_a_bust_still_rebuilds_the_level(env):
     # The level cache holds Python objects rather than bytes, so it needs the
     # same generation guard the byte cache has, or an edit would leave a stale
     # map served for the whole 15-minute TTL.
+    from sqlmodel import select
+
     from api.geo import bust_geo_cache
-    client, uid, *_ = env
+    client, *_ = env
+    with Session(db_module.engine) as sess:
+        pid = sess.exec(select(DBProject.id)).one()
     client.get("/api/geo/project/simplified?name=Trip&zoom=12")
     assert client.get(
         "/api/geo/project/simplified?name=Trip&zoom=12").headers["x-cache"] == "HIT"
-    bust_geo_cache(uid, "Trip")
+    bust_geo_cache(pid)
     assert client.get(
         "/api/geo/project/simplified?name=Trip&zoom=12").headers["x-cache"] == "MISS"
 
@@ -746,16 +750,16 @@ def test_a_trip_too_large_to_cache_is_not_stored():
     per_line = _activity_track(1, MAX_INPUT_POINTS).nbytes
     n_lines = _TRACK_CACHE_MAX_ENTRY_BYTES // per_line + 2
     track = _activity_track(n_lines, MAX_INPUT_POINTS)
-    _track_cache_store((1, "Big"), track, 0)
-    assert _track_cache_get((1, "Big")) is None, (
+    _track_cache_store(1, track, 0)
+    assert _track_cache_get(1) is None, (
         "storing it would let one entry evict everything else and still not fit"
     )
 
 
 def test_a_trip_within_the_entry_cap_is_stored():
     _track_cache.clear()
-    _track_cache_store((1, "Ok"), _track(), 0)
-    assert _track_cache_get((1, "Ok")) is not None
+    _track_cache_store(1, _track(), 0)
+    assert _track_cache_get(1) is not None
 
 
 def test_a_long_trip_is_still_cached_rather_than_rebuilt_every_request():
@@ -775,8 +779,8 @@ def test_a_long_trip_is_still_cached_rather_than_rebuilt_every_request():
     _track_cache.clear()
     track = _activity_track(800, MAX_INPUT_POINTS)
     assert track.nbytes > _TRACK_CACHE_MAX_BYTES * 9 // 10, "fixture must be near the cap"
-    _track_cache_store((1, "LongTrip"), track, 0)
-    assert _track_cache_get((1, "LongTrip")) is not None, (
+    _track_cache_store(1, track, 0)
+    assert _track_cache_get(1) is not None, (
         "refusing to cache costs a rebuild on every request, forever; evicting "
         "another trip costs one rebuild"
     )
@@ -788,11 +792,11 @@ def test_a_large_trip_evicts_others_rather_than_being_refused():
     # the room comes from evicting older entries — one rebuild for them, rather
     # than a rebuild on every request for it.
     _track_cache.clear()
-    _track_cache_store((1, "Small"), _track(), 0)
+    _track_cache_store(1, _track(), 0)
     big = _activity_track(700, MAX_INPUT_POINTS)
     assert big.nbytes > _TRACK_CACHE_MAX_BYTES // 2
-    _track_cache_store((2, "Big"), big, 0)
-    assert _track_cache_get((2, "Big")) is not None, 'stored, not refused'
+    _track_cache_store(2, big, 0)
+    assert _track_cache_get(2) is not None, 'stored, not refused'
     assert _track_cache_bytes() <= _TRACK_CACHE_MAX_BYTES, 'budget still holds'
 
 
@@ -803,10 +807,10 @@ def test_a_bust_drops_the_entry_rather_than_only_marking_it_stale():
     # holds if the shared generation bump is lost.
     from api.geo import bust_geo_cache
     _track_cache.clear()
-    _track_cache_store((7, "Trip"), _track(), 0)
-    assert (7, "Trip") in _track_cache
-    bust_geo_cache(7, "Trip")
-    assert (7, "Trip") not in _track_cache
+    _track_cache_store(7, _track(), 0)
+    assert 7 in _track_cache
+    bust_geo_cache(7)
+    assert 7 not in _track_cache
 
 
 def test_reading_a_track_refreshes_its_deadline():
@@ -814,18 +818,18 @@ def test_reading_a_track_refreshes_its_deadline():
     # TTL — so without this, "closest to expiry" means "stored first" and the
     # trip being looked at right now is evicted before a cold one.
     _track_cache.clear()
-    _track_cache_store((1, "Old"), _track(), 0)
-    _track_cache_store((1, "New"), _track(), 0)
-    before = _track_cache[(1, "Old")][1]
-    _track_cache_get((1, "Old"))
-    assert _track_cache[(1, "Old")][1] > before
-    assert _track_cache[(1, "Old")][1] > _track_cache[(1, "New")][1]
+    _track_cache_store(1, _track(), 0)
+    _track_cache_store(2, _track(), 0)
+    before = _track_cache[1][1]
+    _track_cache_get(1)
+    assert _track_cache[1][1] > before
+    assert _track_cache[1][1] > _track_cache[2][1]
 
 
 def test_the_cache_evicts_down_to_its_byte_budget():
     _track_cache.clear()
     for i in range(4):
-        _track_cache_store((1, f"Trip{i}"), _track(n_lines=2, n_points=500), 0)
+        _track_cache_store(i + 1, _track(n_lines=2, n_points=500), 0)
     with _geo_cache_lock:
         held = _track_cache_bytes()
         monkeypatched = held // 2
@@ -834,9 +838,9 @@ def test_the_cache_evicts_down_to_its_byte_budget():
         original = geo_mod._TRACK_CACHE_MAX_BYTES
         geo_mod._TRACK_CACHE_MAX_BYTES = monkeypatched
         try:
-            _evict_tracks((1, "Trip3"))
+            _evict_tracks(4)
             assert _track_cache_bytes() <= monkeypatched
-            assert (1, "Trip3") in _track_cache, "the newest entry survives"
+            assert 4 in _track_cache, "the newest entry survives"
         finally:
             geo_mod._TRACK_CACHE_MAX_BYTES = original
 

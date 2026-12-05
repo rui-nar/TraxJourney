@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import models.db as db_module
 import api.segments as segments_mod
@@ -24,6 +24,12 @@ from api.deps import get_current_user
 from api.segments import MAX_TRACK_POINTS, router as segments_router, _resolve_route_job
 from models.project_db import DBProject
 from models.user import UserInfo
+
+
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
 
 
 def _seed(engine) -> int:
@@ -68,7 +74,8 @@ def _segment_body(**overrides) -> dict:
 
 
 def _load_segment(engine, uid, seg_id: str, name="My Trip"):
-    project = segments_mod._repo.get_project(Session(engine), uid, name)
+    with Session(engine) as sess:
+        project = segments_mod._repo.get_project(sess, _trip_pk(sess, uid, name))
     return next(i.segment for i in project.items
                 if i.item_type == "segment" and i.segment and i.segment.id == seg_id)
 
@@ -249,7 +256,9 @@ def test_resolve_route_allowed_with_force(env, monkeypatch):
     fake_line = [[24.9, 60.1], [24.7, 59.4]]
     monkeypatch.setattr(segments_mod, "_compute_segment_geometry",
                         lambda seg, params: (fake_line, 2, False, "ferry"))
-    _resolve_route_job(uid, "My Trip", seg_id, {})
+    with Session(engine) as sess:
+        project_id = _trip_pk(sess, uid, "My Trip")
+    _resolve_route_job(project_id, seg_id, {})
 
     seg = _load_segment(engine, uid, seg_id)
     assert seg.route_status == "resolved"

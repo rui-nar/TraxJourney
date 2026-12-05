@@ -43,6 +43,12 @@ _START = json.dumps([48.0, 2.0])
 _END = json.dumps([48.0, 2.02])
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 def _env(seed: int) -> str:
     """An envelope as ``EncryptedField.encode`` writes one (see
     test_activity_encrypted_edit.py)."""
@@ -131,7 +137,7 @@ def _by_id(payload):
 def test_plain_fields_lists_exactly_the_plaintext_e2ee_columns(env, builder):
     with Session(env["engine"]) as sess:
         row = sess.exec(select(DBProject)).first()
-        payload = builder(sess, row, "Trip", env["ids"]["owner"])
+        payload = builder(sess, row, env["ids"]["owner"])
     acts = _by_id(payload)
     assert {aid: a["plain_fields"] for aid, a in acts.items()} == _EXPECTED
 
@@ -149,7 +155,7 @@ def test_the_light_path_brings_no_deferred_column_into_python(env):
     try:
         with Session(env["engine"]) as sess:
             row = sess.exec(select(DBProject)).first()
-            payload = build_meta_payload(sess, row, "Trip", env["ids"]["owner"])
+            payload = build_meta_payload(sess, row, env["ids"]["owner"])
     finally:
         event.remove(env["engine"], "after_cursor_execute", _capture)
     assert _by_id(payload)[101]["plain_fields"] == _ALL     # computed all the same
@@ -162,7 +168,7 @@ def test_the_light_path_brings_no_deferred_column_into_python(env):
 
 def test_a_traxj_export_carries_no_plain_fields(env):
     with Session(env["engine"]) as sess:
-        project = _repo.get_project(sess, env["ids"]["owner"], "Trip")
+        project = _repo.get_project(sess, _trip_pk(sess, env["ids"]["owner"], "Trip"))
     assert all(a.plain_fields is not None for a in project.activities)
     doc = _traxj_document(project)
     assert doc["activities"]
@@ -215,7 +221,7 @@ def test_the_latlng_originals_can_be_written_back_encrypted(env):
         assert row.original_start_latlng_json == _env(70)
         assert row.original_end_latlng_json == _env(71)
         payload = build_meta_payload(sess, sess.exec(select(DBProject)).first(),
-                                     "Trip", env["ids"]["owner"])
+                                     env["ids"]["owner"])
     assert "original_start_latlng_json" not in _by_id(payload)[101]["plain_fields"]
 
     # Plaintext there must be a start or end the trip-file import takes (#462).

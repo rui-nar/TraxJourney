@@ -292,7 +292,7 @@ def _quota(sess, requester: int) -> QuotaOut:
 def _load(sess, requester: int, name: str, owner: Optional[int]):
     """(project row, domain project) for the requester, 404 as the poster's."""
     row = resolve_project(sess, requester, name, owner)
-    project = _repo.get_project(sess, row.user_info_id, name, include_elevation=False,
+    project = _repo.get_project(sess, row.id, include_elevation=False,
                                 journal_user_id=requester)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")

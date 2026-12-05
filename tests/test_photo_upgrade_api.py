@@ -1260,7 +1260,7 @@ def test_an_expired_scan_goes_with_the_trip_and_with_the_account(env):
         elsewhere = row.id
 
     with Session(env.engine) as sess:
-        assert ProjectRepo().delete_project(sess, env.owner, "Trip") is True
+        assert ProjectRepo().delete_project(sess, env.project) is True
     assert env.get(trip) is None and env.get(mates) is None
     with Session(env.engine) as sess:
         delete_user_and_data(sess, env.mate)

@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import models.db as db_module
 from api.deps import get_current_user
@@ -56,10 +56,16 @@ def _segment_body(**overrides) -> dict:
     return body
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 def _load_project(engine, uid, name="My Trip"):
     import api.segments as segments_mod
     with Session(engine) as sess:
-        return segments_mod._repo.get_project(sess, uid, name)
+        return segments_mod._repo.get_project(sess, _trip_pk(sess, uid, name))
 
 
 def test_create_segment_returns_id_and_is_added(env):

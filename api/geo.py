@@ -60,7 +60,7 @@ _log = get_logger(__name__)
 _repo = ProjectRepo()
 
 # In-memory cache of gzipped per-project payloads:
-#   (user_info_id, project_name, variant) → (gzip JSON bytes, expiry, generation)
+#   (project_id, variant) → (gzip JSON bytes, expiry, generation)
 # where expiry is a ``monotonic()`` deadline. Entries older than that are treated
 # as a MISS: the generation guard below is what actually prevents a stale entry,
 # but a TTL bounds *any* future bug of that class to minutes rather than forever,
@@ -69,7 +69,9 @@ _repo = ProjectRepo()
 # read so an invalidation from another process is honoured (issue #173).
 # The variant slot distinguishes payloads of the same project: the full-res geo
 # endpoint keys on its ``encoded`` flag, low-res geo on the literal "low-res",
-# /meta on ("meta", caller_id) — see api.project_shared.meta_cache_key. Every
+# /meta on ("meta", caller_id) — see api.project_shared.meta_cache_key.
+# Keyed by the trip's row id, never its name (#681, D7): a rename changes no
+# key, so nothing cached or queued before it loses the trip. Every
 # variant of a project shares one generation counter, so a single bust drops
 # them all, which is what keeps "one bust per mutation" sufficient as payload
 # kinds are added (issue #178).
@@ -178,15 +180,15 @@ _GEO_CACHE_MAX_ENTRY_BYTES = 16 * 1024 * 1024
 # wedging it there until the next bust.
 # This dict is the fallback authority. When Redis is configured the counter is
 # shared across processes instead — see _shared_generation (issue #173).
-_geo_gen: dict[tuple, int] = {}
+_geo_gen: dict[int, int] = {}
 
 
-def _gen_redis_key(user_info_id: int, project_name: str) -> str:
+def _gen_redis_key(project_id: int) -> str:
     """Redis key holding a project's shared invalidation generation."""
-    return f"traxjourney:geo:gen:{user_info_id}:{project_name}"
+    return f"traxjourney:geo:gen:{project_id}"
 
 
-def _shared_generation(user_info_id: int, project_name: str) -> int | None:
+def _shared_generation(project_id: int) -> int | None:
     """The generation counter as Redis sees it, or None when it cannot answer.
 
     None means "no cross-process authority available" — the caller falls back to
@@ -198,17 +200,17 @@ def _shared_generation(user_info_id: int, project_name: str) -> int | None:
     if client is None:
         return None
     try:
-        raw = client.get(_gen_redis_key(user_info_id, project_name))
+        raw = client.get(_gen_redis_key(project_id))
         return int(raw) if raw is not None else 0
     except Exception:  # noqa: BLE001 — broker hiccup → local counter
         return None
 
 
-def bust_geo_cache(user_info_id: int, project_name: str) -> None:
-    """Invalidate every full-res GeoJSON cache entry for this project.
+def bust_geo_cache(project_id: int) -> None:
+    """Invalidate every cached payload of the trip *project_id*.
 
-    The cache keys on (user_info_id, name, encoded) so both the expanded and
-    encoded payload variants are dropped. Also bumps the project's generation
+    Every variant is keyed (project_id, variant), so the expanded and encoded
+    geo payloads, /meta and the rest are all dropped. Also bumps the project's generation
     counter so any read already in flight refuses to write its now-stale result.
 
     The counter lives in Redis when one is configured (issue #173). Dropping the
@@ -220,31 +222,30 @@ def bust_geo_cache(user_info_id: int, project_name: str) -> None:
     client = get_redis()
     if client is not None:
         try:
-            client.incr(_gen_redis_key(user_info_id, project_name))
+            client.incr(_gen_redis_key(project_id))
         except Exception:  # noqa: BLE001 — local bust below still covers this process
-            _log.warning("could not bump the shared geo generation for %r", project_name)
+            _log.warning("could not bump the shared geo generation for project %s", project_id)
 
     with _geo_cache_lock:
-        for key in [k for k in _geo_cache if k[0] == user_info_id and k[1] == project_name]:
+        for key in [k for k in _geo_cache if k[0] == project_id]:
             _geo_cache.pop(key, None)
-        gen_key = (user_info_id, project_name)
-        _geo_gen[gen_key] = _geo_gen.get(gen_key, 0) + 1
+        _geo_gen[project_id] = _geo_gen.get(project_id, 0) + 1
     # The track cache holds Python objects rather than bytes and has only the
     # generation guard to fall back on. That guard depends on the counter bump
     # above actually landing — the Redis path swallows and logs its failures —
     # so a dropped bump would leave a pre-edit map served for the whole 15
     # minute TTL. Dropping the entries directly is the belt to that braces.
     with _geo_cache_lock:
-        _track_cache.pop((user_info_id, project_name), None)
+        _track_cache.pop(project_id, None)
 
 
-def _geo_generation(user_info_id: int, project_name: str) -> int:
+def _geo_generation(project_id: int) -> int:
     """Current invalidation generation for a project. Read before the DB load."""
-    shared = _shared_generation(user_info_id, project_name)
+    shared = _shared_generation(project_id)
     if shared is not None:
         return shared
     with _geo_cache_lock:
-        return _geo_gen.get((user_info_id, project_name), 0)
+        return _geo_gen.get(project_id, 0)
 
 
 def _geo_cache_get(cache_key: tuple) -> bytes | None:
@@ -264,7 +265,7 @@ def _geo_cache_get(cache_key: tuple) -> bytes | None:
             _geo_cache.pop(cache_key, None)
             return None
 
-    if gen != _geo_generation(cache_key[0], cache_key[1]):
+    if gen != _geo_generation(cache_key[0]):
         with _geo_cache_lock:
             _geo_cache.pop(cache_key, None)
         return None
@@ -284,7 +285,7 @@ def _geo_cache_store(cache_key: tuple, gz_bytes: bytes, gen: int,
     read that produced it. We only decline to *persist* an entry that may already
     be superseded; the cost is at most a redundant recompute on the next request.
     """
-    if _geo_generation(cache_key[0], cache_key[1]) != gen:
+    if _geo_generation(cache_key[0]) != gen:
         return
     now = monotonic()
     with _geo_cache_lock:
@@ -496,13 +497,14 @@ def _features_for(track: _PreparedTrack, level: int, box: tuple | None):
     return out
 
 
-_track_cache: Dict[tuple, tuple] = {}
+# project_id → (prepared track, expiry, generation).
+_track_cache: Dict[int, tuple] = {}
 
 # One in-flight preparation per trip — see the use site in serve_simplified_geo.
 # Separate from _geo_cache_lock, which is held only for dict access: this one is
 # held across the whole build, and sharing them would serialise every cache read
 # behind one trip's decode.
-_track_build_locks: Dict[tuple, Lock] = {}
+_track_build_locks: Dict[int, Lock] = {}
 _track_build_locks_guard = Lock()
 
 # A lock is tiny, but a dict keyed by every project an API process ever serves
@@ -512,7 +514,7 @@ _track_build_locks_guard = Lock()
 _TRACK_BUILD_LOCKS_MAX = 256
 
 
-def _track_build_lock(key: tuple) -> Lock:
+def _track_build_lock(key: int) -> Lock:
     """The build lock for *key*, created on first use.
 
     A pruned entry can in principle be replaced while another thread still holds
@@ -535,7 +537,7 @@ def _track_cache_bytes() -> int:
     return sum(t.nbytes for t, _, _ in _track_cache.values())
 
 
-def _track_cache_get(key: tuple) -> "_PreparedTrack | None":
+def _track_cache_get(key: int) -> "_PreparedTrack | None":
     """The prepared trip for *key*, or None when absent, expired or stale.
 
     Mirrors :func:`_geo_cache_get`, including doing the generation check
@@ -554,14 +556,14 @@ def _track_cache_get(key: tuple) -> "_PreparedTrack | None":
         # "closest to expiry" means "stored first", and the trip being looked
         # at right now loses to a cold one on age alone.
         _track_cache[key] = (track, monotonic() + _TRACK_CACHE_TTL_S, gen)
-    if gen != _geo_generation(key[0], key[1]):
+    if gen != _geo_generation(key):
         with _geo_cache_lock:
             _track_cache.pop(key, None)
         return None
     return track
 
 
-def _evict_tracks(protect: tuple) -> None:
+def _evict_tracks(protect: int) -> None:
     """Bring the track cache inside both bounds. Callers must hold the lock."""
     while _track_cache and (
         _track_cache_bytes() > _TRACK_CACHE_MAX_BYTES
@@ -573,9 +575,9 @@ def _evict_tracks(protect: tuple) -> None:
         _track_cache.pop(soonest, None)
 
 
-def _track_cache_store(key: tuple, track: _PreparedTrack, gen: int) -> None:
+def _track_cache_store(key: int, track: _PreparedTrack, gen: int) -> None:
     """Persist *track* unless the project was busted since generation *gen*."""
-    if _geo_generation(key[0], key[1]) != gen:
+    if _geo_generation(key) != gen:
         return
     now = monotonic()
     with _geo_cache_lock:
@@ -588,8 +590,8 @@ def _track_cache_store(key: tuple, track: _PreparedTrack, gen: int) -> None:
             # warning, not info: every request on this trip now repeats the
             # load, holding the GIL, for as long as it is being viewed.
             _log.warning(
-                "geo track too large to cache: %.1f MB for %r (cap %.0f MB)",
-                track.nbytes / 1e6, key[1], _TRACK_CACHE_MAX_ENTRY_BYTES / 1e6)
+                "geo track too large to cache: %.1f MB for project %s (cap %.0f MB)",
+                track.nbytes / 1e6, key, _TRACK_CACHE_MAX_ENTRY_BYTES / 1e6)
             _track_cache.pop(key, None)
             return
         _track_cache[key] = (track, now + _TRACK_CACHE_TTL_S, gen)
@@ -707,9 +709,9 @@ def project_geo_low_res(
     t0 = time.time()
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner)
-        owner_id = row.user_info_id
+        project_id = row.id
 
-        cache_key = (owner_id, name, "low-res")
+        cache_key = (project_id, "low-res")
         cached_bytes = _geo_cache_get(cache_key)
         if cached_bytes is not None:
             return Response(
@@ -718,9 +720,9 @@ def project_geo_low_res(
                 headers={"Content-Encoding": "gzip", "X-Cache": "HIT"},
             )
 
-        gen = _geo_generation(owner_id, name)  # before the read, so a bust wins
+        gen = _geo_generation(project_id)  # before the read, so a bust wins
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_heavy=False,
         )
     if project is None:
@@ -926,7 +928,7 @@ def _gzip_geo(features: List[Dict[str, Any]]) -> bytes:
     return gzip_lib.compress(json_bytes, compresslevel=6)
 
 
-def warm_geo_cache(user_info_id: int, name: str) -> None:
+def warm_geo_cache(project_id: int) -> None:
     """Recompute and cache both full-res GeoJSON variants for a project.
 
     Called from background tasks right after ``bust_geo_cache`` so that the next
@@ -937,14 +939,14 @@ def warm_geo_cache(user_info_id: int, name: str) -> None:
     since the endpoint will simply recompute on demand.
     """
     try:
-        gen = _geo_generation(user_info_id, name)
+        gen = _geo_generation(project_id)
         with get_session() as sess:
-            project = _repo.get_project(sess, user_info_id, name, include_elevation=False)
+            project = _repo.get_project(sess, project_id, include_elevation=False)
         if project is None:
             return
         for enc in (True, False):
             _geo_cache_store(
-                (user_info_id, name, enc),
+                (project_id, enc),
                 _gzip_geo(_build_full_geo_features(project, encoded=enc)),
                 gen,
             )
@@ -987,22 +989,21 @@ def _parse_bbox(raw: str) -> tuple:
 
 
 def serve_simplified_geo(
-    owner_id: int,
-    name: str,
+    project_id: int,
     zoom: float,
     bbox: str | None,
     load_project: Callable[[], Project | None],
     *,
     started: float,
 ) -> Response:
-    """Serve *name*'s geometry simplified to roughly one pixel at *zoom*.
+    """Serve trip *project_id*'s geometry simplified to roughly one pixel at *zoom*.
 
     The body of :func:`project_geo_simplified` — see there for what the answer
     means — shared with the token-scoped share route (issue #321) so a public
     viewer gets the same payload, and the same cache entries, an owner does.
-    The caller decides *who* is asking and hands over the owner's id and the
-    project name; everything from there on is identity-independent, which is
-    also why nothing caller-specific may reach the cache keys.
+    The caller decides *who* is asking and hands over the trip's row id;
+    everything from there on is identity-independent, which is also why
+    nothing caller-specific may reach the cache keys.
 
     ``load_project`` is called only on a track-cache miss, and must read the
     project **fresh from the DB** — a light load is enough, the geometry comes
@@ -1035,7 +1036,7 @@ def serve_simplified_geo(
     The box is snapped server-side (:func:`snap_bbox_to_tiles`) so an unsnapped
     client cannot mint an entry per pan pixel. Both layers are generation
     checked, so one bust per mutation still covers every level and every box —
-    and, since the keys are the owner's, one bust covers the share route too.
+    and, since the keys are the trip's, one bust covers the share route too.
 
     Every answer carries ``Server-Timing`` (issue #401), so the client can split
     a slow fetch into server time and wait. ``started`` is the caller's
@@ -1064,7 +1065,7 @@ def serve_simplified_geo(
         box, tiles = snap_bbox_to_tiles(_parse_bbox(bbox), level)
         box_key = "{}.{}.{}.{}".format(*tiles)
     # Cheapest path first: the exact bytes this caller asked for.
-    byte_key = (owner_id, name, f"simplified-{level}-{box_key}")
+    byte_key = (project_id, f"simplified-{level}-{box_key}")
     cached_bytes = _geo_cache_get(byte_key)
     if cached_bytes is not None:
         return Response(
@@ -1073,8 +1074,8 @@ def serve_simplified_geo(
             headers={"Content-Encoding": "gzip", "X-Cache": "HIT",
                      **_server_timing(cache="hit", total=time.perf_counter() - started)},
         )
-    gen_for_bytes = _geo_generation(owner_id, name)
-    track_key = (owner_id, name)
+    gen_for_bytes = _geo_generation(project_id)
+    track_key = project_id
     track = _track_cache_get(track_key)
 
     cache_state = "HIT"
@@ -1097,7 +1098,7 @@ def serve_simplified_geo(
             # The winner may have finished while this request queued.
             track = _track_cache_get(track_key)
             if track is None:
-                gen = _geo_generation(owner_id, name)  # before the read, so a bust wins
+                gen = _geo_generation(project_id)  # before the read, so a bust wins
                 project = load_project()
                 if project is None:
                     raise HTTPException(
@@ -1126,8 +1127,8 @@ def serve_simplified_geo(
     # Same shape as the geo_low_res line, so the cold build is measurable on
     # the VPS without a harness: load is the trip (zero on a track HIT), build
     # the filter, gzip the serialisation.
-    _log.info("geo_simplified name=%s level=%d box=%s load=%.3fs build=%.3fs gzip=%.3fs cache=%s",
-              name, level, box_key, t1 - t0, t2 - t1, t3 - t2, cache_state)
+    _log.info("geo_simplified project=%s level=%d box=%s load=%.3fs build=%.3fs gzip=%.3fs cache=%s",
+              project_id, level, box_key, t1 - t0, t2 - t1, t3 - t2, cache_state)
     return Response(
         content=gz_bytes,
         media_type="application/json",
@@ -1152,7 +1153,7 @@ def _server_timing(*, cache: str | None = None, **phases: float) -> dict[str, st
             "Access-Control-Expose-Headers": "Server-Timing"}
 
 
-def load_project_for_geo(owner_id: int, name: str) -> Project | None:
+def load_project_for_geo(project_id: int) -> Project | None:
     """A project's activities and segments, loaded fresh from the DB in its own session.
 
     The ``load_project`` :func:`serve_simplified_geo` wants: it reads through
@@ -1162,7 +1163,7 @@ def load_project_for_geo(owner_id: int, name: str) -> Project | None:
     """
     with get_session() as sess:
         return _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_heavy=False,
         )
 
@@ -1201,16 +1202,16 @@ def project_geo_simplified(
     what it did before; an older server ignores the parameter and serves the
     whole trip, which is a superset of what was asked for.
 
-    Caching — two layers, both keyed on the *owner*, so this route and the
+    Caching — two layers, both keyed on the *trip*, so this route and the
     token-scoped share one (issue #321) share every entry — is described on
     :func:`serve_simplified_geo`, which is where the work happens.
     """
     started = time.perf_counter()
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        owner_id = resolve_project(sess, user_info_id, name, owner).user_info_id
+        project_id = resolve_project(sess, user_info_id, name, owner).id
     return serve_simplified_geo(
-        owner_id, name, zoom, bbox, lambda: load_project_for_geo(owner_id, name),
+        project_id, zoom, bbox, lambda: load_project_for_geo(project_id),
         started=started)
 
 
@@ -1234,9 +1235,9 @@ def project_geo(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner)
-        owner_id = row.user_info_id
+        project_id = row.id
 
-        cache_key = (owner_id, name, encoded)
+        cache_key = (project_id, encoded)
         cached_bytes = _geo_cache_get(cache_key)
         if cached_bytes is not None:
             return Response(
@@ -1245,9 +1246,9 @@ def project_geo(
                 headers={"Content-Encoding": "gzip", "X-Cache": "HIT"},
             )
 
-        gen = _geo_generation(owner_id, name)  # before the read, so a bust wins
+        gen = _geo_generation(project_id)  # before the read, so a bust wins
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_elevation=False,
         )
     if project is None:

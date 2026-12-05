@@ -6,8 +6,8 @@ Public interface mirrors what the endpoints need:
 
     repo = ProjectRepo()
     with get_session() as sess:
-        project = repo.get_project(sess, user_info_id, name)   # lazy-migrates if needed
-        repo.save_project(sess, user_info_id, project)
+        project = repo.get_project(sess, project_id)   # lazy-migrates if needed
+        repo.save_project(sess, project_id, project)
 
 All methods that write data call ``sess.commit()`` before returning.
 

@@ -1,9 +1,12 @@
 """Print a trip's video timeline: its clips, their screen time and the legs
 merged into each.
 
-    python -m src.video --project "Tour de France" --owner 3 --length 60
-    python -m src.video --project "Tour de France" --owner 3 --seconds-per-day 1.5 \\
+    python -m src.video --trip-id 3f2b9c... --length 60
+    python -m src.video --trip-id 3f2b9c... --seconds-per-day 1.5 \\
         --days 2026-07-04,2026-07-05,2026-07-09
+
+``--trip-id`` is the trip's ``trip_id`` (``project.public_id``), as the API
+and the app's URLs carry it (#681).
 
 ``--seconds-per-day`` makes a real-time video, whose length is computed;
 ``--days`` animates only those days (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md).
@@ -82,6 +85,24 @@ def options_from_args(ap: argparse.ArgumentParser, args: argparse.Namespace) -> 
         raise  # unreachable: ap.error exits
 
 
+def load_trip(trip_id: str) -> Optional[Project]:
+    """The trip whose ``trip_id`` (``project.public_id``) is *trip_id*, for
+    this tool and the bench, or None if there is none."""
+    # Imported here, not at the top: models.db builds its engine on import.
+    from sqlmodel import select
+
+    from models.db import get_session
+    from models.project_db import DBProject
+    from src.project.project_repo import ProjectRepo
+
+    with get_session() as sess:
+        project_id = sess.exec(
+            select(DBProject.id).where(DBProject.public_id == trip_id)).first()
+        if project_id is None:
+            return None
+        return ProjectRepo().get_project(sess, project_id, include_elevation=False)
+
+
 def build_timeline_or_report(project: Project, options: VideoOptions,
                              geometry: Optional[Mapping[int, str]] = None) -> Optional[Timeline]:
     """:func:`timeline_for_options`, or None after printing why there is
@@ -97,21 +118,14 @@ def build_timeline_or_report(project: Project, options: VideoOptions,
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m src.video", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--project", required=True, help="trip name")
-    ap.add_argument("--owner", required=True, type=int, help="owner's user_info id")
+    ap.add_argument("--trip-id", required=True, help="the trip's trip_id (project.public_id)")
     add_option_args(ap)
     args = ap.parse_args(argv)
     options = options_from_args(ap, args)
 
-    # Imported here, not at the top: models.db builds its engine on import.
-    from models.db import get_session
-    from src.project.project_repo import ProjectRepo
-
-    with get_session() as sess:
-        project = ProjectRepo().get_project(sess, args.owner, args.project,
-                                            include_elevation=False)
+    project = load_trip(args.trip_id)
     if project is None:
-        print(f"no trip {args.project!r} for owner {args.owner}", file=sys.stderr)
+        print(f"no trip {args.trip_id!r}", file=sys.stderr)
         return 1
     timeline = build_timeline_or_report(project, options)
     if timeline is None:
