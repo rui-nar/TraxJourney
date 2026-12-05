@@ -237,9 +237,12 @@ def _refused(r) -> None:
     assert "request_id" in body
 
 
-def _replaced(r) -> None:
+def _replaced(r, engine, project_id: int) -> None:
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "replaced"}
+    # The trip is kept, and so its id.
+    with Session(engine) as sess:
+        trip_id = sess.get(DBProject, project_id).public_id
+    assert r.json() == {"trip_id": trip_id, "name": "Alps", "outcome": "replaced"}
 
 
 # ── Refused ───────────────────────────────────────────────────────────────────
@@ -340,7 +343,7 @@ def test_the_check_runs_under_the_write_lock_after_the_bump(alps, monkeypatch):
 
     monkeypatch.setattr(repo_transfer_mod, "photo_upgrade_running", _probe)
 
-    _replaced(_import_traxj(client, "Alps", traxj, on_conflict="replace"))
+    _replaced(_import_traxj(client, "Alps", traxj, on_conflict="replace"), engine, project_id)
 
     assert seen == [version + 1]
 
@@ -396,7 +399,7 @@ def test_a_zip_replace_reads_photo_lists_fresh_after_the_bump(alps, kind, model,
 
     monkeypatch.setattr(transfer_mod, "already_present", _present_holding_rows)
 
-    _replaced(_import_zip(client, "Alps", archive, on_conflict="replace"))
+    _replaced(_import_zip(client, "Alps", archive, on_conflict="replace"), engine, project_id)
 
     assert hooked == [project_id] and held
     with Session(engine) as sess:
@@ -417,8 +420,8 @@ def test_a_replace_goes_through_when_no_apply_is_in_progress(alps, apply_status)
     _scan(engine, project_id, ids["owner"], apply_status)
     _scan(engine, project_id, ids["companion"], apply_status)
 
-    _replaced(_import_zip(client, "Alps", archive, on_conflict="replace"))
-    _replaced(_import_traxj(client, "Alps", traxj, on_conflict="replace"))
+    _replaced(_import_zip(client, "Alps", archive, on_conflict="replace"), engine, project_id)
+    _replaced(_import_traxj(client, "Alps", traxj, on_conflict="replace"), engine, project_id)
 
     with Session(engine) as sess:
         notes = sess.exec(select(DBJournalEntry.description).where(

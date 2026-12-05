@@ -68,7 +68,8 @@ def test_full_companion_journey(env):
 
     # Owner creates the trip and an invite link.
     act_as("owner")
-    assert client.post("/api/projects/", json={"name": "Japan 2026"}).status_code == 201
+    created = client.post("/api/projects/", json={"name": "Japan 2026"})
+    assert created.status_code == 201
     token = client.post("/api/projects/Japan 2026/members/invite").json()["token"]
 
     # Companion previews and accepts the invite.
@@ -77,7 +78,8 @@ def test_full_companion_journey(env):
     assert preview == {"project_name": "Japan 2026", "owner_name": "Owner",
                        "role": "editor", "invited_email": None}
     accepted = client.post(f"/api/invites/{token}/accept").json()
-    assert accepted == {"name": "Japan 2026", "owner_id": ids["owner"]}
+    assert accepted == {"trip_id": created.json()["trip_id"], "name": "Japan 2026",
+                        "owner_id": ids["owner"]}
 
     # The shared trip shows up in the companion's project list as editor.
     entries = client.get("/api/projects/").json()

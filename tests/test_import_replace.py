@@ -229,7 +229,8 @@ def test_replace_rewrites_the_content_and_keeps_the_trip(alps):
         activities=[_activity(1, "Ride")]), on_conflict="replace")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "replaced"}
+    # The trip is kept, and so its id.
+    assert r.json() == {"trip_id": project.public_id, "name": "Alps", "outcome": "replaced"}
     after = _project(engine, ids["owner"])
     assert after.id == project.id
     assert after.created_at == project.created_at
@@ -386,7 +387,8 @@ def test_replace_on_a_free_name_just_imports_it(env):
     r = _import(client, "Alps", _doc([_memory("Lake", "pub-lake")]), on_conflict="replace")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "created"}
+    assert r.json() == {"trip_id": _project(engine, ids["owner"]).public_id,
+                        "name": "Alps", "outcome": "created"}
 
 
 def test_a_malformed_file_never_replaces_anything(alps):

@@ -30,6 +30,11 @@ class DBProject(sqlmodel.SQLModel, table=True):
     )
 
     id: Optional[int] = sqlmodel.Field(default=None, primary_key=True)
+    # The trip's permanent id on the wire, where it is called ``trip_id``
+    # (#681). Random rather than the primary key, which counts the trips;
+    # never changes, so a rename cannot lose the trip.
+    public_id: str = sqlmodel.Field(
+        default_factory=lambda: uuid.uuid4().hex, index=True, unique=True)
     user_info_id: int = sqlmodel.Field(foreign_key="userinfo.id", index=True)
     name: str = sqlmodel.Field(index=True)
     version: int = sqlmodel.Field(default=1)
@@ -108,6 +113,7 @@ _PROJECT_SERIALIZED_FIELDS: frozenset[str] = frozenset({
 
 _PROJECT_INFRA_FIELDS: frozenset[str] = frozenset({
     "id",
+    "public_id",
     "user_info_id",
     "lock_version",
     "created_at",

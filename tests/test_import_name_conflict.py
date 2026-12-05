@@ -151,7 +151,8 @@ def test_a_free_name_imports_as_before_and_says_so(env):
     r = _import(client, "Alps", _trip())
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "created"}
+    assert r.json() == {"trip_id": _row(engine, uid, "Alps").public_id,
+                        "name": "Alps", "outcome": "created"}
 
 
 def test_an_unknown_choice_is_refused(env):
@@ -183,7 +184,8 @@ def test_keep_both_imports_a_copy_under_the_next_free_name(env):
     r = _import(client, "Alps", _trip(memories=("Glacier",)), on_conflict="copy")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps (2)", "outcome": "copied"}
+    assert r.json() == {"trip_id": _row(engine, uid, "Alps (2)").public_id,
+                        "name": "Alps (2)", "outcome": "copied"}
     assert _names(engine, uid) == {"Alps", "Alps (2)"}
     # The original is untouched.
     kept = _row(engine, uid, "Alps")
@@ -198,7 +200,8 @@ def test_keep_both_on_a_free_name_just_imports_it(env):
     r = _import(client, "Alps", _trip(), on_conflict="copy")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "created"}
+    assert r.json() == {"trip_id": _row(engine, uid, "Alps").public_id,
+                        "name": "Alps", "outcome": "created"}
 
 
 @pytest.mark.parametrize("existing, imported, expected", [

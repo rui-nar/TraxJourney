@@ -138,6 +138,12 @@ def _rows(engine, uid, name):
         return mem, jnl
 
 
+def _trip_id(engine, uid, name) -> str:
+    with Session(engine) as sess:
+        return sess.exec(select(DBProject.public_id).where(
+            DBProject.user_info_id == uid, DBProject.name == name)).one()
+
+
 def _names(engine, uid) -> set[str]:
     with Session(engine) as sess:
         return set(sess.exec(select(DBProject.name).where(DBProject.user_info_id == uid)))
@@ -233,7 +239,8 @@ def test_a_new_name_imports_the_trip_with_every_photo(env):
     r = _import_zip(client, "Alps.zip", archive)
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "created"}
+    assert r.json() == {"trip_id": _trip_id(engine, ids["other"], "Alps"),
+                        "name": "Alps", "outcome": "created"}
     m, j = _rows(engine, ids["other"], "Alps")
     assert json.loads(m.photos_json) == mem
     assert json.loads(j.photos_json) == jnl
@@ -265,7 +272,8 @@ def test_an_export_unzipped_and_zipped_again_imports_with_its_photos(env):
     r = _import_zip(client, "Alps.zip", buf.getvalue())
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "created"}
+    assert r.json() == {"trip_id": _trip_id(engine, ids["other"], "Alps"),
+                        "name": "Alps", "outcome": "created"}
     m, j = _rows(engine, ids["other"], "Alps")
     assert json.loads(m.photos_json) == mem and json.loads(j.photos_json) == jnl
     _placed(data, ids["other"], "memories", m.id, mem)
@@ -284,7 +292,8 @@ def test_keep_both_imports_a_copy_with_its_own_photos(env):
     r = _import_zip(client, "Alps.zip", archive, on_conflict="copy")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps (2)", "outcome": "copied"}
+    assert r.json() == {"trip_id": _trip_id(engine, ids["other"], "Alps (2)"),
+                        "name": "Alps (2)", "outcome": "copied"}
     m, j = _rows(engine, ids["other"], "Alps (2)")
     assert (m.id, j.id) != (first[0].id, first[1].id)
     assert json.loads(m.photos_json) == mem and json.loads(j.photos_json) == jnl
@@ -303,11 +312,13 @@ def test_replace_places_the_photos_the_trip_lacks(env):
     kept = _rows(engine, ids["other"], "Alps")
     assert json.loads(kept[0].photos_json) == []
     before = _usage(engine, ids["other"])
+    kept_trip_id = _trip_id(engine, ids["other"], "Alps")
 
     r = _import_zip(client, "Alps.zip", archive, on_conflict="replace")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "replaced"}
+    # The trip is kept, and so its id.
+    assert r.json() == {"trip_id": kept_trip_id, "name": "Alps", "outcome": "replaced"}
     m, j = _rows(engine, ids["other"], "Alps")
     assert json.loads(m.photos_json) == mem and json.loads(j.photos_json) == jnl
     placed = (_placed(data, ids["other"], "memories", m.id, mem)
@@ -417,6 +428,92 @@ def test_over_the_limit_a_zip_with_new_photos_is_refused(env, monkeypatch):
     assert r.json()["resource"] == "storage"
     assert _names(engine, ids["other"]) == set()
     assert _files(data / "users" / str(ids["other"])) == set()
+
+
+# ── A rename or delete right after the commit (#681, U1R1-1) ──────────────────
+
+def _rename(engine, uid: int, old: str, new: str) -> None:
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(
+            DBProject.user_info_id == uid, DBProject.name == old)).one()
+        row.name = new
+        sess.add(row)
+        sess.commit()
+
+
+def _after_commit(monkeypatch, method: str, then) -> list:
+    """Run *then* right after ``_repo.<method>`` has committed; record every
+    geo-cache bust from there on."""
+    real = getattr(transfer_mod._repo, method)
+
+    def _hooked(*args, **kwargs):
+        result = real(*args, **kwargs)
+        then()
+        return result
+
+    monkeypatch.setattr(transfer_mod._repo, method, _hooked)
+    busts = []
+    monkeypatch.setattr(transfer_mod, "bust_geo_cache", lambda *a: busts.append(a))
+    return busts
+
+
+def test_a_replace_renamed_after_its_commit_still_places_its_photos(env, monkeypatch):
+    client, engine, ids, act_as, data = env
+    archive, _mid, _jid, mem, jnl = _source(client, act_as)
+    act_as("other")
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        assert _import_traxj(client, "Alps", zf.read(f"Alps{ProjectIO.EXTENSION}")).status_code == 201
+    kept_trip_id = _trip_id(engine, ids["other"], "Alps")
+    busts = _after_commit(monkeypatch, "replace_project",
+                          lambda: _rename(engine, ids["other"], "Alps", "Pyrenees"))
+
+    r = _import_zip(client, "Alps.zip", archive, on_conflict="replace")
+
+    assert r.status_code == 201, r.text
+    assert r.json() == {"trip_id": kept_trip_id, "name": "Alps", "outcome": "replaced"}
+    m, j = _rows(engine, ids["other"], "Pyrenees")
+    _placed(data, ids["other"], "memories", m.id, mem)
+    _placed(data, ids["other"], "journal", j.id, jnl)
+    assert busts == [(ids["other"], "Alps")]
+    assert _staging_dirs(data) == []
+
+
+def test_a_new_trip_renamed_after_its_commit_still_places_its_photos(env, monkeypatch):
+    client, engine, ids, act_as, data = env
+    archive, _mid, _jid, mem, jnl = _source(client, act_as)
+    act_as("other")
+    busts = _after_commit(monkeypatch, "import_project",
+                          lambda: _rename(engine, ids["other"], "Alps", "Pyrenees"))
+
+    r = _import_zip(client, "Alps.zip", archive)
+
+    assert r.status_code == 201, r.text
+    # No trip of that name any more: the id is unknown, not a wrong one.
+    assert r.json() == {"trip_id": None, "name": "Alps", "outcome": "created"}
+    m, j = _rows(engine, ids["other"], "Pyrenees")
+    _placed(data, ids["other"], "memories", m.id, mem)
+    _placed(data, ids["other"], "journal", j.id, jnl)
+    assert busts == [(ids["other"], "Alps")]
+    assert _staging_dirs(data) == []
+
+
+def test_a_new_trip_deleted_after_its_commit_answers_without_failing(env, monkeypatch):
+    client, engine, ids, act_as, data = env
+    archive, *_ = _source(client, act_as)
+    act_as("other")
+
+    def _delete():
+        with Session(engine) as sess:
+            assert transfer_mod._repo.delete_project(sess, ids["other"], "Alps")
+
+    busts = _after_commit(monkeypatch, "import_project", _delete)
+
+    r = _import_zip(client, "Alps.zip", archive)
+
+    assert r.status_code == 201, r.text
+    assert r.json() == {"trip_id": None, "name": "Alps", "outcome": "created"}
+    assert busts == [(ids["other"], "Alps")]
+    assert _staging_dirs(data) == []
 
 
 # ── Refusals ─────────────────────────────────────────────────────────────────

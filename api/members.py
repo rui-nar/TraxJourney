@@ -124,6 +124,7 @@ class MyPendingInvitesOut(BaseModel):
     invites: List[MyPendingInviteOut] = Field(description="Oldest first")
 
 class InviteAcceptedOut(BaseModel):
+    trip_id: str = Field(description="The joined trip's permanent id")
     name: str = Field(description="Name of the joined project")
     owner_id: int = Field(description="User id of the project owner — pass as ?owner= on project routes")
 
@@ -619,7 +620,8 @@ def accept_invite(
             invite.accepted_at = time.time()
             sess.add(invite)
         project_name, project_owner = project.name, project.user_info_id
+        trip_id = project.public_id
         sess.commit()
     # See remove_member: the new member's caller_role has to be built fresh.
     bust_project_cache(project_owner, project_name)
-    return {"name": project_name, "owner_id": project_owner}
+    return {"trip_id": trip_id, "name": project_name, "owner_id": project_owner}
