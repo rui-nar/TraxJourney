@@ -514,3 +514,38 @@ def test_a_deleted_trip_link_answers_404_at_once(env):
     for token in (TOKEN, TOKEN_NO_MEM):
         assert _simplified(client, 10, token=token).status_code == 404
         assert client.get(f"/api/share/{token}/meta").status_code == 404
+
+
+# ── a load that straddles an invalidation is not cached (#681, U3R2-2) ───────
+
+@pytest.mark.parametrize("resolve, cache, load", [
+    ("_get_project_and_type", "_project_cache", "get_project_by_id"),
+    ("_get_meta_project_and_type", "_project_meta_cache", "get_project_by_id_meta"),
+])
+def test_a_load_invalidated_before_its_set_is_not_cached(
+        env, monkeypatch, caplog, resolve, cache, load):
+    """The trip is deleted (and the token invalidated) while a share request
+    is loading it: storing that load would serve the deleted trip for 60 s."""
+    _client, _uid, engine = env
+    real = getattr(share_mod._repo, load)
+
+    def _load_then_invalidate(sess, project_id):
+        project = real(sess, project_id)
+        share_mod.invalidate_share_cache(TOKEN)
+        return project
+
+    monkeypatch.setattr(share_mod._repo, load, _load_then_invalidate)
+    with caplog.at_level("WARNING", logger="api.share"):
+        result = getattr(share_mod, resolve)(TOKEN)
+
+    assert result[2] == _pid(engine, _uid)
+    assert getattr(share_mod, cache).get(TOKEN) is None
+    warnings = [r for r in caplog.records
+                if "share cache filled after invalidation" in r.getMessage()]
+    assert len(warnings) == 1
+    assert TOKEN not in warnings[0].getMessage()  # a prefix only
+
+    # The next load, begun after the invalidation, is cached again.
+    monkeypatch.setattr(share_mod._repo, load, real)
+    getattr(share_mod, resolve)(TOKEN)
+    assert getattr(share_mod, cache).get(TOKEN) is not None

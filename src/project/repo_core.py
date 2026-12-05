@@ -12,12 +12,12 @@ import time
 from collections import defaultdict
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import and_, case, func, not_, update
+from sqlalchemy import and_, case, delete, func, not_, update
 from sqlalchemy.orm import defer as _sa_defer
 from sqlmodel import Session, select
 
 from src.utils.logging import get_logger
-from models.project_db import DBActivity, DBEncounter, DBJournalEntry, DBMemory, DBMemoryComment, DBMemoryLike, DBPerson, DBPersonGroup, DBPhotoUpgradeScan, DBProject, DBProjectItem, delete_photo_upgrade_scans
+from models.project_db import DBActivity, DBEncounter, DBJournalEntry, DBMemory, DBMemoryComment, DBMemoryLike, DBPerson, DBPersonGroup, DBPhotoUpgradeScan, DBProject, DBProjectInvite, DBProjectItem, DBProjectMember, DBProjectPendingInvite, DBProjectSyncMeta, DBShareVisit, delete_photo_upgrade_scans
 from src.models.activity import Activity
 from src.models.journal import JournalEntry
 from src.models.memory import Memory
@@ -470,6 +470,14 @@ class ProjectCoreMixin:
         # Photo-upgrade scans of every person on this trip, with their album
         # photos and suggestions (issue #33, D8).
         delete_photo_upgrade_scans(sess, DBPhotoUpgradeScan.project_id == row.id)
+
+        # Companions, invites, sync settings and share visits go with the
+        # trip: left behind, they would name whatever trip later held this id
+        # (#681, U3R2-1). Account deletion removes the same five for every
+        # trip it deletes. Job rows stay: a running worker still reads its own.
+        for model in (DBProjectMember, DBProjectInvite, DBProjectPendingInvite,
+                      DBProjectSyncMeta, DBShareVisit):
+            sess.execute(delete(model).where(model.project_id == row.id))
 
         sess.delete(row)
         sess.commit()

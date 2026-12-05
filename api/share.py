@@ -59,12 +59,39 @@ _details_cache: _TTLCache = _TTLCache(ttl=60.0)        # serialised full-details
 _meta_cache: _TTLCache = _TTLCache(ttl=60.0)           # serialised stripped-details dict
 
 
+# Token -> monotonic time of its last invalidation, kept as long as a cache
+# entry lives. A request that loaded the trip before the invalidation must not
+# store it after (#681, U3R2-2): a deleted trip's link would answer for up to
+# 60 s. One lock covers recording and the guarded set, so either the set comes
+# first (and the invalidation evicts it) or it sees the record.
+_INVALIDATED_FOR = 60.0
+_invalidated: Dict[str, float] = {}
+_invalidated_lock = threading.Lock()
+
+
 def invalidate_share_cache(token: str) -> None:
     """Evict all cached entries for *token*. Call after any project mutation."""
-    _project_cache.delete(token)
-    _project_meta_cache.delete(token)
-    _details_cache.delete(token)
-    _meta_cache.delete(token)
+    with _invalidated_lock:
+        now = time.monotonic()
+        for old in [t for t, at in _invalidated.items() if now - at > _INVALIDATED_FOR]:
+            del _invalidated[old]
+        _invalidated[token] = now
+        _project_cache.delete(token)
+        _project_meta_cache.delete(token)
+        _details_cache.delete(token)
+        _meta_cache.delete(token)
+
+
+def _set_unless_invalidated(cache: "_TTLCache", token: str, result, started: float) -> None:
+    """Cache *result* under *token* unless the token was invalidated after
+    *started*, the time its load began: the loaded trip may be stale or gone."""
+    with _invalidated_lock:
+        at = _invalidated.get(token)
+        if at is None or at < started:
+            cache.set(token, result)
+            return
+    _log.warning("share cache filled after invalidation: token %s... project_id %s, not cached",
+                 token[:6], result[2])
 
 from models.db import get_session
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -90,6 +117,9 @@ from src.utils.encryption_check import is_encrypted_envelope
 from src.utils.photo_privacy import strip_jpeg_metadata_segments
 
 from src.utils.photo_paths import photo_file, photo_folder
+from src.utils.logging import get_logger
+
+_log = get_logger(__name__)
 
 router = APIRouter(prefix="/api/share", tags=["share"])
 
@@ -107,6 +137,7 @@ def _get_project_and_type(token: str):
     if cached is not None:
         return cached
 
+    started = time.monotonic()
     with get_session() as sess:
         row = sess.exec(
             select(DBProject).where(DBProject.share_token == token)
@@ -134,7 +165,7 @@ def _get_project_and_type(token: str):
             detail="Shared project not found",
         )
     result = (project, token_type, project_id, owner_user_info_id)
-    _project_cache.set(token, result)
+    _set_unless_invalidated(_project_cache, token, result, started)
     return result
 
 
@@ -159,6 +190,7 @@ def _get_meta_project_and_type(token: str):
     if cached is not None:
         return cached
 
+    started = time.monotonic()
     with get_session() as sess:
         row = sess.exec(
             select(DBProject).where(DBProject.share_token == token)
@@ -187,7 +219,7 @@ def _get_meta_project_and_type(token: str):
             detail="Shared project not found",
         )
     result = (project, token_type, project_id, owner_user_info_id)
-    _project_meta_cache.set(token, result)
+    _set_unless_invalidated(_project_meta_cache, token, result, started)
     return result
 
 

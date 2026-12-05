@@ -227,3 +227,39 @@ def test_the_model_itself_never_reuses_an_id():
         sess.add(second)
         sess.commit()
         assert second.id != old_id
+
+
+_TRIP_ROWS = ("projectmember", "projectinvite", "projectpendinginvite",
+              "projectsyncmeta", "sharevisit")
+
+
+def test_a_deleted_trips_leftovers_are_not_inherited(cfg):
+    """A deleted trip left member, invite, sync and visit rows behind, and job
+    rows (kept on purpose). The next trip must neither find the first kind
+    nor take an id the second still names (U3R2-1)."""
+    command.upgrade(cfg, _BEFORE)
+    with _connect(cfg) as conn:
+        _insert_project(conn, 2, "Alps", "pub-a")
+        # Trip 7 was deleted (once the newest); trip 4 too.
+        for n, table in enumerate(_TRIP_ROWS):
+            _seed_child(conn, table, 2, 100 + n)
+            _seed_child(conn, table, 7, 200 + n)
+            _seed_child(conn, table, 4, 300 + n)
+        _seed_child(conn, "videojob", 7, 400)
+        _seed_child(conn, "routejob", 9, 401)
+        conn.commit()
+
+    command.upgrade(cfg, _REVISION)
+
+    with _connect(cfg) as conn:
+        for table in _TRIP_ROWS:
+            assert conn.execute(
+                f"SELECT DISTINCT project_id FROM {table}"
+            ).fetchall() == [(2,)], table
+        # Job rows stay, and the sequence starts above every id they name.
+        assert conn.execute("SELECT project_id FROM videojob").fetchall() == [(7,)]
+        assert conn.execute("SELECT project_id FROM routejob").fetchall() == [(9,)]
+        assert conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name='project'"
+        ).fetchone() == (9,)
+        assert _insert_project(conn, None, "Andes", "pub-b") == 10
