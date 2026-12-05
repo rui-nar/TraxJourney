@@ -144,3 +144,51 @@ Found by the orchestrator running every unit's acceptance grep against the code 
 ## Unit review U1, round 2 — 2026-12-05, reviewed at d93d0631 (fix only)
 
 No findings.
+
+## Unit review U4, round 1 — 2026-12-05, reviewed at 5b30a75c (DELIVERY.md §5 point 3)
+
+Envelope question raised: does D9b's "nothing decides encryption from an unknown owner" cover the catch-up's write-back on a trip whose /meta already says caller_role != owner — may the repair be gated on the server-given role instead of the owner id? Answer: (a) yes — the server-given role decides; an unknown role repairs nothing (owner, 2026-12-05).
+
+### U4R1-1 — The companion's envelope repair stays gated on `ref.ownerId`, null for every trip opened from a URL, so the repair is silently skipped
+- Trigger: a companion (editor) with an unlocked encrypted account opens a friend's trip from the list or a link; the trip holds a ride with fields encrypted under the companion's key → the catch-up skips the activity write-back; owner and other members keep seeing unreadable fields; nothing counted or logged
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (d69c8f90)
+
+## Unit review U4, round 2 — 2026-12-05, reviewed at d69c8f90 (fix only)
+
+No findings.
+
+## Unit review U3, round 1 — 2026-12-05, reviewed at 5a5b7190 (DELIVERY.md §5 point 3)
+
+Envelope question raised: SQLite reuses the id of a deleted newest trip (DBProject has no sqlite_autoincrement). Should a project row id name one trip forever (autoincrement, table-rebuild migration), or is reuse inside the envelope with each consumer tolerating it? Answer: (a) — a project row id names one trip forever; U3 adds sqlite_autoincrement to project (owner, 2026-12-05). Table approved as presented (owner, 2026-12-05).
+
+### U3R1-1 — A deleted trip's share link serves the geometry of whichever trip reuses its row id, for up to 60 s
+- Trigger: an owner deletes a shared trip that is the newest project row; within 60 s any user creates or imports a trip, which gets the same row id; a public viewer who opened the deleted trip's link in the last 60 s pans or zooms → GET /api/share/{token}/geo/simplified answers 200 with the new trip's tracks instead of 404
+- Scores: trigger=plausible, impact=security, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U3R1-2 — Three tests still call get_project(sess, owner_id, "name") and pass only because the owner id equals the project id
+- Trigger: a maintainer seeds one more user or trip in these fixtures so the ids diverge → tests load a different trip or None and fail for an unrelated reason (test_segments_api.py:62, test_activity_shared_rows.py:272, test_has_gain_snapshot.py:114)
+- Scores: trigger=concrete, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified (triager)
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U3R1-3 — docs/VIDEO.md still documents the bench CLI with --project/--owner, which the diff removed
+- Trigger: the owner copies the profiling command from docs/VIDEO.md:313/348 → argparse exits "required: --trip-id", no benchmark runs
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
