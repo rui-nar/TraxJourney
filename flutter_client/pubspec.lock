@@ -319,10 +319,10 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_map_animations
-      sha256: fda31e6c10d599b6384cf58609ff0c6c3f59aaf55a282db9bba31a2e9788bfdc
+      sha256: a524e59b077d24bbed2c76bfd12836f8915da0ecdba46b06459af824e72c8f17
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.0"
   flutter_secure_storage:
     dependency: "direct main"
     description:
@@ -592,10 +592,10 @@ packages:
     dependency: "direct main"
     description:
       name: latlong2
-      sha256: "98227922caf49e6056f91b6c56945ea1c7b166f28ffcd5fb8e72fc0b453cc8fe"
+      sha256: "84b776b100a84a684a0aaa3fa4dc2c9b1931c658de533701ee4e09bfa991f8dc"
       url: "https://pub.dev"
     source: hosted
-    version: "0.9.1"
+    version: "0.10.1"
   leak_tracker:
     dependency: transitive
     description:
@@ -1173,10 +1173,10 @@ packages:
     dependency: "direct main"
     description:
       name: vector_map_tiles
-      sha256: ec9c59c9254f57930f514a523967d5e7082e956878dd9fec942b168b64270c1f
+      sha256: "42dce00e0f69352663f4c9c78fe5cc900704f6dd46019640ebda0d84cc14ce68"
       url: "https://pub.dev"
     source: hosted
-    version: "9.0.0-beta.9"
+    version: "9.0.0-beta.13"
   vector_math:
     dependency: transitive
     description:
