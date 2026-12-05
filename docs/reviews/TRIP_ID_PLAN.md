@@ -173,7 +173,7 @@ Envelope question raised: SQLite reuses the id of a deleted newest trip (DBProje
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (3dbe95b8)
 
 ### U3R1-2 — Three tests still call get_project(sess, owner_id, "name") and pass only because the owner id equals the project id
 - Trigger: a maintainer seeds one more user or trip in these fixtures so the ids diverge → tests load a different trip or None and fail for an unrelated reason (test_segments_api.py:62, test_activity_shared_rows.py:272, test_has_gain_snapshot.py:114)
@@ -182,7 +182,7 @@ Envelope question raised: SQLite reuses the id of a deleted newest trip (DBProje
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (3dbe95b8)
 
 ### U3R1-3 — docs/VIDEO.md still documents the bench CLI with --project/--owner, which the diff removed
 - Trigger: the owner copies the profiling command from docs/VIDEO.md:313/348 → argparse exits "required: --trip-id", no benchmark runs
@@ -191,4 +191,30 @@ Envelope question raised: SQLite reuses the id of a deleted newest trip (DBProje
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (3dbe95b8)
+
+## Unit review U3, round 2 — 2026-12-05, reviewed at 3dbe95b8 (fix only)
+
+U3R1-1, U3R1-2, U3R1-3 and envelope answer (a) fixed in 3dbe95b8. Table approved as presented (owner, 2026-12-05).
+
+### U3R2-1 — The rebuild seeds sqlite_sequence from project rows only, but a deleted trip leaves member, invite, sync and job rows behind, so the first trip created after the deploy can inherit a deleted trip's companions
+- Trigger: before the deploy an owner deletes the newest trip, which had a companion → f4c8a2e6d1b9 seeds the sequence from the highest surviving project id → the next trip created gets the deleted id → the old companion sees the stranger's trip under "shared with me" and opens it with the old role; an orphaned invite token also joins it; the trip picks up old projectsyncmeta and sharevisit rows. Pre-existing on main (no autoincrement, delete_project leaves these rows), worse there
+- Scores: trigger=plausible, impact=security, detect=silent, later=expensive, fix=S/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (684e02c2)
+
+### U3R2-2 — A share request in flight when the trip is deleted stores its cache entry after the invalidation, so the deleted trip's link keeps answering for up to 60 s
+- Trigger: a public viewer opens a share link with a cold cache while the owner deletes the trip → the request loads the project before the delete commits and sets the cache after invalidate_share_cache ran → the link serves the deleted trip's own content for up to 60 s instead of 404. Same shape in rename and revoke (pre-existing)
+- Scores: trigger=plausible, impact=degraded-ux (triager corrected from security: ids no longer reused, only the deleted trip's own content, to a holder of its link), detect=silent, later=cheap, fix=M/local (triager corrected from shared), confidence=verified (triager)
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: api/share.py keeps recently invalidated tokens (token -> time); the two cache-filling paths skip the set and log a WARNING ("share cache filled after invalidation", token prefix, project_id) when the token was invalidated after their load began
+- Override: —
+- Outcome: guard added (684e02c2)
+
+## Unit review U3, round 3 — 2026-12-05, reviewed at 684e02c2 (fix only)
+
+No findings.
