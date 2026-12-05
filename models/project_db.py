@@ -27,6 +27,12 @@ class DBProject(sqlmodel.SQLModel, table=True):
     # (issue #452). Mirrors migration 5e2b7c1d9a40.
     __table_args__ = (
         Index("uq_project_user_name", "user_info_id", "name", unique=True),
+        # AUTOINCREMENT: SQLite would otherwise hand a deleted trip's id to the
+        # next one created, and caches, job payloads and share links keyed by
+        # project id would then name a stranger's trip (#681). Mirrors
+        # migration f4c8a2e6d1b9. No effect on Postgres, whose sequences never
+        # reuse.
+        {"sqlite_autoincrement": True},
     )
 
     id: Optional[int] = sqlmodel.Field(default=None, primary_key=True)

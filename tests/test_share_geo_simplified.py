@@ -495,3 +495,22 @@ def test_the_share_and_owner_low_res_payloads_are_one_builder(env):
     owner = client.get("/api/geo/project/low-res?name=Trip").json()
 
     assert shared == owner
+
+
+# ── a deleted trip's link stops at once (#681, U3R1-1) ───────────────────────
+
+def test_a_deleted_trip_link_answers_404_at_once(env):
+    """The share module caches the trip per token for 60 s, keyed to its row
+    id. Deleting the trip must drop that entry: until it expired, the link
+    still answered, and once another trip reused the id, served that one."""
+    client, _uid, _engine = env
+    # Warm the per-token caches for both tokens, through each route.
+    for token in (TOKEN, TOKEN_NO_MEM):
+        assert client.get(f"/api/share/{token}/meta").status_code == 200
+        assert _simplified(client, 10, token=token).status_code == 200
+
+    assert client.delete("/api/projects/Trip").status_code == 204
+
+    for token in (TOKEN, TOKEN_NO_MEM):
+        assert _simplified(client, 10, token=token).status_code == 404
+        assert client.get(f"/api/share/{token}/meta").status_code == 404

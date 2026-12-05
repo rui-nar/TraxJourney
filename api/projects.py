@@ -1156,6 +1156,9 @@ def delete_project(
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner, min_role="owner")
         project_id = row.id
+        # Read before the row goes: the share module caches the trip per token
+        # for up to 60s, and those entries are dropped after the commit.
+        share_tokens = [t for t in (row.share_token, row.share_token_no_memories) if t]
         # The trip's activity rows go with it, whatever they came from and
         # whoever added them: a row belongs to the one trip holding it (#592,
         # plan Decision 9). With them, their prepared geometry and any split
@@ -1170,6 +1173,12 @@ def delete_project(
             renamed_ids = _repo.delete_unreferenced_activities(sess, held)
             sess.commit()
     bust_project_cache(project_id)
+    if found:
+        # A deleted trip's share link answers 404 at once, not after the
+        # share cache expires. Mirrors the rename path above.
+        from api.share import invalidate_share_cache
+        for token in share_tokens:
+            invalidate_share_cache(token)
     # Another trip holding the surviving pieces shows them renumbered.
     for other_id in renamed_ids:
         bust_project_cache(other_id)

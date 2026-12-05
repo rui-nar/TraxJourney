@@ -267,9 +267,15 @@ def test_the_light_path_loads_the_activities_in_one_statement(env):
     assert len([s for s in seen if "FROM activity" in s]) == 1
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 def test_a_traxj_export_carries_no_shared_with_others(env):
     with Session(env["engine"]) as sess:
-        project = _repo.get_project(sess, env["ids"]["owner"], "Trip")
+        project = _repo.get_project(sess, _trip_pk(sess, env["ids"]["owner"], "Trip"))
     assert {a.shared_with_others for a in project.activities} == {None}
     doc = _traxj_document(project)
     assert doc["activities"]
