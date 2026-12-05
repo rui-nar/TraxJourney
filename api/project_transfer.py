@@ -81,8 +81,10 @@ _log = get_logger(__name__)
 # ── Response schemas ──────────────────────────────────────────────────────────
 
 class ImportedOut(BaseModel):
-    trip_id: str = Field(description="The imported trip's permanent id: a new "
-                                     "one, unless the trip was replaced")
+    trip_id: Optional[str] = Field(
+        description="The imported trip's permanent id: a new one, unless the "
+                    "trip was replaced. Null only when a new trip was renamed "
+                    "or deleted before this answer")
     name: str = Field(description="Name of the imported project")
     outcome: Literal["created", "copied", "replaced"] = Field(
         description="created: a new trip under the file's name; copied: a new "
@@ -295,15 +297,21 @@ class _CappedZipUploadRoute(_CappedUploadRoute):
         return MAX_ZIP_IMPORT_BYTES
 
 
-def _trip_id(sess, user_info_id: int, name: str) -> str:
-    """The ``trip_id`` of the owner's trip *name*, read in the session that
-    wrote it, for the import response (#681)."""
+def _trip_id(sess, user_info_id: int, name: str) -> Optional[str]:
+    """The ``trip_id`` of the owner's trip *name* for the import response
+    (#681), or None if they have no trip of that name now.
+
+    A Replace reads it before it writes: the trip is kept, and its id never
+    changes. A new trip has no id until its commit, and is found by name only
+    after every post-commit step, so that a rename or delete committed in
+    between never costs photo placement or a cache bust (U1R1-1).
+    """
     return sess.exec(
         select(DBProject.public_id).where(
             DBProject.user_info_id == user_info_id,
             DBProject.name == name,
         )
-    ).one()
+    ).one_or_none()
 
 
 def _name_conflict(name: str) -> JSONResponse:
@@ -414,6 +422,7 @@ async def import_project(
     name = fname[: -len(ProjectIO.EXTENSION)]
     copy = on_conflict == "copy"
     removals = None
+    trip_id = None
     with get_session() as sess:
         taken = _repo.project_exists(sess, user_info_id, name)
         # Refused before the plan limit is checked: at the limit the user must
@@ -423,6 +432,7 @@ async def import_project(
         if taken and on_conflict == "replace":
             # The same trip, new content: no new trip, so no limit on the
             # number of trips. Its length is checked before the commit.
+            kept_trip_id = _trip_id(sess, user_info_id, name)
             try:
                 removals = _repo.replace_project(
                     sess, user_info_id, name, project, data_dir=project_shared._DATA_DIR,
@@ -443,7 +453,7 @@ async def import_project(
                 return _name_conflict(name)
         else:
             imported = name
-        trip_id = _trip_id(sess, user_info_id, imported)
+            trip_id = kept_trip_id
     if removals is not None:
         _remove_photos(removals)
         queue_stats_refresh(background_tasks, user_info_id, imported)
@@ -452,6 +462,9 @@ async def import_project(
     # deleted trip's of the same name (issue #178).
     bust_geo_cache(user_info_id, imported)
 
+    if trip_id is None:
+        with get_session() as sess:
+            trip_id = _trip_id(sess, user_info_id, imported)
     if removals is not None:
         outcome = "replaced"
     else:
@@ -540,10 +553,11 @@ def _ingest_zip(
 ) -> Tuple[Optional[str], Optional[str], Optional[List[PhotoRemoval]], List[Placement]]:
     """Check the storage quota and write the trip; place no file.
 
-    Returns the trip's name and its ``trip_id`` (both None when the name was
-    taken meanwhile and no ``on_conflict`` was given), the photo files a
-    Replace dropped, and the staged photos to move into place, all as of the
-    commit.
+    Returns the trip's name (None when the name was taken meanwhile and no
+    ``on_conflict`` was given), its ``trip_id`` on a Replace only (None for a
+    new trip: the caller reads it after placing the photos), the photo files
+    a Replace dropped, and the staged photos to move into place, all as of
+    the commit.
 
     The quota counts every staged photo, less, on a Replace only, those the
     trip already has in place: a copy or a new name places every one. An
@@ -557,12 +571,13 @@ def _ingest_zip(
         if on_conflict == "replace" and _repo.project_exists(sess, user_info_id, name):
             skip = already_present(sess, user_info_id, name, project, data_dir=data_dir)
             _ensure_room(sess, user_info_id, staged_total(staged, skip))
+            kept_trip_id = _trip_id(sess, user_info_id, name)
             removals = _repo.replace_project(
                 sess, user_info_id, name, project, data_dir=data_dir,
                 staged=staged, placements=placements,
                 span_check=_trip_days_check(user_info_id))
         if removals is not None:
-            return name, _trip_id(sess, user_info_id, name), removals, placements
+            return name, kept_trip_id, removals, placements
         # A new trip, or the trip to replace went meanwhile.
         ensure_project_quota(sess, user_info_id)
         _ensure_room(sess, user_info_id, staged_total(staged))
@@ -573,7 +588,7 @@ def _ingest_zip(
                 span_check=_trip_days_check(user_info_id))
         except ProjectNameTaken:
             return None, None, None, []
-        return imported, _trip_id(sess, user_info_id, imported), None, placements
+    return imported, None, None, placements
 
 
 #: photo_lock's key for each placement kind: the one that kind's uploads take.
@@ -697,6 +712,9 @@ async def import_project_zip(
     # deleted trip's of the same name (issue #178).
     bust_geo_cache(user_info_id, imported)
 
+    if trip_id is None:
+        with get_session() as sess:
+            trip_id = _trip_id(sess, user_info_id, imported)
     if removals is not None:
         outcome = "replaced"
     else:
