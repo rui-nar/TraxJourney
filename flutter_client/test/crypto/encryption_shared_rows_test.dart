@@ -91,11 +91,16 @@ class _Server {
   /// trip takes them while the pass runs.
   final Set<int> sharedLater = {};
 
-  /// The caller's role, and the owner id a write must name: set for a trip
-  /// the user does not own, where `/meta` says so and the CAS needs the
-  /// owner (U18).
+  /// The caller's role: set for a trip the user does not own, where `/meta`
+  /// says so.
   String role = 'owner';
-  int? tripOwner;
+
+  /// The trip id a write must name, and the one `GET …/track` answers for
+  /// (#681): the id alone names a friend's trip, with no owner.
+  String tripId = 'Trip';
+
+  /// The trip's name, as `/meta` gives it.
+  String tripName = 'Trip';
 
   /// Rows this user does not own: the server will not let them write the
   /// E2EE fields (404).
@@ -153,7 +158,7 @@ class _Server {
   }
 
   Map<String, dynamic> meta() => {
-        'name': 'Trip',
+        'name': tripName,
         'lock_version': lockVersion,
         'caller_role': role,
         'activities': [
@@ -203,7 +208,8 @@ class _Server {
     log.add(req);
     if (unauthorized) return http.Response('{"detail":"Not authenticated"}', 401);
     if (req.method == 'GET') {
-      final t = RegExp(r'^/api/projects/Trip/activities/(-?\d+)/track$').firstMatch(path);
+      final t = RegExp('^/api/projects/$tripId/activities/' r'(-?\d+)/track$')
+          .firstMatch(path);
       if (t != null) {
         final id = int.parse(t.group(1)!);
         final row = activities[id]!;
@@ -230,9 +236,9 @@ class _Server {
     if (a != null) {
       final id = int.parse(a.group(1)!);
       final cas = body.remove('lock_version');
-      expect(body.remove('project'), 'Trip');
-      expect(body.remove('owner'), tripOwner,
-          reason: "a friend's trip is named by its owner");
+      expect(body.remove('trip_id'), tripId);
+      expect(body.containsKey('owner'), isFalse,
+          reason: "a friend's trip is named by its id alone");
       if (notMine.contains(id)) {
         return http.Response('{"detail":"Activity not found"}', 404);
       }
@@ -308,9 +314,7 @@ const _friendTrip = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'edit
 
 /// One catch-up pass over the trip as [_friendTrip]'s editor.
 Future<CatchUpResult> _friendPass({ProjectRef ref = _friendTrip}) {
-  _server
-    ..role = 'editor'
-    ..tripOwner = 7;
+  _server.role = 'editor';
   final trip = CatchUpPayload.of(_server.meta());
   return _migration.encryptTrip(ref, trip,
       role: trip.role!, lockVersion: trip.lockVersion!);
@@ -425,7 +429,7 @@ void main() {
     await _pass();
 
     final body = jsonDecode(_server.writes.single.body) as Map<String, dynamic>;
-    expect(body.keys.toSet(), {'name', 'project', 'lock_version'});
+    expect(body.keys.toSet(), {'name', 'trip_id', 'lock_version'});
     expect(_server.activities[-5]!['name'], 'Ride with Ana');
     expect(_server.activities[-5]!['summary_polyline'], row['summary_polyline']);
   });
@@ -587,7 +591,7 @@ void main() {
 
   group('on a trip the user does not own (I3-1)', () {
     test('my enveloped rides are written back in plaintext, naming the trip '
-        'owner, in the CAS chain; nothing is encrypted', () async {
+        'by its id, in the CAS chain; nothing is encrypted', () async {
       // -5 is only in the friend's trip (dropped from mine), -6 in mine too.
       _server.activities[-5] = await _encrypted(_plainEdited('Ride with Ana'), _enc);
       _server.activities[-6] = await _encrypted(_plainActivity('Ride to the lake'), _enc);
@@ -617,8 +621,9 @@ void main() {
       final bodies = [for (final w in _server.writes) jsonDecode(w.body) as Map];
       expect([for (final b in bodies) b['lock_version']], [10, 11, 12]);
       for (final b in bodies.take(2)) {
-        expect(b['project'], 'Trip');
-        expect(b['owner'], 7);
+        expect(b['trip_id'], 'Trip');
+        expect(b.containsKey('project'), isFalse);
+        expect(b.containsKey('owner'), isFalse);
         expect(b.values.where(_isEnv), isEmpty, reason: 'plaintext only');
       }
       expect(_server.trackGets, [
@@ -685,6 +690,31 @@ void main() {
       expect(_server.log, isEmpty);
     });
 
+    test('a refused row is remembered for its trip by id: a rename keeps it, '
+        'another trip holding the row still tries it (#681)', () async {
+      _server.activities[-5] = await _encrypted(_plainActivity("Ana's ride"), _enc);
+      _server.notMine.add(-5);
+      await _friendPass();
+      expect(_server.writePaths, ['/api/activities/-5']);
+
+      // The same trip, renamed.
+      _server
+        ..log.clear()
+        ..tripName = 'Alps 2026';
+      await _friendPass(ref: _friendTrip.copyWith(name: 'Alps 2026'));
+      expect(_server.log, isEmpty);
+
+      // Another friend's trip, by the old name, holding the same row.
+      _server
+        ..log.clear()
+        ..tripName = 'Trip'
+        ..tripId = 'Other';
+      await _friendPass(
+          ref: const ProjectRef(id: 'Other', name: 'Trip', ownerId: 9, role: 'editor'));
+      expect(_server.trackGets, ['/api/projects/Other/activities/-5/track']);
+      expect(_server.writePaths, ['/api/activities/-5']);
+    });
+
     test('a stale_write on the repair ends the pass', () async {
       _server.activities[-5] = await _encrypted(_plainActivity('Ride with Ana'), _enc);
       _server.memories[1] = {
@@ -733,13 +763,33 @@ void main() {
       expect(_server.writes, isEmpty);
     });
 
-    test('a trip ref without its owner id runs no repair', () async {
-      // The CAS could not name the trip: it would resolve one of my own.
+    test('an editor-role ref with no owner id runs the repair', () async {
+      // A trip opened from a URL: the server's caller_role, not the ref's
+      // owner, says the trip is another user's (#681 D9b, U4R1-1).
       _server.activities[-5] = await _encrypted(_plainActivity('Ride with Ana'), _enc);
 
       await _friendPass(ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'editor'));
 
+      expect(_server.writePaths, ['/api/activities/-5']);
+      expect(_server.activities[-5]!['name'], 'Ride with Ana');
+    });
+
+    test('an unknown-role ref repairs nothing and restores no memories',
+        () async {
+      _server.activities[-5] = await _encrypted(_plainActivity('Ride with Ana'), _enc);
+      _server.memories[1] = {
+        'name': await _enc.encryptText('Summit'),
+        'date': '2026-01-01',
+      };
+      _server.role = 'editor';
+      final trip = CatchUpPayload.of(_server.meta());
+
+      await _migration.encryptTrip(const ProjectRef.fromUrl('Trip'), trip,
+          role: ProjectRef.unknownRole, lockVersion: trip.lockVersion!);
+
       expect(_server.log, isEmpty);
+      expect(_isEnv(_server.activities[-5]!['name']), isTrue);
+      expect(_isEnv(_server.memories[1]!['name']), isTrue);
     });
 
     test('a viewer runs no repair', () async {

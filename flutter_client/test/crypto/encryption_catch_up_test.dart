@@ -205,7 +205,7 @@ class _Server {
         if (refused.contains(id)) return http.Response('{"detail":"Activity not found"}', 404);
         final refusal = _cas(body.remove('lock_version'));
         if (refusal != null) return refusal;
-        expect(body.remove('project'), 'Trip');
+        expect(body.remove('trip_id'), 'Trip');
         activities[id]!.addAll(body);
         return _json({'id': id, 'lock_version': lockVersion});
       }
@@ -320,7 +320,9 @@ void main() {
     // write named its trip; the activity was read from /track, not /meta.
     final versions = [for (final w in _server.writes) jsonDecode(w.body)['lock_version']];
     expect(versions, [10, 11, 12]);
-    expect(jsonDecode(_server.writes.first.body)['project'], 'Trip');
+    expect(jsonDecode(_server.writes.first.body)['trip_id'], 'Trip');
+    expect((jsonDecode(_server.writes.first.body) as Map).containsKey('project'),
+        isFalse);
     expect(_server.trackGets, ['/api/projects/Trip/activities/-5/track']);
   });
 

@@ -322,9 +322,11 @@ class EncryptionMigration {
   ///   envelope ([CatchUpPayload.envelopeActivities]) has those its key
   ///   opens written back in plaintext — the trip is another user's, who
   ///   cannot read them (decision 15, I3-1) — each write naming the trip by
-  ///   its owner ([_repairShared]); and so has every memory whose envelope
+  ///   its id ([_repairShared]); and so has every memory whose envelope
   ///   decrypts under the user's key — it was encrypted under the wrong key
   ///   (#505, decision 2).
+  /// - A role not yet known ([ProjectRef.unknownRole]): no activity or memory
+  ///   is touched, only the journal entries (#681 D9b).
   ///
   /// Then, as owner, the encrypted profile of every legacy GPX or edited
   /// activity is re-measured and its gain corrected (decision 12, see
@@ -352,7 +354,6 @@ class EncryptionMigration {
     var expected = lockVersion;
     try {
       if (role == 'owner') {
-        final tripName = trip.name ?? ref.name;
         // What this pass read from GET …/track, and the rows the server
         // refused it (decision 14), for the gain recompute below.
         final tracks = <Object, Map<String, dynamic>>{};
@@ -361,20 +362,20 @@ class EncryptionMigration {
           _checkSession();
           final unencryptable = result.unencryptable;
           expected = await _encryptActivity(
-              ref, tripName, act.id, act.fields, expected, result, tracks);
+              ref, act.id, act.fields, expected, result, tracks);
           if (result.unencryptable > unencryptable) refused.add(act.id);
         }
         for (final act in trip.sharedActivities) {
           _checkSession();
           result.unencryptable++;
           if (!act.mayHoldEnvelope) continue;
-          expected = await _repairShared(ref, tripName, act.id, act.fields,
+          expected = await _repairShared(ref, act.id, act.fields,
               act.signature, expected, result);
         }
         for (final act in trip.gainActivities) {
           if (refused.contains(act.id)) continue;
           _checkSession();
-          expected = await _recomputeGain(tripName, act.id,
+          expected = await _recomputeGain(ref, act.id,
               tracks[act.id]?['elevation_profile_enc'] ?? act.profile, act.gain,
               expected, result);
         }
@@ -382,21 +383,22 @@ class EncryptionMigration {
           _checkSession();
           expected = await _encryptMemory(mem, expected, result);
         }
-      } else {
-        // Without the owner's id the CAS would name a trip of the user's own.
-        final owner = ref.ownerId;
-        if (owner != null) {
-          final tripName = trip.name ?? ref.name;
-          for (final act in trip.envelopeActivities) {
-            _checkSession();
-            expected = await _repairShared(ref, tripName, act.id, act.fields,
-                act.signature, expected, result, owner: owner);
-          }
+      } else if (role != ProjectRef.unknownRole) {
+        // A non-owner role the server gave (`caller_role`): the trip is
+        // another user's, whatever the ref knows of its owner — a ref built
+        // from a URL has none (#681 D9b).
+        for (final act in trip.envelopeActivities) {
+          _checkSession();
+          expected = await _repairShared(ref, act.id, act.fields,
+              act.signature, expected, result, othersTrip: true);
         }
         for (final mem in trip.memories) {
           _checkSession();
           expected = await _restoreMemory(mem, expected, result);
         }
+      } else {
+        // Role unknown: neither owner nor not, so no activity or memory is
+        // touched (#681 D9b). Journal entries are the author's own, below.
       }
       for (final j in trip.journals) {
         _checkSession();
@@ -545,7 +547,6 @@ class EncryptionMigration {
   /// never from the trip payload (R3-1). The answer is kept in [tracks].
   Future<int> _encryptActivity(
       ProjectRef ref,
-      String tripName,
       Object id,
       List<String> fields,
       int expected,
@@ -566,7 +567,7 @@ class EncryptionMigration {
     }
     return _write('/api/activities/$id', {
       ...body,
-      'project': tripName,
+      'trip_id': ref.id,
       'lock_version': expected,
     }, expected, result, activity: true);
   }
@@ -616,20 +617,20 @@ class EncryptionMigration {
   /// the owner's pass counted the row already, and on a friend's trip there
   /// is nothing for this user to encrypt. Other answers are [_write]'s.
   ///
-  /// [owner] names the trip when the user does not own it (U18's `owner`
-  /// beside `project`; I3-1). There a 404 means this user may not write the
-  /// row — another traveller's, with envelopes under this key from a track
-  /// edit — or the trip no longer holds it: retrying would read and refuse
-  /// it again on every load, so it is remembered for that trip, at that
-  /// signature, for the app session. Only for that trip: the user's own
-  /// trip, where the row may be writable, still repairs it.
-  Future<int> _repairShared(ProjectRef ref, String tripName, Object id,
+  /// Each write names the trip by its id (#681). [othersTrip] is true when
+  /// the user does not own the trip (I3-1). There a 404 means this user may
+  /// not write the row — another traveller's, with envelopes under this key
+  /// from a track edit — or the trip no longer holds it: retrying would read
+  /// and refuse it again on every load, so it is remembered for that trip,
+  /// by its id, at that signature, for the app session. Only for that trip:
+  /// the user's own trip, where the row may be writable, still repairs it.
+  Future<int> _repairShared(ProjectRef ref, Object id,
       List<String> plainFields, String signature, int expected,
-      CatchUpResult result, {int? owner}) async {
+      CatchUpResult result, {bool othersTrip = false}) async {
     final memoKey = '$_sessionUser|$id';
-    final refusedKey = '$memoKey|$owner/$tripName';
+    final refusedKey = '$memoKey|${ref.id}';
     if (_sharedChecked[memoKey] == signature) return expected;
-    if (owner != null && _sharedChecked[refusedKey] == signature) {
+    if (othersTrip && _sharedChecked[refusedKey] == signature) {
       return expected;
     }
     final track = await _readTrack(ref, id, expected, result);
@@ -642,12 +643,11 @@ class EncryptionMigration {
     final written = result.written, skipped = result.skipped;
     final next = await _write('/api/activities/$id', {
       ...body,
-      'project': tripName,
-      'owner': ?owner,
+      'trip_id': ref.id,
       'lock_version': expected,
     }, expected, result, activity: true, counted: true);
     // Neither written nor skipped: refused as not this user's to write.
-    if (owner != null &&
+    if (othersTrip &&
         result.written == written &&
         result.skipped == skipped) {
       _sharedChecked[refusedKey] = signature;
@@ -855,7 +855,7 @@ class EncryptionMigration {
   /// nothing. Both writes carry the pass's lock version. A row found
   /// converged earlier in this app session, at the same envelope and stored
   /// gain, is not decrypted again.
-  Future<int> _recomputeGain(String tripName, Object id, Object? envelope,
+  Future<int> _recomputeGain(ProjectRef ref, Object id, Object? envelope,
       double? stored, int expected, CatchUpResult result) async {
     if (envelope is! String || !EncryptedField.isEnvelope(envelope)) {
       return expected;
@@ -881,7 +881,7 @@ class EncryptionMigration {
       expected = await _write('/api/activities/$id', {
         'elevation_profile_json': repaired,
         'elevation_profile_low_res_json': repaired,
-        'project': tripName,
+        'trip_id': ref.id,
         'lock_version': expected,
       }, expected, result, activity: true);
       // The stored profile is still the sentinel one: its gain would not match.
@@ -897,7 +897,7 @@ class EncryptionMigration {
     final written = result.written;
     expected = await _write('/api/activities/$id/elevation-gain', {
       'total_elevation_gain': gain,
-      'project': tripName,
+      'trip_id': ref.id,
       'lock_version': expected,
     }, expected, result, activity: true);
     if (result.written > written) {
