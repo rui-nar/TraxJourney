@@ -60,7 +60,7 @@ Envelope question raised: a date **after the end** of Transitous's data
 probe runs (`scan.first_after is None`) and `route_error` still says "not
 found departing": the same wrong-cause report as #669, on the other side of
 the data range. The plan maps an empty forward board to "not found" (R1-1).
-Owner decision: pending.
+Owner decision (2026-12-05): out of scope; no issue to be opened.
 
 ## Delivery
 
