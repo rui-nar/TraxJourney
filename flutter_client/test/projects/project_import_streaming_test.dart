@@ -64,13 +64,14 @@ class _FakeUploader implements TripFileUploader {
 TripFileUploadResponse _created(String name) =>
     (statusCode: 201, body: jsonEncode({'name': name, 'outcome': 'created'}));
 
-/// A picked file of [size] bytes that fails the test if anything reads it.
+/// A picked file of [size] bytes (null: its length could not be read) that
+/// fails the test if anything reads it.
 final class _UnreadablePlatformFile extends PlatformFile {
   _UnreadablePlatformFile(this.name, this.size);
 
   @override
   final String name;
-  final int size;
+  final int? size;
 
   @override
   Uri get uri => Uri.file('/picked/$name');
@@ -79,7 +80,7 @@ final class _UnreadablePlatformFile extends PlatformFile {
   XFile get xFile => fail('the picked file was read');
 
   @override
-  Future<int> length() async => size;
+  Future<int?> length() async => size;
 
   @override
   int? lengthSync() => size;
@@ -266,5 +267,21 @@ void main() {
         expect(notifier.error, isNull);
       });
     }
+
+    // file_picker 13 reports a length it could not read as null, not 0. The
+    // upload needs a Content-Length, so such a file is refused at the pick.
+    test('a file whose length cannot be read is refused, unread', () async {
+      FilePickerPlatform.instance =
+          _FilePickerPlatform(_UnreadablePlatformFile('Alps.zip', null));
+      final uploader = _FakeUploader([]);
+      final notifier =
+          ProjectsNotifier(_FakeProjectsService(), uploader: uploader);
+
+      final picked = await notifier.pickProjectFile();
+
+      expect(picked, isNull);
+      expect(notifier.error, 'Could not read this file.');
+      expect(uploader.sent, isEmpty);
+    });
   });
 }
