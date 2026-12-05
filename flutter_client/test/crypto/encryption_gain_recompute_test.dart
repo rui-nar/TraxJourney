@@ -164,7 +164,8 @@ class _Server {
       }
       final refusal = _cas(body['lock_version']);
       if (refusal != null) return refusal;
-      expect(body['project'], 'Trip');
+      expect(body['trip_id'], 'Trip');
+      expect(body.containsKey('project'), isFalse);
       row['total_elevation_gain'] = body['total_elevation_gain'];
       return _json({'id': 0, 'lock_version': lockVersion});
     }
@@ -172,7 +173,7 @@ class _Server {
     if (a != null) {
       final refusal = _cas(body.remove('lock_version'));
       if (refusal != null) return refusal;
-      expect(body.remove('project'), 'Trip');
+      expect(body.remove('trip_id'), 'Trip');
       activities[int.parse(a.group(1)!)]!.addAll(body);
       return _json({'id': 0, 'lock_version': lockVersion});
     }
@@ -298,7 +299,8 @@ void main() {
     final body = jsonDecode(_server.gainWrites.single.body) as Map<String, dynamic>;
     expect(_server.gainWrites.single.url.path, '/api/activities/-5/elevation-gain');
     expect(body['total_elevation_gain'] as double, closeTo(v.gain, 1e-6));
-    expect(body['project'], 'Trip');
+    expect(body['trip_id'], 'Trip');
+    expect(body.containsKey('project'), isFalse);
     expect(body['lock_version'], 10);
     expect(result.written, 1);
     expect(result.complete, isTrue);
@@ -405,7 +407,7 @@ void main() {
     expect([for (final w in _server.writes) jsonDecode(w.body)['lock_version']], [10, 11]);
     final profileBody = jsonDecode(_server.profileWrites.single.body) as Map<String, dynamic>;
     expect(profileBody.keys.toSet(), {
-      'elevation_profile_json', 'elevation_profile_low_res_json', 'project', 'lock_version',
+      'elevation_profile_json', 'elevation_profile_low_res_json', 'trip_id', 'lock_version',
     });
 
     final row = _server.activities[-7]!;

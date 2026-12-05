@@ -107,23 +107,6 @@ class ProjectRef {
         role: role ?? this.role,
       );
 
-  /// Resolves [role] against the signed-in user's id ([selfId], the string id
-  /// exposed by AuthNotifier), as an initial-paint placeholder before the
-  /// caller's real role is known. The placeholder guesses "editor" for any
-  /// other user's project — the closest thing to a stranger's actual tier
-  /// (viewer/editor/co-owner) until ProjectNotifier.load() corrects [role]
-  /// from the server's `caller_role` (issue #109). [ownerId] absent — or
-  /// equal to [selfId], as own entries in the projects list carry their
-  /// owner_id — means the caller owns the project.
-  ///
-  /// Only the Polarsteps and sync import notifiers still call this. It goes
-  /// with them (issue #681 U4), which take ownership from the server instead.
-  ProjectRef resolveRoleFor(String? selfId) {
-    final id = ownerId;
-    final resolved = (id != null && id.toString() != selfId) ? 'editor' : 'owner';
-    return resolved == role ? this : copyWith(role: resolved);
-  }
-
   /// Query params for a GoRouter location carrying this ref: the trip id
   /// only (D4) — a name in the URL would go stale on the next rename.
   Map<String, String> get routeParams => {'trip': id};
