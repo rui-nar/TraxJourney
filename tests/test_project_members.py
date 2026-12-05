@@ -99,7 +99,9 @@ def test_accept_creates_membership_and_is_idempotent(env):
     token = _join(client, act_as)
     r = client.post(f"/api/invites/{token}/accept")  # second accept
     assert r.status_code == 200
-    assert r.json() == {"name": "Trip", "owner_id": ids["owner"]}
+    with Session(engine) as sess:
+        trip_id = sess.get(DBProject, ids["project"]).public_id
+    assert r.json() == {"trip_id": trip_id, "name": "Trip", "owner_id": ids["owner"]}
     with Session(engine) as sess:
         rows = sess.exec(select(DBProjectMember)).all()
         assert len(rows) == 1

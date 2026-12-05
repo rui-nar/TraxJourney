@@ -138,6 +138,12 @@ def _rows(engine, uid, name):
         return mem, jnl
 
 
+def _trip_id(engine, uid, name) -> str:
+    with Session(engine) as sess:
+        return sess.exec(select(DBProject.public_id).where(
+            DBProject.user_info_id == uid, DBProject.name == name)).one()
+
+
 def _names(engine, uid) -> set[str]:
     with Session(engine) as sess:
         return set(sess.exec(select(DBProject.name).where(DBProject.user_info_id == uid)))
@@ -233,7 +239,8 @@ def test_a_new_name_imports_the_trip_with_every_photo(env):
     r = _import_zip(client, "Alps.zip", archive)
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "created"}
+    assert r.json() == {"trip_id": _trip_id(engine, ids["other"], "Alps"),
+                        "name": "Alps", "outcome": "created"}
     m, j = _rows(engine, ids["other"], "Alps")
     assert json.loads(m.photos_json) == mem
     assert json.loads(j.photos_json) == jnl
@@ -265,7 +272,8 @@ def test_an_export_unzipped_and_zipped_again_imports_with_its_photos(env):
     r = _import_zip(client, "Alps.zip", buf.getvalue())
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "created"}
+    assert r.json() == {"trip_id": _trip_id(engine, ids["other"], "Alps"),
+                        "name": "Alps", "outcome": "created"}
     m, j = _rows(engine, ids["other"], "Alps")
     assert json.loads(m.photos_json) == mem and json.loads(j.photos_json) == jnl
     _placed(data, ids["other"], "memories", m.id, mem)
@@ -284,7 +292,8 @@ def test_keep_both_imports_a_copy_with_its_own_photos(env):
     r = _import_zip(client, "Alps.zip", archive, on_conflict="copy")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps (2)", "outcome": "copied"}
+    assert r.json() == {"trip_id": _trip_id(engine, ids["other"], "Alps (2)"),
+                        "name": "Alps (2)", "outcome": "copied"}
     m, j = _rows(engine, ids["other"], "Alps (2)")
     assert (m.id, j.id) != (first[0].id, first[1].id)
     assert json.loads(m.photos_json) == mem and json.loads(j.photos_json) == jnl
@@ -303,11 +312,13 @@ def test_replace_places_the_photos_the_trip_lacks(env):
     kept = _rows(engine, ids["other"], "Alps")
     assert json.loads(kept[0].photos_json) == []
     before = _usage(engine, ids["other"])
+    kept_trip_id = _trip_id(engine, ids["other"], "Alps")
 
     r = _import_zip(client, "Alps.zip", archive, on_conflict="replace")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "replaced"}
+    # The trip is kept, and so its id.
+    assert r.json() == {"trip_id": kept_trip_id, "name": "Alps", "outcome": "replaced"}
     m, j = _rows(engine, ids["other"], "Alps")
     assert json.loads(m.photos_json) == mem and json.loads(j.photos_json) == jnl
     placed = (_placed(data, ids["other"], "memories", m.id, mem)
