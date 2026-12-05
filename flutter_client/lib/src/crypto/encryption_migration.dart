@@ -325,6 +325,8 @@ class EncryptionMigration {
   ///   its id ([_repairShared]); and so has every memory whose envelope
   ///   decrypts under the user's key — it was encrypted under the wrong key
   ///   (#505, decision 2).
+  /// - A role not yet known ([ProjectRef.unknownRole]): no activity or memory
+  ///   is touched, only the journal entries (#681 D9b).
   ///
   /// Then, as owner, the encrypted profile of every legacy GPX or edited
   /// activity is re-measured and its gain corrected (decision 12, see
@@ -381,21 +383,22 @@ class EncryptionMigration {
           _checkSession();
           expected = await _encryptMemory(mem, expected, result);
         }
-      } else {
-        // Only once the server has named the trip's owner: a ref built from a
-        // URL does not know it yet, and nothing is decided from an unknown
-        // owner (#681 D9b).
-        if (ref.ownerId != null) {
-          for (final act in trip.envelopeActivities) {
-            _checkSession();
-            expected = await _repairShared(ref, act.id, act.fields,
-                act.signature, expected, result, othersTrip: true);
-          }
+      } else if (role != ProjectRef.unknownRole) {
+        // A non-owner role the server gave (`caller_role`): the trip is
+        // another user's, whatever the ref knows of its owner — a ref built
+        // from a URL has none (#681 D9b).
+        for (final act in trip.envelopeActivities) {
+          _checkSession();
+          expected = await _repairShared(ref, act.id, act.fields,
+              act.signature, expected, result, othersTrip: true);
         }
         for (final mem in trip.memories) {
           _checkSession();
           expected = await _restoreMemory(mem, expected, result);
         }
+      } else {
+        // Role unknown: neither owner nor not, so no activity or memory is
+        // touched (#681 D9b). Journal entries are the author's own, below.
       }
       for (final j in trip.journals) {
         _checkSession();

@@ -763,13 +763,33 @@ void main() {
       expect(_server.writes, isEmpty);
     });
 
-    test('a trip ref without its owner id runs no repair', () async {
-      // Nothing is decided from an owner the server has not given (#681 D9b).
+    test('an editor-role ref with no owner id runs the repair', () async {
+      // A trip opened from a URL: the server's caller_role, not the ref's
+      // owner, says the trip is another user's (#681 D9b, U4R1-1).
       _server.activities[-5] = await _encrypted(_plainActivity('Ride with Ana'), _enc);
 
       await _friendPass(ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'editor'));
 
+      expect(_server.writePaths, ['/api/activities/-5']);
+      expect(_server.activities[-5]!['name'], 'Ride with Ana');
+    });
+
+    test('an unknown-role ref repairs nothing and restores no memories',
+        () async {
+      _server.activities[-5] = await _encrypted(_plainActivity('Ride with Ana'), _enc);
+      _server.memories[1] = {
+        'name': await _enc.encryptText('Summit'),
+        'date': '2026-01-01',
+      };
+      _server.role = 'editor';
+      final trip = CatchUpPayload.of(_server.meta());
+
+      await _migration.encryptTrip(const ProjectRef.fromUrl('Trip'), trip,
+          role: ProjectRef.unknownRole, lockVersion: trip.lockVersion!);
+
       expect(_server.log, isEmpty);
+      expect(_isEnv(_server.activities[-5]!['name']), isTrue);
+      expect(_isEnv(_server.memories[1]!['name']), isTrue);
     });
 
     test('a viewer runs no repair', () async {
