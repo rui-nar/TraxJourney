@@ -107,6 +107,37 @@ def test_bad_options_are_refused(request_dict):
         VideoOptions.from_request(request_dict)
 
 
+def test_overview_options_round_trip():
+    # VIDEO_OVERVIEW_FRAMING_PLAN D1: stored only when not the default.
+    defaults = VideoOptions.from_request({"length_s": 30, "days": ["2026-05-01"]})
+    assert (defaults.framing, defaults.context) == ("selection", "none")
+    assert defaults.to_request() == {"length_s": 30, "pacing": "fit", "days": ["2026-05-01"]}
+    explicit = VideoOptions.from_request({"length_s": 30, "days": ["2026-05-01"],
+                                          "overview_framing": "selection",
+                                          "overview_context": "none"})
+    assert explicit == defaults and explicit.to_request() == defaults.to_request()
+    for framing, context in [("trip", "none"), ("selection", "faded"), ("trip", "faded")]:
+        opts = VideoOptions(length_s=30, days=[D0], framing=framing, context=context)
+        stored = opts.to_request()
+        assert stored.get("overview_framing", "selection") == framing
+        assert stored.get("overview_context", "none") == context
+        assert ("overview_framing" in stored) == (framing != "selection")
+        assert ("overview_context" in stored) == (context != "none")
+        assert VideoOptions.from_request(stored) == opts
+
+
+@pytest.mark.parametrize("request_dict", [
+    {"length_s": 30, "overview_framing": "trip"},                 # no days
+    {"length_s": 30, "overview_context": "faded"},                # no days
+    {"length_s": 30, "days": ["2026-05-01"], "overview_framing": "world"},
+    {"length_s": 30, "days": ["2026-05-01"], "overview_context": "dim"},
+    {"length_s": 30, "days": ["2026-05-01"], "overview_framing": True},
+])
+def test_bad_overview_options_are_refused(request_dict):
+    with pytest.raises(ValueError):
+        VideoOptions.from_request(request_dict)
+
+
 def test_steps_and_the_cap():
     assert REAL_TIME_STEPS[0] == 0.5 and REAL_TIME_STEPS[-1] == 10.0
     assert len(REAL_TIME_STEPS) == 20

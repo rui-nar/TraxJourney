@@ -88,6 +88,49 @@ it to `plan_bands`, and `fixed_zoom` uses it.
 The bench and `python -m src.video` take `--length`, `--seconds-per-day` and
 `--days 2026-07-04,2026-07-05`.
 
+## Overview framing and the rest of the trip
+
+(docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md.) With the `overview` camera and a
+selection, two more choices say how the selected days sit in the trip:
+
+- **`overview_framing`**: `"selection"` (default) fits the camera to the
+  selected days' route; `"trip"` fits it to the whole trip, everything a
+  full-trip video would draw (D2).
+- **`overview_context`**: `"none"` (default) draws nothing outside the
+  selection; `"faded"` draws the rest of the trip as a still white line at
+  alpha 64, under the selection's own route (D4).
+
+Both are accepted only with `camera: "overview"` and `days`: a non-default
+value otherwise is a 422 (D1). They are stored in `request_json` only when not
+the default, so a request without them stores and renders exactly as before.
+`timeline_for_options` puts the result on the timeline (`Timeline.frame_box`,
+`Timeline.context`), so the camera, the overlay, the preview and the bench
+need no new argument (D3). The plan response has `overview_options: true`; a
+client that doesn't see it hides both choices (D8).
+
+**Encrypted trips.** The faded trip draws every activity, so every encrypted
+activity of the trip needs its decrypted line: the 409 lists them all, and
+`geometry.json` keeps them all (D6). The whole-trip framing without the faded
+trip needs less: the 409's `bounds_required` lists the encrypted activities
+outside the selection, and the client sends `trip_bounds`
+(`{west, south, east, north}`, degrees, longitudes unwrapped so `west ≤ east`,
+at most 360° wide), the box that contains them, computed on the device (D5).
+`consent_required` still lists the selection's own encrypted activities. The
+409 body always has `bounds_required`, empty when no box is needed. An invalid
+box is a 422 whose detail names the field, never a value. A box that isn't
+needed is checked, then ignored.
+
+The box is derived from encrypted data, so it is handled like consent geometry
+(D7): it goes only to the job's `bounds.json` beside `geometry.json` (mode
+0600, written only when used), never to the row, a log line or an error.
+`delete_job_geometry` and the hourly sweep remove both files, so every path
+that deletes one deletes the other.
+
+The bench and `python -m src.video` take `--framing trip` and
+`--context faded` (the bench refuses them without `--camera overview`, as the
+API does). The CLI also takes `--trip-bounds W,S,E,N`, for testing, and prints
+the box it frames and the number of faded legs after the clips.
+
 ## Camera (`src/video/camera.py`)
 
 `camera_path(timeline, fps, size, mode)` offers four camera values

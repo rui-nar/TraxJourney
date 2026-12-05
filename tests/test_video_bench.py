@@ -367,3 +367,51 @@ def test_the_timeline_cli_takes_the_same_options_and_prints_rest_days(db, capsys
     out = capsys.readouterr().out
     assert out.startswith(f"{real_time_length(2, 5.0):g} s video:")
     assert "2026-05-02  rest day   5.00 s" in out
+
+
+# ── overview framing (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md) ─────────────
+
+def test_bench_frames_the_whole_trip_and_fades_the_rest(db, tmp_path, monkeypatch):
+    """``--framing``/``--context`` reach the timeline the bench encodes; the
+    one-day trip has no rest to fade."""
+    rc, captured = _bench_timeline(db, tmp_path, monkeypatch, "--camera", "overview",
+                                   "--days", "2026-05-01", "--framing", "trip",
+                                   "--context", "faded")
+    assert rc == 0
+    assert captured["timeline"].frame_box is not None
+    assert captured["timeline"].context == ()
+    rc, captured = _bench_timeline(db, tmp_path, monkeypatch, "--camera", "overview",
+                                   "--days", "2026-05-01")
+    assert rc == 0 and captured["timeline"].frame_box is None
+
+
+@pytest.mark.parametrize("flags", [
+    ["--framing", "trip", "--days", "2026-05-01"],                        # variable camera
+    ["--camera", "fixed", "--context", "faded", "--days", "2026-05-01"],
+    ["--camera", "overview", "--framing", "trip"],                        # no days
+    ["--camera", "overview", "--framing", "whole", "--days", "2026-05-01"],
+])
+def test_bench_refuses_overview_options_outside_an_overview_selection(flags):
+    with pytest.raises(SystemExit) as info:
+        bench.main(["--project", "x", "--owner", "1", *flags])
+    assert info.value.code == 2
+
+
+def test_the_timeline_cli_prints_the_whole_trip_box_with_trip_bounds(db, capsys):
+    from src.video.__main__ import main
+    rc = main(["--project", "Ride trip", "--owner", str(db["owner"]), "--length", "10",
+               "--days", "2026-05-01", "--framing", "trip",
+               "--trip-bounds", "10.5,40.25,20.75,45.5"])
+    assert rc == 0
+    line = capsys.readouterr().out.splitlines()[-1]
+    assert line.startswith("overview frames the whole trip:")
+    assert "E 20.75" in line and "S 40.25" in line
+
+
+@pytest.mark.parametrize("bounds", ["1,2,3", "20,40,10,45", "0,95,1,96", "a,b,c,d"])
+def test_the_timeline_cli_refuses_a_bad_trip_bounds(bounds):
+    from src.video.__main__ import main
+    with pytest.raises(SystemExit) as info:
+        main(["--project", "x", "--owner", "1", "--days", "2026-05-01", "--framing", "trip",
+              "--trip-bounds", bounds])
+    assert info.value.code == 2

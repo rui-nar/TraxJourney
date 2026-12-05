@@ -22,7 +22,9 @@ and it is failed only by age in the hourly sweep — never by the ``video``
 worker's startup sweep, since ``default`` has more than one consumer.
 
 Consent geometry (D2) is plaintext for an encrypted trip. It exists only as
-the job's ``geometry.json`` and is deleted on every terminal path. It never
+the job's ``geometry.json`` and is deleted on every terminal path; so is a
+whole-trip framing's ``bounds.json`` (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md
+D7), which ``paths`` deletes and sweeps with it. Neither ever
 goes into the job row, a log line, an exception message or an email — which
 is why ``error_message`` only ever holds one of the fixed reasons below and
 failures are logged by exception type and traceback, never by message.
@@ -250,10 +252,11 @@ def _run(job_id: int) -> None:
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         geometry = paths.read_job_geometry(uid, job_id)
+        trip_bounds = paths.read_job_bounds(uid, job_id)
         written = (_preview_renderer if preview else _renderer)()(
             job_id=job_id, user_info_id=uid, project_id=project_id,
             request=request, out_path=out_path, geometry=geometry,
-            progress=_progress,
+            progress=_progress, trip_bounds=trip_bounds,
         )
     except BaseException as exc:  # noqa: BLE001 — every failure ends the job
         _log.error("Video job %s failed: %s", job_id, _describe(exc))
@@ -354,9 +357,10 @@ def sweep_video_jobs(now: Optional[float] = None) -> dict:
        and failing one sends no email (D7).
     2. Expires finished videos and previews past ``expires_at``: row →
        ``expired``, file deleted.
-    3. Deletes a ``geometry.json`` whose job is terminal or gone — never one
-       whose job is ``pending`` or ``running``, however old: a waiting job
-       still needs it, and a stale one was failed in step 1, which deleted it.
+    3. Deletes a ``geometry.json`` or ``bounds.json`` whose job is terminal
+       or gone — never one whose job is ``pending`` or ``running``, however
+       old: a waiting job still needs it, and a stale one was failed in step
+       1, which deleted it. Both count in ``geometry_deleted``.
     """
     now = time.time() if now is None else now
     done = {"failed": 0, "expired": 0, "geometry_deleted": 0}

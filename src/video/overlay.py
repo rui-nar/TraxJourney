@@ -54,6 +54,10 @@ MODE_LABELS: Dict[str, str] = {
 
 _FAINT: RGB = (255, 255, 255)
 _FAINT_ALPHA = 96
+# The rest of the trip, faded, under the selection's route (overview framing
+# plan D4): two thirds of the faint route's alpha, so its untravelled line
+# (96) stays distinguishable.
+_CONTEXT_ALPHA = 64
 _CASING: RGB = (20, 24, 32)
 _PANEL = (12, 14, 20, 150)
 _TEXT: RGB = (255, 255, 255)
@@ -204,8 +208,8 @@ class _Route:
     indices an ``array('i')`` (docs/plans/VIDEO_PREVIEW_PLAN.md, D11), with their
     blocks' bboxes (:func:`_blocks`, about 0.5 byte per kept point)."""
 
-    def __init__(self, timeline: Timeline) -> None:
-        self.legs = timeline.legs
+    def __init__(self, legs: Sequence) -> None:
+        self.legs = legs
         self.world = [_world(leg) for leg in self.legs]
         self.bbox = [(min(pts[0::2]), min(pts[1::2]), max(pts[0::2]), max(pts[1::2]))
                      for pts in self.world]
@@ -432,7 +436,11 @@ class Overlay:
         self.timeline = timeline
         self.size = size
         w, h = size
-        self.route = _Route(timeline)
+        self.route = _Route(timeline.legs)
+        self.context = _Route(timeline.context) if timeline.context else None
+        # The faded layer for the last shot drawn: (lon, lat, zoom) and layer.
+        self._context_key: Optional[Tuple[float, float, float]] = None
+        self._context_layer: Optional[Image.Image] = None
         self.modes = _modes_in_order(timeline)
         self.faint_w = max(1, round(h / 270))
         self.line_w = max(2, round(h / 160))
@@ -632,6 +640,54 @@ class Overlay:
             area = (a * ss, top * ss, b * ss, bottom * ss)
             frame.paste(color.reduce(ss, area), (x0 + a, y0 + top), mask.reduce(ss, area))
 
+    # ── the rest of the trip, faded ──────────────────────────────────────────
+
+    def _build_context(self, shot: Shot) -> Image.Image:
+        """The context legs as one frame-size RGBA layer at *shot*: white at
+        ``faint_w`` and :data:`_CONTEXT_ALPHA`, drawn :data:`ROUTE_SS` times
+        larger and box-filtered down like the route's faint line, decimated at
+        the shot's zoom level, only the runs that can touch the frame."""
+        route = self.context
+        w, h = self.size
+        scale = TILE_SIZE * 2 ** shot.zoom
+        cx, cy = lonlat_to_world(shot.lon, shot.lat)
+        ox, oy = w / 2 - cx * scale, h / 2 - cy * scale
+        level = max(0, min(22, int(shot.zoom)))
+        kept, blocks = route.kept(level), route.blocks(level)
+        reach = self.faint_w + 4
+        rect = None
+        if _CLIP:
+            rect = ((-reach - ox) / scale, (-reach - oy) / scale,
+                    (w + reach - ox) / scale, (h + reach - oy) / scale)
+        ss = ROUTE_SS
+        c = (ss - 1) / 2
+        mask = Image.new("L", (w * ss, h * ss), 0)
+        md = ImageDraw.Draw(mask)
+        pad = reach / scale
+        for pts, (x0, y0, x1, y1), idx, (_, leg_blocks) in zip(
+                route.world, route.bbox, kept, blocks):
+            if (x1 < cx - w / 2 / scale - pad or x0 > cx + w / 2 / scale + pad or
+                    y1 < cy - h / 2 / scale - pad or y0 > cy + h / 2 / scale + pad):
+                continue
+            runs = [(0, len(idx) - 1)] if rect is None else _runs(pts, idx, leg_blocks, rect)
+            for a, b in runs:
+                line = [((pts[2 * k] * scale + ox) * ss + c,
+                         (pts[2 * k + 1] * scale + oy) * ss + c) for k in idx[a:b + 1]]
+                if len(line) >= 2:
+                    md.line(line, fill=_CONTEXT_ALPHA, width=self.faint_w * ss)
+        layer = Image.new("RGBA", self.size, _FAINT + (0,))
+        layer.putalpha(mask.reduce(ss))
+        return layer
+
+    def _draw_context(self, frame: Image.Image, shot: Shot) -> None:
+        """Paste the faded trip under everything: the shot of an overview video
+        never changes, so its layer is built once and reused."""
+        key = (shot.lon, shot.lat, shot.zoom)
+        if key != self._context_key:
+            self._context_layer = self._build_context(shot)
+            self._context_key = key
+        frame.paste(self._context_layer, (0, 0), self._context_layer)
+
     # ── marker and HUD ───────────────────────────────────────────────────────
 
     def _draw_marker(self, frame: Image.Image, shot: Shot, state: FrameState) -> None:
@@ -750,6 +806,16 @@ class Overlay:
             draw.line(line, fill=255, width=outer, joint="curve")
             for x, y in (line[0], line[len(line) - 1]):
                 draw.ellipse((x - outer / 2, y - outer / 2, x + outer / 2, y + outer / 2), fill=255)
+        # The faded trip's footprint, ranked after the selection's: a layout
+        # never covers the selection to spare it.
+        faded = None
+        if self.context is not None:
+            faded = Image.new("L", self.size, 0)
+            fd = ImageDraw.Draw(faded)
+            for pts in self.context.world:
+                line = ImagePath.Path(_Scaled(pts, scale, ox, oy))
+                if len(line) >= 2:
+                    fd.line(line, fill=255, width=self.faint_w)
         states = self._clip_states()
         r = self.marker_d / 2
         for x, y in {(round(mx * scale + ox), round(my * scale + oy))
@@ -764,10 +830,17 @@ class Overlay:
             rect = self._panel_rect(corner, *extents[role])
             return sum(footprint.crop(rect).histogram()[1:])
 
+        def covered_faded(role: str, corner: str) -> int:
+            if faded is None or not all(extents[role]):
+                return 0
+            return sum(faded.crop(self._panel_rect(corner, *extents[role])).histogram()[1:])
+
         cost = {(role, c): covered(role, c) for role in _HUD_ROLES for c in _CORNERS}
+        cost_faded = {(role, c): covered_faded(role, c) for role in _HUD_ROLES for c in _CORNERS}
 
         def rank(layout):
             return (sum(cost[pair] for pair in zip(_HUD_ROLES, layout)),
+                    sum(cost_faded[pair] for pair in zip(_HUD_ROLES, layout)),
                     sum(c != d for c, d in zip(layout, _DEFAULT_HUD)))
 
         best = min(itertools.permutations(_CORNERS, len(_HUD_ROLES)), key=rank)
@@ -840,6 +913,8 @@ class Overlay:
 
     def draw(self, frame: Image.Image, shot: Shot, state: FrameState) -> Image.Image:
         """Draw everything over *frame* (the basemap, RGB, modified in place)."""
+        if self.context is not None:
+            self._draw_context(frame, shot)
         if state.kind == "clip" and self.route_over_hud:
             self._draw_hud(frame, state)
             self._draw_route(frame, shot, state)

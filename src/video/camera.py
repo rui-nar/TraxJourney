@@ -383,7 +383,10 @@ def _clip_aims(clip: TimedClip, size: Size, fixed: Optional[_Fixed] = None) -> L
 
 def overview(timeline: Timeline, size: Size) -> View:
     """The title and end cards' view: the whole trip in
-    :data:`OVERVIEW_FILL` of the frame."""
+    :data:`OVERVIEW_FILL` of the frame — the timeline's ``frame_box`` when
+    it has one (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, D3)."""
+    if timeline.frame_box is not None:
+        return _fit_box(timeline.frame_box, size, OVERVIEW_FILL)
     return _fit(_world_points(timeline.legs), size, OVERVIEW_FILL)
 
 
