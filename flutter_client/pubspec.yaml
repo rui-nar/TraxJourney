@@ -66,7 +66,7 @@ dependencies:
   vector_map_tiles: 9.0.0-beta.13
   vector_tile_renderer: ^6.0.0
   cryptography_plus: ^3.0.0
-  flutter_secure_storage: ^10.3.1
+  flutter_secure_storage: ^11.2.0
 
   # Photo upgrade: EXIF capture time/GPS + image decoding for pHash (pure Dart, web-safe)
   exif: ^3.3.0
