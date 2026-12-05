@@ -77,16 +77,6 @@ class ProjectRef {
   /// delete the trip, transfer ownership, or grant co-owner access.
   bool get isOwner => role == 'owner';
 
-  /// Appends the `owner` query param to [url] when [ownerId] is known. Kept
-  /// only for the request bodies and queries that still name the trip
-  /// (memories, journal, people, geo, imports) until they carry `trip_id`
-  /// (issue #681, U4). Trip routes go through [path], with no owner.
-  String withOwner(String url) {
-    final id = ownerId;
-    if (id == null) return url;
-    return '$url${url.contains('?') ? '&' : '?'}owner=$id';
-  }
-
   /// Builds `/api/projects/{trip_id}` (URL-encoded) with [suffix] appended
   /// (e.g. `/meta`, `/stats?tags=x`). The id names one trip across all
   /// owners, so there is no owner param.

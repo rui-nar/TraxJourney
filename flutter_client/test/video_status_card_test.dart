@@ -141,6 +141,41 @@ void main() {
       n.dispose();
     });
 
+    test('a resumed job downloads under the trip name, not ".mp4"', () async {
+      SharedPreferences.setMockInitialValues({
+        'video_job_pending': jsonEncode(
+            {'id': 't1', 'name': 'Trip', 'role': 'owner', 'jobId': 9}),
+      });
+      var statusCalls = 0;
+      final client = ApiClient(httpClient: MockClient((req) async {
+        if (req.url.path.endsWith('/download')) {
+          return http.Response.bytes([1], 200,
+              headers: {'content-type': 'video/mp4'});
+        }
+        // Running when resumed, done by the first poll.
+        statusCalls++;
+        return _json(200, {
+          'status': statusCalls == 1 ? 'running' : 'done',
+          'progress': statusCalls == 1 ? 0.25 : 1.0,
+        });
+      }))
+        ..setToken('jwt');
+      String? name;
+      final n = VideoStatusNotifier(
+          client: client,
+          pollInterval: Duration.zero,
+          save: (b, f) => name = f);
+
+      // Opened from a URL that carries the id only: the name is empty.
+      await n.resume(const ProjectRef.fromUrl('t1'));
+      await pumpEventQueue(times: 20);
+      expect(n.state, VideoCardState.done);
+      await n.download();
+
+      expect(name, 'Trip.mp4');
+      n.dispose();
+    });
+
     test("another trip's stored job is left alone", () async {
       final stored = jsonEncode(
           {'id': 't2', 'name': 'Trip', 'role': 'owner', 'jobId': 9});

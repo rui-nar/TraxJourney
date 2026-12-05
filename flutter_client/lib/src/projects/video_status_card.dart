@@ -132,7 +132,9 @@ class VideoStatusNotifier extends ChangeNotifier {
         await _clearPendingJob();
         return;
       }
-      _ref = ref;
+      // A ref built from a URL has no name yet; the saved job's ref has the
+      // one the video file is named after (issue #681).
+      _ref = ref.name.isEmpty ? pendingRef : ref;
       _jobId = jobId;
       _startedAt = _now();
       stage = s.stage;

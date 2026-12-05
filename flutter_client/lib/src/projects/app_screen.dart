@@ -502,7 +502,8 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
         selection: selection,
         activities: () => notifier.itemsFacet.activities,
         onStarted: (jobId) {
-          _videoStatusNotifier.start(ref: widget.projectRef, jobId: jobId);
+          _videoStatusNotifier.start(
+              ref: widget.projectRef.orKnown(notifier.ref), jobId: jobId);
           messenger.showSnackBar(const SnackBar(
               content: Text("Making your video — we'll email you a link "
                   "when it's ready.")));

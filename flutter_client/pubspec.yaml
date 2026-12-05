@@ -82,9 +82,6 @@ dev_dependencies:
   # the abstract interface tests have to implement since file_picker 12.
   cross_file: ^0.3.5
   flutter_lints: ^6.0.0
-  # Referenced directly by the saved-UI-state tests, which stand in a store that
-  # refuses writes to prove a failed save deletes nothing (#409).
-  shared_preferences_platform_interface: ^2.4.2
   # Referenced directly by test/helpers/fake_url_launcher.dart, which stands in
   # for the platform so link tests can see which URL a tap opens (#421).
   url_launcher_platform_interface: ^2.3.2

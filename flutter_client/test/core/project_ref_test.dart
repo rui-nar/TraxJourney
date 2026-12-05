@@ -102,20 +102,6 @@ void main() {
     });
   });
 
-  group('ProjectRef.withOwner (kept for the bodies U4 converts)', () {
-    test('owner unknown: URL is returned unchanged', () {
-      expect(const ProjectRef.fromUrl('abc').withOwner('/api/memories/'),
-          '/api/memories/');
-    });
-
-    test('owner known: appends ?owner=<id> or &owner=<id>', () {
-      const ref = ProjectRef(id: 'abc', name: 'Trip', ownerId: 7, role: 'editor');
-      expect(ref.withOwner('/api/memories/'), '/api/memories/?owner=7');
-      expect(ref.withOwner('/api/geo/project?x=1'),
-          '/api/geo/project?x=1&owner=7');
-    });
-  });
-
   group('ProjectRef.routeParams', () {
     test('carries the trip id only, own or shared', () {
       expect(const ProjectRef(id: 'abc', name: 'Trip', role: 'owner')
