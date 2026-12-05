@@ -139,4 +139,8 @@ Found by the orchestrator running every unit's acceptance grep against the code 
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open (U1 second pass in progress; complete fix added to U3 step 7)
+- Outcome: fixed (d93d0631; complete fix in U3 step 7)
+
+## Unit review U1, round 2 — 2026-12-05, reviewed at d93d0631 (fix only)
+
+No findings.
