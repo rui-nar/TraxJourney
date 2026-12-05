@@ -131,9 +131,9 @@ def test_edit_track_reload_defers_full_elevation_profile(env, monkeypatch):
     seen = []
     orig = activities_mod._repo.get_project
 
-    def _spy(sess, user_info_id, project_name, **kwargs):
+    def _spy(sess, project_id, **kwargs):
         seen.append(kwargs)
-        return orig(sess, user_info_id, project_name, **kwargs)
+        return orig(sess, project_id, **kwargs)
 
     monkeypatch.setattr(activities_mod._repo, "get_project", _spy)
     points = [{"lat": lat, "lng": lng, "elev": e}
@@ -217,9 +217,9 @@ def test_reset_reload_defers_full_elevation_profile(env, monkeypatch):
     seen = []
     orig = activities_mod._repo.get_project
 
-    def _spy(sess, user_info_id, project_name, **kwargs):
+    def _spy(sess, project_id, **kwargs):
         seen.append(kwargs)
-        return orig(sess, user_info_id, project_name, **kwargs)
+        return orig(sess, project_id, **kwargs)
 
     monkeypatch.setattr(activities_mod._repo, "get_project", _spy)
     resp = client.post("/api/projects/My Trip/activities/111/reset")

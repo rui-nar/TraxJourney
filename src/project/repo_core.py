@@ -47,6 +47,12 @@ class StaleWriteError(Exception):
     surface a 409 to the client."""
 
 
+class ProjectNotFoundError(Exception):
+    """Raised by save_project when the trip's row no longer exists: it was
+    deleted after the project was loaded. save_project never creates a row
+    (#681, D7); creating a trip is the create and import paths' job."""
+
+
 def _parse_day_meta_json(raw: str | None) -> tuple[dict, str]:
     """Parse a stored day-meta blob, tolerating rubble.
 
@@ -181,7 +187,12 @@ class ProjectCoreMixin:
         return [{"trip_id": r.public_id, "name": r.name,
                  "filename": r.name + ProjectIO.EXTENSION} for r in rows]
 
-    def project_exists(self, sess: Session, user_info_id: int, name: str) -> bool:
+    def name_taken(self, sess: Session, user_info_id: int, name: str) -> bool:
+        """Whether the owner already has a trip called *name*.
+
+        Names stay unique per owner (#681, D8): this is the check behind
+        create, rename and import, not a way to find a trip.
+        """
         row = sess.exec(
             select(DBProject).where(
                 DBProject.user_info_id == user_info_id,
@@ -211,13 +222,12 @@ class ProjectCoreMixin:
     def get_project(
         self,
         sess: Session,
-        user_info_id: int,
-        name: str,
+        project_id: int,
         include_heavy: bool = True,
         include_elevation: bool = True,
         journal_user_id: Optional[int] = None,
     ) -> Optional[Project]:
-        """Load a project from DB. Returns ``None`` if no DB row exists.
+        """Load the trip *project_id* from DB. Returns ``None`` if no DB row exists.
 
         journal_user_id (issue #106) filters journal entries — and their timeline
         items — to those authored by that user (a NULL author = the project
@@ -235,7 +245,7 @@ class ProjectCoreMixin:
         spinning-disk NAS storage this avoids the overflow-page reads that made a
         cold geo load time out.
         """
-        row = self._get_project_row(sess, user_info_id, name)
+        row = sess.get(DBProject, project_id)
 
         if row is None:
             return None
@@ -265,9 +275,12 @@ class ProjectCoreMixin:
             return None
         return self._row_to_project(sess, row, include_heavy=False)
 
-    def create_project(self, sess: Session, user_info_id: int, name: str) -> Project:
-        """Create an empty project in the DB and return it."""
-        empty_project = Project(name=name)
+    def create_project(self, sess: Session, user_info_id: int, name: str) -> str:
+        """Create an empty project in the DB and return its ``public_id``.
+
+        Taken from the row just written, not looked up by name afterwards,
+        which a rename committed in between would defeat (#681, U1R1-1).
+        """
         row = DBProject(
             user_info_id=user_info_id,
             name=name,
@@ -278,12 +291,12 @@ class ProjectCoreMixin:
         )
         sess.add(row)
         sess.commit()
-        return empty_project
+        return row.public_id
 
     def save_project(
         self,
         sess: Session,
-        user_info_id: int,
+        project_id: int,
         project: Project,
         *,
         check_version: bool = False,
@@ -299,9 +312,11 @@ class ProjectCoreMixin:
 
         ``activity_user_id`` is the account adding activities — the importer,
         which for a shared project (issue #106) may be a companion rather than
-        the project owner passed as ``user_info_id``. A new Strava row records
-        it as ``strava_user_id``, whose token later refreshes it. Defaults to
-        ``user_info_id``.
+        the trip's owner. A new Strava row records it as ``strava_user_id``,
+        whose token later refreshes it. Defaults to the trip's owner.
+
+        Updates the row *project_id* and never creates one (#681, D7): raises
+        :class:`ProjectNotFoundError` when it no longer exists.
 
         Pass ``check_version=True`` for load-then-mutate-then-save flows that
         must not clobber a concurrent write (e.g. the segment endpoints and the
@@ -323,11 +338,9 @@ class ProjectCoreMixin:
                 "filtered view (journal_user_id) and its item list is incomplete. "
                 "Reload it without journal_user_id to mutate it."
             )
-        row = self._get_project_row(sess, user_info_id, project.name)
+        row = sess.get(DBProject, project_id)
         if row is None:
-            row = DBProject(user_info_id=user_info_id, name=project.name)
-            sess.add(row)
-            sess.flush()
+            raise ProjectNotFoundError(f"Project {project_id} does not exist")
 
         if check_version:
             # Atomic compare-and-swap on lock_version. rowcount 0 → another
@@ -365,7 +378,7 @@ class ProjectCoreMixin:
             sess.refresh(row)
             project.lock_version = row.lock_version
 
-        importer_id = activity_user_id if activity_user_id is not None else user_info_id
+        importer_id = activity_user_id if activity_user_id is not None else row.user_info_id
 
         row.version = project.version
         row.trip_start = project.trip_start
@@ -410,12 +423,12 @@ class ProjectCoreMixin:
 
         sess.commit()
 
-    def delete_project(self, sess: Session, user_info_id: int, name: str) -> bool:
+    def delete_project(self, sess: Session, project_id: int) -> bool:
         """Delete a project and its items. Activities are NOT deleted (shared).
 
         Returns True if a project was found and deleted, False if not found.
         """
-        row = self._get_project_row(sess, user_info_id, name)
+        row = sess.get(DBProject, project_id)
         if row is None:
             return False
 
@@ -466,11 +479,9 @@ class ProjectCoreMixin:
     # Stats computation + caching
     # ------------------------------------------------------------------
 
-    def compute_and_cache_stats(
-        self, sess: Session, user_info_id: int, name: str
-    ) -> None:
+    def compute_and_cache_stats(self, sess: Session, project_id: int) -> None:
         """Compute project statistics and persist them to DBProject.stats_json."""
-        row = self._get_project_row(sess, user_info_id, name)
+        row = sess.get(DBProject, project_id)
         if row is None:
             return
         project = self._row_to_project(sess, row)

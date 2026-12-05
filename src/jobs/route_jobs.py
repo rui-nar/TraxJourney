@@ -107,7 +107,6 @@ STUCK_JOB_AFTER_S = 30 * 60
 def create_job(
     user_info_id: int,
     project_id: int,
-    project_name: str,
     segment_id: str,
     started_at: str,
     params: Dict[str, Any],
@@ -132,7 +131,6 @@ def create_job(
         job = DBRouteJob(
             project_id=project_id,
             user_info_id=user_info_id,
-            project_name=project_name,
             segment_id=segment_id,
             started_at=started_at,
             params_json=json.dumps(params or {}),
@@ -200,7 +198,7 @@ def sweep_orphaned_jobs() -> int:
                 select(DBRouteJob).where(DBRouteJob.status.notin_(TERMINAL))
             ).all()
             pending = [
-                (j.id, j.user_info_id, j.project_name, j.segment_id,
+                (j.id, j.project_id, j.segment_id,
                  json.loads(j.params_json or "{}"), j.started_at, j.attempts)
                 for j in orphans
             ]
@@ -219,14 +217,14 @@ def sweep_orphaned_jobs() -> int:
         _log.exception("route job sweep failed to read orphans")
         return 0
 
-    for job_id, user_id, name, seg_id, params, started_at, attempts in pending:
+    for job_id, project_id, seg_id, params, started_at, attempts in pending:
         if attempts + 1 >= MAX_ATTEMPTS:
             _log.warning("route job %s abandoned after %d attempts", job_id, attempts)
-            _fail_segment_for(user_id, name, seg_id, started_at)
+            _fail_segment_for(project_id, seg_id, started_at)
             continue
         try:
             enqueue(QUEUE_RESOLVE, _resolve_route_job,
-                    user_id, name, seg_id, params, started_at, job_id)
+                    project_id, seg_id, params, started_at, job_id)
             requeued += 1
         except Exception:  # noqa: BLE001
             _log.exception("could not re-queue route job %s", job_id)
@@ -290,13 +288,13 @@ def _started_epoch(started_at: Optional[str]) -> Optional[float]:
 
 
 def _fail_segment_for(
-    user_info_id: int, name: str, seg_id: str, started_at: Optional[str]
+    project_id: int, seg_id: str, started_at: Optional[str]
 ) -> None:
     """Flip an abandoned job's segment out of "pending" so the UI stops spinning."""
     from api.segments import _mark_segment_failed
 
     _mark_segment_failed(
-        user_info_id, name, seg_id,
+        project_id, seg_id,
         "Route resolution did not survive a server restart — please try again.",
         started_at,
     )
@@ -325,11 +323,11 @@ def sweep_degraded_segments() -> int:
     try:
         with get_session() as sess:
             rows = sess.exec(
-                select(DBProjectItem, DBProject.user_info_id, DBProject.name)
+                select(DBProjectItem, DBProject.user_info_id)
                 .join(DBProject, DBProject.id == DBProjectItem.project_id)
                 .where(DBProjectItem.item_type == "segment")
             ).all()
-            for row, user_info_id, name in rows:
+            for row, user_info_id in rows:
                 seg = ConnectingSegment.from_dict(json.loads(row.segment_json or "{}"))
                 if seg.route_status != "resolved":
                     continue
@@ -338,7 +336,7 @@ def sweep_degraded_segments() -> int:
                 if seg.route_degrade_retries >= MAX_DEGRADE_RETRIES:
                     continue
                 candidates.append((
-                    row.project_id, user_info_id, name, seg.id,
+                    row.project_id, user_info_id, seg.id,
                     seg.route_degrade_retries,
                     {
                         "hafas_provider": seg.hafas_provider,
@@ -351,9 +349,9 @@ def sweep_degraded_segments() -> int:
         return 0
 
     retried = 0
-    for project_id, user_info_id, name, seg_id, retries, params in candidates:
+    for project_id, user_info_id, seg_id, retries, params in candidates:
         if _requeue_resolve(
-            project_id, user_info_id, name, seg_id, params,
+            project_id, user_info_id, seg_id, params,
             extra_fields={"route_degrade_retries": retries + 1},
             reason="degraded retry",
         ):
@@ -365,7 +363,7 @@ def sweep_degraded_segments() -> int:
 
 
 def _requeue_resolve(
-    project_id: int, user_info_id: int, name: str, seg_id: str,
+    project_id: int, user_info_id: int, seg_id: str,
     params: Dict[str, Any], *, extra_fields: Dict[str, Any], reason: str,
 ) -> bool:
     """Flip one resolved segment back to pending and queue a fresh resolve.
@@ -409,12 +407,12 @@ def _requeue_resolve(
     # Mirrors resolve_segment_route: a cached /meta must not keep serving
     # the pre-retry "resolved+degraded" state, including to a client's own
     # periodic degraded-route-upgrade check (project_notifier.dart).
-    bust_geo_cache(user_info_id, name)
+    bust_geo_cache(project_id)
 
-    job_id = create_job(user_info_id, project_id, name, seg_id, started_at, params)
+    job_id = create_job(user_info_id, project_id, seg_id, started_at, params)
     try:
         enqueue(QUEUE_RESOLVE, _resolve_route_job,
-                user_info_id, name, seg_id, params, started_at, job_id)
+                project_id, seg_id, params, started_at, job_id)
         return True
     except Exception:  # noqa: BLE001
         _log.exception("could not enqueue %s for seg=%s", reason, seg_id)
@@ -474,11 +472,11 @@ def sweep_stale_resolver_segments() -> int:
     try:
         with get_session() as sess:
             rows = sess.exec(
-                select(DBProjectItem, DBProject.user_info_id, DBProject.name)
+                select(DBProjectItem, DBProject.user_info_id)
                 .join(DBProject, DBProject.id == DBProjectItem.project_id)
                 .where(DBProjectItem.item_type == "segment")
             ).all()
-            for row, user_info_id, name in rows:
+            for row, user_info_id in rows:
                 seg = ConnectingSegment.from_dict(json.loads(row.segment_json or "{}"))
                 if seg.segment_type != "train":
                     continue
@@ -493,7 +491,7 @@ def sweep_stale_resolver_segments() -> int:
                 if seg.route_resolver_version >= RESOLVER_VERSION:
                     continue
                 candidates.append((
-                    row.project_id, user_info_id, name, seg.id,
+                    row.project_id, user_info_id, seg.id,
                     {
                         "hafas_provider": seg.hafas_provider,
                         "train_number": seg.train_number,
@@ -514,9 +512,9 @@ def sweep_stale_resolver_segments() -> int:
         return 0
 
     retried = 0
-    for project_id, user_info_id, name, seg_id, params in candidates:
+    for project_id, user_info_id, seg_id, params in candidates:
         if _requeue_resolve(
-            project_id, user_info_id, name, seg_id, params,
+            project_id, user_info_id, seg_id, params,
             # No counter to bump: the resolve stamps RESOLVER_VERSION on its
             # verdict, and that is what takes the segment out of this candidate
             # set. route_degrade_retries belongs to the other sweep and is left

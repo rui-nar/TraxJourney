@@ -1772,7 +1772,7 @@ def test_a_project_deleted_mid_chain_stops_the_next_job_quietly(env, broker):
     scan_job.start_scan(scan_id)
     broker.run_one()   # prepare
     with Session(env.engine) as sess:
-        assert ProjectRepo().delete_project(sess, env.owner, "Trip")
+        assert ProjectRepo().delete_project(sess, env.project)
         sess.commit()
     broker.drain()
 

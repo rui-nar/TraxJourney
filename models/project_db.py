@@ -729,6 +729,8 @@ class DBRouteJob(sqlmodel.SQLModel, table=True):
     ``started_at`` is the same token written to the segment's
     ``route_started_at``: it is what lets a superseded job's verdict be
     discarded rather than overwriting a newer attempt.
+
+    The job runs by ``project_id`` (#681, D7): a rename does not lose it.
     """
 
     __tablename__ = "routejob"
@@ -736,7 +738,6 @@ class DBRouteJob(sqlmodel.SQLModel, table=True):
     id: Optional[int] = sqlmodel.Field(default=None, primary_key=True)
     project_id: int = sqlmodel.Field(foreign_key="project.id", index=True)
     user_info_id: int = sqlmodel.Field(foreign_key="userinfo.id", index=True)
-    project_name: str                        # the job runs by (owner, name)
     segment_id: str = sqlmodel.Field(index=True)
     status: str = sqlmodel.Field(default="pending", index=True)  # pending|running|done|failed
     # ISO-8601 UTC; matches the segment's route_started_at for this attempt.

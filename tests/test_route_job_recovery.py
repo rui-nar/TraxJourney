@@ -75,7 +75,7 @@ def _jobs(engine):
 class TestJobLifecycle:
     def test_a_job_is_recorded_pending(self, env):
         engine, user_id, project_id = env
-        job_id = create_job(user_id, project_id, "Trip", "seg-1", "2026-07-30T10:00:00Z",
+        job_id = create_job(user_id, project_id, "seg-1", "2026-07-30T10:00:00Z",
                             {"hafas_provider": "vr"})
 
         jobs = _jobs(engine)
@@ -88,7 +88,7 @@ class TestJobLifecycle:
 
     def test_status_transitions_are_recorded(self, env):
         engine, user_id, project_id = env
-        job_id = create_job(user_id, project_id, "Trip", "seg-1", "t", {})
+        job_id = create_job(user_id, project_id, "seg-1", "t", {})
 
         mark_running(job_id)
         assert _jobs(engine)[0].status == "running"
@@ -100,7 +100,7 @@ class TestJobLifecycle:
 
     def test_failure_records_the_message(self, env):
         engine, user_id, project_id = env
-        job_id = create_job(user_id, project_id, "Trip", "seg-1", "t", {})
+        job_id = create_job(user_id, project_id, "seg-1", "t", {})
         mark_failed(job_id, "overpass exploded")
 
         failed = _jobs(engine)[0]
@@ -110,8 +110,8 @@ class TestJobLifecycle:
     def test_a_new_request_supersedes_the_previous_job(self, env):
         """Otherwise the sweep would re-queue a job whose verdict is discarded."""
         engine, user_id, project_id = env
-        first = create_job(user_id, project_id, "Trip", "seg-1", "t1", {})
-        second = create_job(user_id, project_id, "Trip", "seg-1", "t2", {})
+        first = create_job(user_id, project_id, "seg-1", "t1", {})
+        second = create_job(user_id, project_id, "seg-1", "t2", {})
 
         by_id = {j.id: j for j in _jobs(engine)}
         assert by_id[first].status == "failed"
@@ -129,7 +129,7 @@ class TestJobLifecycle:
 class TestStartupSweep:
     def test_a_pending_job_is_requeued(self, env, monkeypatch):
         engine, user_id, project_id = env
-        job_id = create_job(user_id, project_id, "Trip", "seg-1", "t",
+        job_id = create_job(user_id, project_id, "seg-1", "t",
                             {"hafas_provider": "vr"})
 
         enqueued: list = []
@@ -142,14 +142,14 @@ class TestStartupSweep:
         assert sweep_orphaned_jobs() == 1
         assert len(enqueued) == 1
         _queue, args = enqueued[0]
-        assert args[:3] == (user_id, "Trip", "seg-1")
-        assert args[3] == {"hafas_provider": "vr"}
-        assert args[5] == job_id
+        assert args[:2] == (project_id, "seg-1")
+        assert args[2] == {"hafas_provider": "vr"}
+        assert args[4] == job_id
 
     def test_a_running_job_is_requeued_too(self, env, monkeypatch):
         """At startup nothing is executing, so "running" means "died mid-run"."""
         engine, user_id, project_id = env
-        job_id = create_job(user_id, project_id, "Trip", "seg-1", "t", {})
+        job_id = create_job(user_id, project_id, "seg-1", "t", {})
         mark_running(job_id)
 
         import src.jobs.queue as queue_mod
@@ -161,7 +161,7 @@ class TestStartupSweep:
 
     def test_terminal_jobs_are_left_alone(self, env, monkeypatch):
         engine, user_id, project_id = env
-        mark_done(create_job(user_id, project_id, "Trip", "seg-1", "t", {}))
+        mark_done(create_job(user_id, project_id, "seg-1", "t", {}))
 
         import src.jobs.queue as queue_mod
         enqueued: list = []
@@ -174,7 +174,7 @@ class TestStartupSweep:
     def test_a_job_that_keeps_dying_is_abandoned_not_looped(self, env, monkeypatch):
         """A poison job would otherwise take a worker down on every boot."""
         engine, user_id, project_id = env
-        job_id = create_job(user_id, project_id, "Trip", "seg-1", "t", {})
+        job_id = create_job(user_id, project_id, "seg-1", "t", {})
 
         import src.jobs.queue as queue_mod
         monkeypatch.setattr(queue_mod, "enqueue", lambda q, f, *a, **k: True)
@@ -189,7 +189,7 @@ class TestStartupSweep:
     def test_an_abandoned_job_unsticks_its_segment(self, env, monkeypatch):
         """The tile must stop spinning even when we give up on the job."""
         engine, user_id, project_id = env
-        create_job(user_id, project_id, "Trip", "seg-1", TOKEN, {})
+        create_job(user_id, project_id, "seg-1", TOKEN, {})
 
         import src.jobs.queue as queue_mod
         monkeypatch.setattr(queue_mod, "enqueue", lambda q, f, *a, **k: True)
@@ -267,8 +267,8 @@ class TestDegradedSegmentSweep:
 
         assert sweep_degraded_segments() == 1
         assert len(enqueued) == 1
-        user_arg, name_arg, seg_id_arg, params, _started_at, _job_id = enqueued[0]
-        assert (user_arg, name_arg, seg_id_arg) == (user_id, "Trip", "seg-1")
+        project_arg, seg_id_arg, params, _started_at, _job_id = enqueued[0]
+        assert (project_arg, seg_id_arg) == (project_id, "seg-1")
         assert params == {
             "hafas_provider": "db", "train_number": "ICE 596", "date": "2026-08-01",
         }
@@ -321,7 +321,7 @@ class TestDegradedSegmentSweep:
     # sweep, so a route that isn't the user's train stuck forever (issue #277).
 
     def test_a_hafas_fallback_segment_is_retried(self, degraded_env, monkeypatch):
-        engine, user_id, _project_id = degraded_env(_degraded_segment(
+        engine, user_id, project_id = degraded_env(_degraded_segment(
             route_degraded=False, route_hafas_failed=True))
 
         import src.jobs.queue as queue_mod
@@ -331,8 +331,8 @@ class TestDegradedSegmentSweep:
 
         assert sweep_degraded_segments() == 1
         assert len(enqueued) == 1
-        user_arg, name_arg, seg_id_arg, _params, _started_at, _job_id = enqueued[0]
-        assert (user_arg, name_arg, seg_id_arg) == (user_id, "Trip", "seg-1")
+        project_arg, seg_id_arg, _params, _started_at, _job_id = enqueued[0]
+        assert (project_arg, seg_id_arg) == (project_id, "seg-1")
 
         seg = json.loads(_segment_row(engine).segment_json)
         assert seg["route_status"] == "pending"
@@ -525,12 +525,12 @@ class TestStaleResolverSweep:
     def test_a_segment_with_no_stamp_is_re_resolved(self, stale_env, monkeypatch):
         """The whole point: an unstamped row is "older than any resolver we
         stamped", not "unknown, leave it alone"."""
-        engine, user_id, _project_id = stale_env(_stale_segment())
+        engine, user_id, project_id = stale_env(_stale_segment())
         enqueued = _capture_enqueue(monkeypatch)
 
         assert sweep_stale_resolver_segments() == 1
-        user_arg, name_arg, seg_id_arg, params, _started_at, _job_id = enqueued[0]
-        assert (user_arg, name_arg, seg_id_arg) == (user_id, "Trip", "seg-1")
+        project_arg, seg_id_arg, params, _started_at, _job_id = enqueued[0]
+        assert (project_arg, seg_id_arg) == (project_id, "seg-1")
         # The train the user picked is carried into the retry, same as the
         # degraded sweep — a re-resolve must not quietly become a generic one.
         assert params == {

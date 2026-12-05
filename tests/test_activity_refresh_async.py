@@ -294,9 +294,10 @@ def test_job_on_missing_row_does_not_raise(env, monkeypatch):
     _, engine, uid = env
     _use_client(monkeypatch, _FakeClient())
     with Session(engine) as sess:
+        project_id = sess.exec(select(DBProject.id)).one()
         sess.delete(sess.get(DBActivity, 111)); sess.commit()
 
-    _refresh_activity_job(uid, uid, "Trip", 111)  # must not raise
+    _refresh_activity_job(uid, project_id, 111)  # must not raise
 
 
 # ── Contract with the client's poll ───────────────────────────────────────────
@@ -417,7 +418,7 @@ def team(monkeypatch):
             sess.add(DBProjectItem(project_id=project.id, position=0,
                                    item_type="activity", activity_id=row_id))
         sess.commit()
-        ids = {"owner": owner.id, "companion": companion.id}
+        ids = {"owner": owner.id, "companion": companion.id, "trip": trip.id}
 
     current = {"uid": ids["owner"]}
     app = FastAPI()
@@ -523,7 +524,7 @@ def test_the_job_makes_no_strava_call_once_the_importer_has_left(team):
             sess.delete(member)
         sess.commit()
 
-    _refresh_activity_job(ids["companion"], ids["owner"], "Trip", 222)
+    _refresh_activity_job(ids["companion"], ids["trip"], 222)
 
     assert tokens_used == [] and fake.asked == []
     row = _row(engine, 222)

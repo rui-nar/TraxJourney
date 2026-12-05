@@ -180,7 +180,7 @@ def strava_db(monkeypatch):
         sess.add(DBProjectItem(project_id=proj.id, position=0,
                                item_type="activity", activity_id=111))
         sess.commit()
-        return engine, user.id
+        return engine, user.id, proj.id
 
 
 def _row(engine) -> DBActivity:
@@ -189,10 +189,10 @@ def _row(engine) -> DBActivity:
 
 
 def test_background_enrichment_stores_a_finite_profile(strava_db, monkeypatch):
-    engine, uid = strava_db
+    engine, uid, pid = strava_db
     monkeypatch.setattr(activities_module, "_strava_client_for_user", lambda _u: _Streams())
 
-    activities_module._enrich_activities_background([111], uid, uid, "Trip")
+    activities_module._enrich_activities_background([111], uid, pid)
 
     row = _row(engine)
     assert row.elevation_profile_json is not None
@@ -200,14 +200,14 @@ def test_background_enrichment_stores_a_finite_profile(strava_db, monkeypatch):
 
 
 def test_a_refetch_stores_finite_elevations(strava_db, monkeypatch):
-    engine, uid = strava_db
+    engine, uid, pid = strava_db
     raw = {"id": 111, "name": "Ride", "type": "Ride", "distance": 2220.0,
            "start_date": "2024-06-01T10:00:00Z", "start_date_local": "2024-06-01T12:00:00Z",
            "total_elevation_gain": _INF, "elev_high": _INF, "elev_low": -_INF}
     monkeypatch.setattr(activities_module, "_strava_client_for_user",
                         lambda _u: _Streams(raw))
 
-    activities_module._refresh_activity_job(uid, uid, "Trip", 111)
+    activities_module._refresh_activity_job(uid, pid, 111)
 
     row = _row(engine)
     assert row.refresh_status == "resolved", row.refresh_error

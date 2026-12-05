@@ -87,20 +87,20 @@ def env(monkeypatch):
             sess.add(DBProjectItem(project_id=proj.id, position=pos,
                                    item_type="activity", activity_id=aid))
         sess.commit()
-        uid = u.id
+        uid, pid = u.id, proj.id
 
     calls = []
     monkeypatch.setattr(activities_mod, "bust_geo_cache",
-                        lambda owner, name: calls.append(("geo", owner, name)))
+                        lambda project_id: calls.append(("geo", project_id)))
     monkeypatch.setattr(activities_mod, "queue_stats_refresh",
-                        lambda bt, owner, name: calls.append(("stats", owner, name)))
+                        lambda bt, project_id: calls.append(("stats", project_id)))
     monkeypatch.setattr(activities_mod, "queue_share_tiles_refresh",
-                        lambda bt, owner, name: calls.append(("tiles", owner, name)))
+                        lambda bt, project_id: calls.append(("tiles", project_id)))
 
     app = FastAPI()
     app.dependency_overrides[get_current_user] = lambda: {"sub": str(uid)}
     app.include_router(activities_router)
-    return dict(client=TestClient(app), engine=engine, uid=uid, calls=calls)
+    return dict(client=TestClient(app), engine=engine, uid=uid, pid=pid, calls=calls)
 
 
 def _row(engine, aid):
@@ -173,9 +173,8 @@ def test_split_creates_the_tail_after_the_head_with_the_sent_values(env):
     assert h["name"] == _HEAD_NAME
     assert h["split_base_name"] is None
 
-    owner = env["uid"]
-    assert sorted(env["calls"]) == [("geo", owner, "Trip"), ("stats", owner, "Trip"),
-                                    ("tiles", owner, "Trip")]
+    trip = env["pid"]
+    assert sorted(env["calls"]) == [("geo", trip), ("stats", trip), ("tiles", trip)]
 
 
 def test_the_head_snapshots_its_pre_split_track_and_the_tail_its_own_values(env):

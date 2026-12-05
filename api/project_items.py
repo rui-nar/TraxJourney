@@ -38,6 +38,7 @@ def delete_item(
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
         owner_id = row.user_info_id
+        project_id = row.id
 
     removed: Dict[str, object] = {}
 
@@ -54,7 +55,7 @@ def delete_item(
         project.remove_item(real_index)
 
     project = _repo.save_project_with_retry(
-        owner_id, name, _remove)
+        project_id, _remove)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
 
@@ -70,9 +71,9 @@ def delete_item(
         with get_session() as sess:
             _repo.delete_unreferenced_activities(sess, [gone.activity_id])
             sess.commit()
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
 
 
 class ReorderRequest(BaseModel):
@@ -92,6 +93,7 @@ def reorder_items(
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
         owner_id = row.user_info_id
+        project_id = row.id
 
     def _move(project):
         # from/to are indices into the caller's *visible* item list (issue #106):
@@ -102,12 +104,12 @@ def reorder_items(
             project.move_item(visible[body.from_index], visible[to_index])
 
     project = _repo.save_project_with_retry(
-        owner_id, name, _move)
+        project_id, _move)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
     visible = journal_visible_positions(project.items, user_info_id, owner_id)
     return [ProjectIO._serialise_item(project.items[i]) for i in visible]
 
@@ -137,7 +139,7 @@ def sort_items(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
+        project_id = row.id
 
     def _sort(project):
         # Build a lookup: (lat_4dp, lon_4dp) → activity start_date isoformat
@@ -204,8 +206,8 @@ def sort_items(
         ]
 
     if _repo.save_project_with_retry(
-            owner_id, name, _sort) is None:
+            project_id, _sort) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)

@@ -47,7 +47,7 @@ import polyline as polyline_lib
 import pytest
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, create_engine
 
 import api.project_shared as shared_module
 import models.db as db_module
@@ -114,8 +114,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(db_module, "engine", engine)
     # Isolate the module-level coalescing state between tests.
     monkeypatch.setattr(shared_module, "_coalesce_state", {})
-    uid, _pid = _seed(engine)
-    return engine, uid
+    _uid, pid = _seed(engine)
+    return engine, pid
 
 
 def test_direct_writer_contention_reproduces_lock(env):
@@ -123,7 +123,7 @@ def test_direct_writer_contention_reproduces_lock(env):
     by another open write transaction gets ``database is locked`` — the raw
     mechanism behind the 30 s hang (busy_timeout == 30000 in production). This is
     exactly what stacked background stats writers used to inflict on the save."""
-    engine, _uid = env
+    engine, _pid = env
     repo = ProjectRepo()
     from src.models.track_edit import TrackPoint
     tps = [TrackPoint(lat=la, lng=lo, elev=None)
@@ -153,12 +153,12 @@ def test_burst_saves_coalesce_stats_refresh(env, monkeypatch):
     one is running collapse to exactly two recomputes: the initial run plus one
     trailing rerun that captures the latest state.
     """
-    engine, uid = env
+    engine, pid = env
     calls: list[int] = []
     started = threading.Event()
     release = threading.Event()
 
-    def fake_compute(sess, u, n):
+    def fake_compute(sess, project_id):
         calls.append(1)
         if len(calls) == 1:
             started.set()        # first refresh is now running
@@ -167,13 +167,13 @@ def test_burst_saves_coalesce_stats_refresh(env, monkeypatch):
     monkeypatch.setattr(shared_module._repo, "compute_and_cache_stats", fake_compute)
 
     worker = threading.Thread(
-        target=shared_module._refresh_stats_background, args=(uid, "My Trip"))
+        target=shared_module._refresh_stats_background, args=(pid,))
     worker.start()
     assert started.wait(3), "first refresh never started"
 
     # Burst of five more saves arriving while the first refresh is still running.
     for _ in range(5):
-        shared_module._refresh_stats_background(uid, "My Trip")
+        shared_module._refresh_stats_background(pid)
 
     release.set()
     worker.join(5)
@@ -185,13 +185,10 @@ def test_burst_saves_coalesce_stats_refresh(env, monkeypatch):
 
 def test_coalesced_refresh_persists_stats(env):
     """A single coalesced refresh still recomputes and caches real stats."""
-    engine, uid = env
-    shared_module._refresh_stats_background(uid, "My Trip")
+    engine, pid = env
+    shared_module._refresh_stats_background(pid)
     with Session(engine) as sess:
-        row = sess.exec(
-            select(DBProject).where(
-                DBProject.user_info_id == uid, DBProject.name == "My Trip")
-        ).first()
+        row = sess.get(DBProject, pid)
         assert row.stats_json is not None
         assert json.loads(row.stats_json)  # non-empty stats dict
 
@@ -201,7 +198,7 @@ def test_wal_autocheckpoint_disabled(env):
     the WAL size threshold pays the checkpoint's I/O cost inline and holds the
     single write lock for its duration, exactly like the stacked-writer issue
     but triggered by any commit instead of a burst."""
-    engine, _uid = env
+    engine, _pid = env
     with engine.connect() as conn:
         value = conn.exec_driver_sql("PRAGMA wal_autocheckpoint").scalar()
     assert value == 0
@@ -212,7 +209,7 @@ def test_checkpoint_wal_does_not_block_concurrent_writer(env):
     another connection holds an open write transaction, checkpoint_wal() should
     return promptly (checkpointing fewer frames, not blocking) instead of
     contending for the lock itself."""
-    engine, _uid = env
+    engine, _pid = env
 
     holder = engine.raw_connection()
     try:

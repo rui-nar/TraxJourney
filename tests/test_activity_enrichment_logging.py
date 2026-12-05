@@ -64,7 +64,7 @@ def test_auth_or_network_failure_is_logged_not_silently_swallowed(db, monkeypatc
     monkeypatch.setattr(activities_module, "warm_meta_cache", lambda *a, **k: None)
 
     with caplog.at_level(logging.WARNING, logger="api.activities"):
-        activities_module._enrich_activities_background([1], 1, 1, "Trip")
+        activities_module._enrich_activities_background([1], 1, 1)
 
     assert any(
         "1" in r.getMessage() and "PermissionError" in r.getMessage()

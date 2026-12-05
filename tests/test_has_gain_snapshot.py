@@ -69,7 +69,7 @@ def _by_id(payload):
 def _build(env, builder):
     with Session(env["engine"]) as sess:
         row = sess.exec(select(DBProject)).first()
-        return builder(sess, row, "Trip", env["owner"])
+        return builder(sess, row, env["owner"])
 
 
 @pytest.mark.parametrize("builder", [build_meta_payload, build_details_payload],

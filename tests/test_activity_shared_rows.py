@@ -242,7 +242,7 @@ def test_the_trip_routes_take_an_envelope_from_an_editor_member(env, path, metho
 def _build(env, builder, name="Trip", who="owner"):
     with Session(env["engine"]) as sess:
         row = sess.exec(select(DBProject).where(DBProject.name == name)).first()
-        return builder(sess, row, name, env["ids"][who])
+        return builder(sess, row, env["ids"][who])
 
 
 @pytest.mark.parametrize("builder", [build_meta_payload, build_details_payload],

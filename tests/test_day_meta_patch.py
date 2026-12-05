@@ -157,7 +157,7 @@ def test_a_patch_inside_a_structural_save_survives_it(env):
         project.trip_start = "2024-06-01"
         project.day_meta["2024-06-09"] = DayMeta(journal="structural")
 
-    _repo.save_project_with_retry(ids["owner"], "Trip", _mutate)
+    _repo.save_project_with_retry(ids["project"], _mutate)
 
     assert len(runs) == 2, "the structural save never saw the PATCH"
     stored = _stored(engine)
@@ -174,7 +174,7 @@ def test_a_structural_save_inside_a_patch_survives_it(env, monkeypatch):
         def _mutate(project):
             project.trip_start = "2024-06-01"
             project.day_meta["2024-06-09"] = DayMeta(journal="structural")
-        _repo.save_project_with_retry(ids["owner"], "Trip", _mutate)
+        _repo.save_project_with_retry(ids["project"], _mutate)
 
     calls = _race_before_first_cas(monkeypatch, _structural)
 

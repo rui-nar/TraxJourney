@@ -48,6 +48,12 @@ _BILLING_ENV = ("BILLING_ENABLED", "BILLING_ENFORCE_QUOTAS", "STRIPE_SECRET_KEY"
                 "FREE_MAX_VIDEOS_PER_MONTH", "FREE_MAX_VIDEO_HEIGHT")
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 def _activity(sess, id, uid, **kw):
     base = dict(id=id, user_info_id=uid, name=f"act {id}", type="Ride",
                 distance=5000.0, moving_time=1200, elapsed_time=1300,
@@ -364,7 +370,7 @@ def test_consent_geometry_is_accepted_and_drawn(env, monkeypatch):
     # The 2-point line of the trackless activity becomes a leg of its own.
     from src.project.project_repo import ProjectRepo
     with Session(env.engine) as sess:
-        project = ProjectRepo().get_project(sess, env.owner, "Secret")
+        project = ProjectRepo().get_project(sess, _trip_pk(sess, env.owner, "Secret"))
     legs = timeline_for_project(project, 30.0, geometry=seen[0]["geometry"]).legs
     trackless = next(leg for leg in legs if leg.ref == 202)
     assert tuple(trackless.points()) == ((7.22222, 46.11111), (7.4, 46.3))
@@ -770,7 +776,7 @@ def _undated_trip(env, name):
 def _load_trip(env, name):
     from src.project.project_repo import ProjectRepo
     with Session(env.engine) as sess:
-        return ProjectRepo().get_project(sess, env.owner, name, include_elevation=False)
+        return ProjectRepo().get_project(sess, _trip_pk(sess, env.owner, name), include_elevation=False)
 
 
 URLS = ("/api/projects/{}/video/plan", "/api/projects/{}/video", "/api/projects/{}/video/preview")

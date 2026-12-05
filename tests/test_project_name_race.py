@@ -70,7 +70,7 @@ def _steal_name_after_check(monkeypatch, engine, uid, stolen: str):
     a trip under it from another connection: a concurrent request winning the
     race between the check and the write."""
     repo_cls = type(project_shared_mod._repo)
-    real = repo_cls.project_exists
+    real = repo_cls.name_taken
     fired = {"done": False}
 
     def _patched(self, sess, user_info_id, name):
@@ -82,7 +82,7 @@ def _steal_name_after_check(monkeypatch, engine, uid, stolen: str):
                 other.commit()
         return exists
 
-    monkeypatch.setattr(repo_cls, "project_exists", _patched)
+    monkeypatch.setattr(repo_cls, "name_taken", _patched)
     return fired
 
 

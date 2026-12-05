@@ -92,20 +92,22 @@ def env(monkeypatch):
             sess.add(DBProjectItem(project_id=proj.id, position=pos,
                                    item_type="activity", activity_id=aid))
         sess.commit()
+        pid = proj.id
 
     calls = []
     monkeypatch.setattr(activities_mod, "bust_geo_cache",
-                        lambda owner, name: calls.append(("geo", owner, name)))
+                        lambda project_id: calls.append(("geo", project_id)))
     monkeypatch.setattr(activities_mod, "queue_stats_refresh",
-                        lambda bt, owner, name: calls.append(("stats", owner, name)))
+                        lambda bt, project_id: calls.append(("stats", project_id)))
     monkeypatch.setattr(activities_mod, "queue_share_tiles_refresh",
-                        lambda bt, owner, name: calls.append(("tiles", owner, name)))
+                        lambda bt, project_id: calls.append(("tiles", project_id)))
 
     caller = {"id": ids["owner"]}
     app = FastAPI()
     app.dependency_overrides[get_current_user] = lambda: {"sub": str(caller["id"])}
     app.include_router(activities_router)
-    return dict(client=TestClient(app), engine=engine, ids=ids, caller=caller, calls=calls)
+    return dict(client=TestClient(app), engine=engine, ids=ids, pid=pid, caller=caller,
+                calls=calls)
 
 
 def _row(engine, aid=111):
@@ -149,9 +151,8 @@ def test_edit_stores_exactly_what_was_sent_and_snapshots_the_previous_track(env)
                   "elev_high", "elev_low", "start_latlng_json", "end_latlng_json"):
         assert row[f"original_{field}"] == _STORED[field], field
     assert _lock(env["engine"]) == 8
-    owner = env["ids"]["owner"]
-    assert sorted(env["calls"]) == [("geo", owner, "Trip"), ("stats", owner, "Trip"),
-                                    ("tiles", owner, "Trip")]
+    trip = env["pid"]
+    assert sorted(env["calls"]) == [("geo", trip), ("stats", trip), ("tiles", trip)]
 
 
 def test_a_second_edit_keeps_the_first_snapshot(env):

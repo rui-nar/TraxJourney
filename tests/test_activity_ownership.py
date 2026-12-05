@@ -37,6 +37,12 @@ _POLYLINE = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
 _NAME = "Morning ride"
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     import api.journal as journal_mod
@@ -407,11 +413,11 @@ def test_saving_a_trip_never_takes_in_another_accounts_row(bobs_ride):
     _create_trip(client, "Mine")
     repo = project_shared_mod._repo
     with Session(engine) as sess:
-        project = repo.get_project(sess, ids["alice"], "Mine")
+        project = repo.get_project(sess, _trip_pk(sess, ids["alice"], "Mine"))
         project.activities.append(Activity.from_strava_api(_activity(_VICTIM_ACT, name="X")))
         project.items.append(ProjectItem(item_type="activity", activity_id=_VICTIM_ACT))
         project.items.append(ProjectItem(item_type="activity", activity_id=bobs_row))
-        repo.save_project(sess, ids["alice"], project)
+        repo.save_project(sess, _trip_pk(sess, ids["alice"], "Mine"), project)
 
     _assert_bobs_row_untouched(engine, ids)
     (mine,) = _trip_activity_ids(engine, ids["alice"], "Mine")
@@ -611,9 +617,9 @@ def test_the_repo_filters_do_not_trust_the_type_of_an_id(bobs_ride):
     stray = Activity.from_strava_api(_activity(5, name="X"))
     stray.id = str(_VICTIM_ACT)
     with Session(engine) as sess:
-        project = repo.get_project(sess, ids["alice"], "Mine")
+        project = repo.get_project(sess, _trip_pk(sess, ids["alice"], "Mine"))
         project.items.append(ProjectItem(item_type="activity", activity_id=str(_VICTIM_ACT)))
-        repo.save_project(sess, ids["alice"], project)
+        repo.save_project(sess, _trip_pk(sess, ids["alice"], "Mine"), project)
 
     assert _trip_activity_ids(engine, ids["alice"], "Mine") == set()
 
@@ -650,9 +656,9 @@ def test_saving_a_trip_never_takes_in_an_activity_nobody_holds_and_it_does_not_c
     _create_trip(client, "Mine")
     repo = project_shared_mod._repo
     with Session(engine) as sess:
-        project = repo.get_project(sess, ids["alice"], "Mine")
+        project = repo.get_project(sess, _trip_pk(sess, ids["alice"], "Mine"))
         project.items.append(ProjectItem(item_type="activity", activity_id=9006))
-        repo.save_project(sess, ids["alice"], project)
+        repo.save_project(sess, _trip_pk(sess, ids["alice"], "Mine"), project)
 
     assert _trip_activity_ids(engine, ids["alice"], "Mine") == set()
 

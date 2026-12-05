@@ -14,19 +14,14 @@ import threading
 from typing import Any, Callable, Dict
 
 from models.db import get_session
-from sqlmodel import select
 
-from api.project_access import effective_role, resolve_project
+from api.project_access import effective_role
 from models.project_db import DBProject
 from src.project.project_repo import ProjectRepo
 
 _repo = ProjectRepo()
 
 _DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
-
-
-def _get_project_row(sess, user_info_id: int, name: str) -> DBProject:
-    return resolve_project(sess, user_info_id, name)
 
 
 # ── /meta payload cache (issue #178) ──────────────────────────────────────────
@@ -36,20 +31,21 @@ def _get_project_row(sess, user_info_id: int, name: str) -> DBProject:
 # before a byte of body moves. The payload is a pure function of project state,
 # and every mutation already busts the project's cache generation for the geo
 # payloads, so it rides the same cache; see api.geo for the TTL and generation
-# machinery, and warm_meta_cache below for the post-mutation refill.
+# machinery, and warm_meta_cache below for the post-mutation refill. Every
+# key is the trip's row id (#681, D7).
 
-def project_cache_ref(sess, project_id: int) -> tuple | None:
-    """``(owner_id, project_name)`` for *project_id* — the payload-cache key parts.
+def project_cache_ref(sess, project_id: int) -> int | None:
+    """What :func:`bust_project_payloads` takes for *project_id*: the id
+    itself, or None when the trip no longer exists.
 
     Read it *before* the commit you are about to bust for: a commit expires the
-    ORM instances, so reading ``row.name`` afterwards silently re-queries, and
-    raises outright once the session has closed.
+    ORM instances, and the row cannot be read once the session has closed.
     """
     row = sess.get(DBProject, project_id)
-    return (row.user_info_id, row.name) if row is not None else None
+    return row.id if row is not None else None
 
 
-def bust_project_payloads(cache_ref: tuple | None) -> None:
+def bust_project_payloads(cache_ref: int | None) -> None:
     """Drop every cached payload of a project — call after any mutating commit.
 
     Every project-content mutation changes what ``GET /{name}/meta`` returns, and
@@ -64,20 +60,20 @@ def bust_project_payloads(cache_ref: tuple | None) -> None:
         return
     from api.geo import bust_project_cache
 
-    bust_project_cache(cache_ref[0], cache_ref[1])
+    bust_project_cache(cache_ref)
 
 
-def meta_cache_key(owner_id: int, name: str, caller_id: int) -> tuple:
+def meta_cache_key(project_id: int, caller_id: int) -> tuple:
     """Cache key for one caller's ``/meta`` payload.
 
     Keyed by caller and not just by project: journal entries are filtered to
     their author (issue #106) and ``caller_role`` is baked into the body (issue
     #109), so two members of the same trip must never share an entry.
     """
-    return (owner_id, name, ("meta", caller_id))
+    return (project_id, ("meta", caller_id))
 
 
-def details_cache_key(owner_id: int, name: str, caller_id: int) -> tuple:
+def details_cache_key(project_id: int, caller_id: int) -> tuple:
     """Cache key for one caller's ``GET /{name}`` (full details) payload.
 
     Same caller-scoping rationale as ``meta_cache_key`` — journal entries are
@@ -85,7 +81,7 @@ def details_cache_key(owner_id: int, name: str, caller_id: int) -> tuple:
     a distinct variant tag so it never collides with that caller's ``"meta"``
     entry for the same project (issue #178 follow-up).
     """
-    return (owner_id, name, ("details", caller_id))
+    return (project_id, ("details", caller_id))
 
 
 def gzip_json(payload: Any) -> bytes:
@@ -93,7 +89,7 @@ def gzip_json(payload: Any) -> bytes:
     return gzip_lib.compress(json.dumps(payload).encode(), compresslevel=6)
 
 
-def build_meta_payload(sess, row: DBProject, name: str, caller_id: int) -> dict | None:
+def build_meta_payload(sess, row: DBProject, caller_id: int) -> dict | None:
     """The ``/meta`` body as *caller_id* sees it, or None if the project is gone.
 
     Lightweight loading (deferred summary_polyline / elevation_profile_json) —
@@ -101,7 +97,7 @@ def build_meta_payload(sess, row: DBProject, name: str, caller_id: int) -> dict 
     """
     owner_id = row.user_info_id
     project = _repo.get_project(
-        sess, owner_id, name,
+        sess, row.id,
         include_heavy=False,
         journal_user_id=caller_id,
     )
@@ -115,7 +111,7 @@ def build_meta_payload(sess, row: DBProject, name: str, caller_id: int) -> dict 
     return data
 
 
-def build_details_payload(sess, row: DBProject, name: str, caller_id: int) -> dict | None:
+def build_details_payload(sess, row: DBProject, caller_id: int) -> dict | None:
     """The ``GET /{name}`` (full details) body as *caller_id* sees it, or None if gone.
 
     Full loading (``include_heavy`` defaults True) — unlike ``build_meta_payload``,
@@ -124,7 +120,7 @@ def build_details_payload(sess, row: DBProject, name: str, caller_id: int) -> di
     """
     owner_id = row.user_info_id
     project = _repo.get_project(
-        sess, owner_id, name,
+        sess, row.id,
         journal_user_id=caller_id,
     )
     if project is None:
@@ -135,7 +131,7 @@ def build_details_payload(sess, row: DBProject, name: str, caller_id: int) -> di
     return data
 
 
-def warm_meta_cache(user_info_id: int, project_name: str) -> None:
+def warm_meta_cache(project_id: int) -> None:
     """Recompute and cache the owner's ``/meta`` payload for a project.
 
     Called from background tasks right after ``bust_geo_cache``, alongside
@@ -147,14 +143,17 @@ def warm_meta_cache(user_info_id: int, project_name: str) -> None:
     from api.geo import project_cache_generation, project_cache_store
 
     try:
-        gen = project_cache_generation(user_info_id, project_name)
+        gen = project_cache_generation(project_id)
         with get_session() as sess:
-            row = resolve_project(sess, user_info_id, project_name)
-            payload = build_meta_payload(sess, row, project_name, user_info_id)
+            row = sess.get(DBProject, project_id)
+            if row is None:
+                return
+            owner_id = row.user_info_id
+            payload = build_meta_payload(sess, row, owner_id)
         if payload is None:
             return
         project_cache_store(
-            meta_cache_key(user_info_id, project_name, user_info_id),
+            meta_cache_key(project_id, owner_id),
             gzip_json(payload),
             gen,
         )
@@ -203,31 +202,29 @@ def _run_coalesced(key: tuple, work: Callable[[], None]) -> None:
             _coalesce_state[key]["running"] = False
 
 
-def _refresh_share_tiles(user_info_id: int, project_name: str) -> None:
+def _refresh_share_tiles(project_id: int) -> None:
     """Re-render raster tiles for any active share token(s) after a project mutation.
 
     Coalesced per project so a burst of mutations collapses into one render that
     always reflects the final state (and skips the redundant intermediate ones).
+
+    By the trip's row id (#681, D7): a render queued before a rename still
+    finds the trip after it.
     """
-    _run_coalesced(("tiles", user_info_id, project_name),
-                   lambda: _refresh_share_tiles_once(user_info_id, project_name))
+    _run_coalesced(("tiles", project_id),
+                   lambda: _refresh_share_tiles_once(project_id))
 
 
-def _refresh_share_tiles_once(user_info_id: int, project_name: str) -> None:
+def _refresh_share_tiles_once(project_id: int) -> None:
     """One share-tile render pass — see :func:`_refresh_share_tiles`."""
     from api.share import _build_features, invalidate_share_cache
     from src.tile_renderer import refresh_tile_cache
 
     with get_session() as sess:
-        row = sess.exec(
-            select(DBProject).where(
-                DBProject.user_info_id == user_info_id,
-                DBProject.name == project_name,
-            )
-        ).first()
-    if row is None:
-        return
-    tokens = [t for t in (row.share_token, row.share_token_no_memories) if t]
+        row = sess.get(DBProject, project_id)
+        if row is None:
+            return
+        tokens = [t for t in (row.share_token, row.share_token_no_memories) if t]
     if not tokens:
         return
 
@@ -235,7 +232,7 @@ def _refresh_share_tiles_once(user_info_id: int, project_name: str) -> None:
         invalidate_share_cache(token)
 
     with get_session() as sess:
-        project = _repo.get_project_by_id(sess, row.id)
+        project = _repo.get_project_by_id(sess, project_id)
     if project is None:
         return
     features = _build_features(project)
@@ -244,24 +241,27 @@ def _refresh_share_tiles_once(user_info_id: int, project_name: str) -> None:
         refresh_tile_cache(token, lambda f=features: f)
 
 
-def _refresh_stats_background(user_info_id: int, project_name: str) -> None:
+def _refresh_stats_background(project_id: int) -> None:
     """Recompute project stats, coalescing concurrent refreshes per project.
 
     If a refresh for this project is already running, mark it dirty and return
     immediately (no second concurrent SQLite writer); the in-flight refresh reruns
     once more when it finishes so the newest edit is always reflected.
+
+    By the trip's row id (#681, D7): a refresh queued before a rename still
+    finds the trip after it.
     """
-    _run_coalesced(("stats", user_info_id, project_name),
-                   lambda: _refresh_stats_once(user_info_id, project_name))
+    _run_coalesced(("stats", project_id),
+                   lambda: _refresh_stats_once(project_id))
 
 
-def _refresh_stats_once(user_info_id: int, project_name: str) -> None:
+def _refresh_stats_once(project_id: int) -> None:
     """One stats recompute pass — see :func:`_refresh_stats_background`."""
     with get_session() as sess:
-        _repo.compute_and_cache_stats(sess, user_info_id, project_name)
+        _repo.compute_and_cache_stats(sess, project_id)
 
 
-def queue_stats_refresh(background_tasks, user_info_id: int, project_name: str) -> None:
+def queue_stats_refresh(background_tasks, project_id: int) -> None:
     """Recompute a project's cached stats off the request path (issue #173).
 
     Queued when a broker is configured, so the refresh survives an API restart
@@ -270,13 +270,13 @@ def queue_stats_refresh(background_tasks, user_info_id: int, project_name: str) 
     """
     from src.jobs.queue import QUEUE_DEFAULT, enqueue
 
-    enqueue(QUEUE_DEFAULT, _refresh_stats_background, user_info_id, project_name,
+    enqueue(QUEUE_DEFAULT, _refresh_stats_background, project_id,
             background_tasks=background_tasks)
 
 
-def queue_share_tiles_refresh(background_tasks, user_info_id: int, project_name: str) -> None:
+def queue_share_tiles_refresh(background_tasks, project_id: int) -> None:
     """Re-render a shared project's map tiles off the request path (issue #173)."""
     from src.jobs.queue import QUEUE_DEFAULT, enqueue
 
-    enqueue(QUEUE_DEFAULT, _refresh_share_tiles, user_info_id, project_name,
+    enqueue(QUEUE_DEFAULT, _refresh_share_tiles, project_id,
             background_tasks=background_tasks)

@@ -475,13 +475,13 @@ def remove_member(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
         if not is_self and member.role == "co-owner":
             require_role(sess, row, user_info_id, "owner")
-        owner_id = row.user_info_id  # read before the commit expires the row
+        project_id = row.id  # read before the commit expires the row
         sess.delete(member)
         sess.commit()
     # /meta is cached per caller and carries their caller_role (issue #178), so
     # a membership change has to invalidate the project's payloads even though
     # no project data moved.
-    bust_project_cache(owner_id, name)
+    bust_project_cache(project_id)
 
 
 # ── Invite preview / accept (any authenticated user) ──────────────────────────
@@ -620,8 +620,8 @@ def accept_invite(
             invite.accepted_at = time.time()
             sess.add(invite)
         project_name, project_owner = project.name, project.user_info_id
-        trip_id = project.public_id
+        project_id, trip_id = project.id, project.public_id
         sess.commit()
     # See remove_member: the new member's caller_role has to be built fresh.
-    bust_project_cache(project_owner, project_name)
+    bust_project_cache(project_id)
     return {"trip_id": trip_id, "name": project_name, "owner_id": project_owner}

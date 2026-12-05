@@ -444,7 +444,7 @@ def shared_project_geo(
     return {"type": "FeatureCollection", "features": features}
 
 
-def _load_shared_project(owner_uid: int, name: str):
+def _load_shared_project(project_id: int):
     """The shared project's geometry, read fresh from the DB.
 
     Deliberately not the project :func:`_get_project_and_type` hands back: that
@@ -456,7 +456,7 @@ def _load_shared_project(owner_uid: int, name: str):
     Light — the geometry comes from ``activity_geo_prepared`` (issue #369).
     """
     with get_session() as sess:
-        return _repo.get_project(sess, owner_uid, name, include_heavy=False)
+        return _repo.get_project(sess, project_id, include_heavy=False)
 
 
 @router.get("/{token}/geo/simplified",
@@ -468,8 +468,8 @@ def shared_project_geo_simplified(
 ):
     """The share-link counterpart of ``GET /api/geo/project/simplified``.
 
-    Same answer, same two caches, same keys — the owner's id and project name —
-    so a public viewer and the owner share every entry and one mutation busts
+    Same answer, same two caches, same keys — the trip's row id — so a
+    public viewer and the owner share every entry and one mutation busts
     both. See :func:`api.geo.serve_simplified_geo` for what those layers are.
 
     Everyone opening a public link used to get the full-resolution geometry:
@@ -491,13 +491,11 @@ def shared_project_geo_simplified(
     """
     started = time.perf_counter()
     # First, and before any cache is consulted: no token, no answer.
-    project, _token_type, _project_id, owner_uid = _get_meta_project_and_type(token)
-    # The lightweight variant is enough — only the owner's id and the project
-    # name are wanted here, and it reuses the full cache when that is already
-    # warm. Loading every polyline just to read a name would undo the saving.
-    name = project.name
+    # The lightweight variant is enough — only the trip's id is wanted here,
+    # and it reuses the full cache when that is already warm.
+    _project, _token_type, project_id, _owner_uid = _get_meta_project_and_type(token)
     return serve_simplified_geo(
-        owner_uid, name, zoom, bbox, lambda: _load_shared_project(owner_uid, name),
+        project_id, zoom, bbox, lambda: _load_shared_project(project_id),
         started=started)
 
 
@@ -517,7 +515,7 @@ def shared_project_stats(
         if row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
         if row.stats_json is None:
-            _repo.compute_and_cache_stats(sess, row.user_info_id, row.name)
+            _repo.compute_and_cache_stats(sess, project_id)
             row = sess.exec(select(DBProject).where(DBProject.id == project_id)).first()
         stats = json.loads(row.stats_json or "{}")
         stats["tag_options"] = tag_options_with_untagged(

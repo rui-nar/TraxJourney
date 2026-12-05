@@ -379,16 +379,15 @@ def test_repair_refreshes_the_trip_under_its_owner(env, monkeypatch):
     _join(engine, ids, ids["bobs"], "editor")
     calls = []
     monkeypatch.setattr(activities_mod, "bust_geo_cache",
-                        lambda owner, name: calls.append(("geo", owner, name)))
+                        lambda project_id: calls.append(("geo", project_id)))
     monkeypatch.setattr(activities_mod, "queue_stats_refresh",
-                        lambda bt, owner, name: calls.append(("stats", owner, name)))
+                        lambda bt, project_id: calls.append(("stats", project_id)))
     resp = client.put("/api/activities/112",
                       json={"summary_polyline": "abc", "project": "Bobs",
                             "owner": ids["bob"], "lock_version": 20})
     assert resp.status_code == 200, resp.text
-    assert sorted(calls) == sorted([
-        ("geo", ids["bob"], "Bobs"), ("stats", ids["bob"], "Bobs"),
-    ])
+    # Keyed by the trip's row id (#681), which is the friend's trip.
+    assert sorted(calls) == sorted([("geo", ids["bobs"]), ("stats", ids["bobs"])])
 
 
 @pytest.mark.parametrize("cas", [{}, {"lock_version": 20}],

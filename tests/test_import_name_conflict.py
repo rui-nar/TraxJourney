@@ -405,7 +405,7 @@ def test_concurrent_copies_each_get_their_own_name(env):
         t.join()
 
     assert errors == []
-    names = set(results)
+    names = {r.name for r in results}
     assert len(results) == 4
     assert names == {"Alps (2)", "Alps (3)", "Alps (4)", "Alps (5)"}
     assert _names(engine, uid) == {"Alps"} | names

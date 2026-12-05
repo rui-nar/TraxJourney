@@ -166,6 +166,12 @@ def _by_kind(resp, kind: str) -> list[dict]:
     return [f for f in _features(resp) if f["properties"].get("type") == kind]
 
 
+def _pid(engine, uid) -> int:
+    """The row id of *uid*'s one trip: caches are keyed by it (#681, D7)."""
+    with Session(engine) as sess:
+        return sess.exec(select(DBProject.id).where(DBProject.user_info_id == uid)).one()
+
+
 def _mutate(engine, uid, offset: float) -> None:
     """Move the activity's track, exactly as a mutating route would.
 
@@ -181,7 +187,7 @@ def _mutate(engine, uid, offset: float) -> None:
         sess.add(act)
         store_prepared_geometry(sess, act)
         sess.commit()
-    bust_geo_cache(uid, "Trip")
+    bust_geo_cache(_pid(engine, uid))
 
 
 # ── the pre-step: one builder, or one cache key is a lie ─────────────────────
@@ -460,7 +466,7 @@ def test_a_renamed_project_is_still_bustable_for_shared_viewers(env):
     before = _coords(_simplified(client, 10))
 
     _mutate(engine, uid, 5.0)
-    bust_geo_cache(uid, "Trip Renamed")
+    bust_geo_cache(_pid(engine, uid))
     after = _simplified(client, 10)
     assert after.status_code == 200
     assert _coords(after) == before  # same shape, moved
