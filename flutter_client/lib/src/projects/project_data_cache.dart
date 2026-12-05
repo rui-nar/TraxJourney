@@ -111,9 +111,10 @@ class ProjectDataCache {
   Iterable<String> get memoryKeys => _mem.keys;
 
   /// Scopes the cache to the signed-in user — call on sign-in/session-restore
-  /// (mirrors `ApiClient.setToken`). Own-project entries are keyed by name
-  /// alone server-side, so without this, switching accounts on one device
-  /// could read another account's cached trip data.
+  /// (mirrors `ApiClient.setToken`). Each account sees its own version of a
+  /// shared trip (journal entries are filtered per author), so without this,
+  /// switching accounts on one device could read another account's cached
+  /// trip data.
   void setCurrentUser(int? userId) {
     if (_currentUserId == userId) return;
     _currentUserId = userId;
@@ -177,7 +178,9 @@ class ProjectDataCache {
     await store.cacheStoreDeleteKeyPrefix('0:');
   }
 
-  String _key(ProjectRef ref) => '${_currentUserId ?? 0}:${ref.ownerId ?? 0}:${ref.name}';
+  /// `<uid>:<trip_id>` (issue #681): the trip id survives a rename, and the
+  /// user scopes it, since each account has its own view of a shared trip.
+  String _key(ProjectRef ref) => '${_currentUserId ?? 0}:${ref.id}';
 
   /// Records a just-fetched `/meta` (or full-details) response. Always call
   /// this after any successful `getDetailsMeta`/`getDetails` network fetch —

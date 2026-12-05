@@ -260,9 +260,7 @@ class _TravelCompanionsSectionState extends State<TravelCompanionsSection> {
       // redirect doesn't drop the user back into a trip they just left.
       if (leftRef != null) {
         final last = await readLastOpenedProject(userId);
-        if (last != null &&
-            last.name == leftRef.name &&
-            last.ownerId == leftRef.ownerId) {
+        if (last != null && last == leftRef) {
           await clearLastOpenedProject(userId);
         }
       }

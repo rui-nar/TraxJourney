@@ -65,8 +65,8 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
   Future<bool> _resyncOnConflict(Object e, ProjectRef ref) async {
     if (e is! ApiException || e.statusCode != 409) return false;
     // The account this conflict belongs to (I1-R3-1, issue #418). The trip
-    // check below compares name and owner, and an own trip has no owner, so
-    // after a sign-out the next account's trip of the same name passes it.
+    // check below compares trip ids, and a shared trip has one id for every
+    // member, so after a sign-out the next account's open trip can pass it.
     final scope = projectDataCache.scope;
     // Another trip opened before the conflict came back: the reload below
     // would refuse anyway (I1-R5-1), but the geo fetch would still go out, and
@@ -389,10 +389,10 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
     }
   }
 
-  /// A trip is the same trip whatever the caller's role on it: the role is
-  /// corrected from the server mid-session, and [ProjectRef.==] includes it.
-  static bool _sameTrip(ProjectRef? a, ProjectRef b) =>
-      a != null && a.name == b.name && a.ownerId == b.ownerId;
+  /// The same trip by id, whatever name, owner or role each ref holds
+  /// ([ProjectRef.==], issue #681 D9): a rename or a role corrected from the
+  /// server mid-session leaves it the same trip.
+  static bool _sameTrip(ProjectRef? a, ProjectRef b) => a != null && a == b;
 
   /// Whether [ref] is the trip open now, by [_sameTrip]. The notifier's
   /// background reloads check it so one for a trip the user has left never

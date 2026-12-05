@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/auth/auth_notifier.dart';
 import 'package:traxjourney_client/src/auth/auth_service.dart';
+import 'package:traxjourney_client/src/core/last_opened_project.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/members_service.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
@@ -280,7 +281,61 @@ void main() {
     expect(find.text('PROJECTS LIST'), findsOneWidget);
   });
 
-  // ── Roles (issue #109) ────────────────────────────────────────────────────
+  for (final (label, last, forgotten) in [
+    ('the trip left, saved under its old name',
+        const ProjectRef(id: 'Trip', name: 'Old name', ownerId: 1, role: 'editor'),
+        true),
+    ('another trip of the same name',
+        const ProjectRef(id: 'Other', name: 'Trip', ownerId: 1, role: 'editor'),
+        false),
+  ]) {
+    testWidgets('editor: Leave trip forgets the last-opened trip by id — '
+        '$label (#681)', (tester) async {
+      final svc = _FakeMembersService([_owner, _editor]);
+      final notifier = _notifierWith(
+          svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'editor'));
+      await tester.runAsync(() => saveLastOpenedProject('7', last));
+
+      final router = GoRouter(
+        initialLocation: '/settings',
+        routes: [
+          GoRoute(
+            path: '/settings',
+            builder: (context, state) => Scaffold(
+              body: SingleChildScrollView(child: TravelCompanionsSection()),
+            ),
+          ),
+          GoRoute(
+            path: '/projects',
+            builder: (context, state) =>
+                const Scaffold(body: Text('PROJECTS LIST')),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AuthNotifier>.value(value: _loggedInAuth('7')),
+            ChangeNotifierProvider<ProjectNotifier>.value(value: notifier),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      await tester.tap(find.text('Leave trip'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Leave'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('PROJECTS LIST'), findsOneWidget);
+      final stored = await tester.runAsync(() => readLastOpenedProject('7'));
+      expect(stored, forgotten ? isNull : last);
+    });
+  }
+
+  // ── Roles (issue #109)────────────────────────────────────────────────────
 
   testWidgets('viewer sees a read-only member list and Leave trip — same as '
       'editor', (tester) async {
