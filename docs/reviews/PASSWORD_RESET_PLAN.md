@@ -90,3 +90,28 @@ Triage approved by the owner, 2026-12-06.
 ## Round 3 — 2026-12-06, reviewed at 484f0c0e (round-2 fix only)
 
 No findings.
+
+## U1 round 1 — 2026-12-06, reviewed at 6d99e57f (unit U1, before integration)
+
+Triage approved by the owner, 2026-12-06.
+
+Envelope question (to the owner, not triaged):
+- EQ3: is an in-process backup restore (POST /api/backup/{date}/restore, no API restart) a supported operation the epoch cache must survive, or is "restart the API after a restore" an accepted operator step? Owner: a restart is expected after a restore.
+
+### U1R1-1 — PUT /auth/me re-mints a token at the new epoch for a session the bump was meant to end
+- Trigger: a holder of a stolen token loops PUT /auth/me while the owner changes the password → one request passes the epoch check before the bump, reads the bumped row, and returns a token with the new `sep` → the stolen session survives with a fresh 7-day token
+- Scores: trigger=plausible, impact=security, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3, F1) — update_me refuses with the session-ended 401 when the row's epoch differs from the caller's `sep` (default 0); scope amendment: `update_me` in api/auth.py
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (6c066349)
+
+### U1R1-2 — Backup restore without a restart leaves the epoch cache describing the replaced database
+- Trigger: admin restores an older backup in process → cached epochs and tombstones are ahead of the restored rows → affected accounts log in then get 401 "Session ended" until restart; a deleted-then-restored account or a reused id stays tombstoned
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D1) — owner answered EQ3: a restart is expected after a restore; docs/ADMIN.md says so
+- Revisit when: the owner answers EQ3 that in-process restore is supported, a restore runs on validation or production, or anyone reports "Session ended" or a login loop after a restore
+- Guard: —
+- Override: —
+- Outcome: rejected; docs/ADMIN.md says to restart after a restore (6c066349)
