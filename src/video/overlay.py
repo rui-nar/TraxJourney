@@ -375,6 +375,24 @@ def _fit_stack(text: str, weight: str, px: int, max_width: float) -> FontStack:
         px = int(px * 0.9)
 
 
+def _ellipsize(text: str, stack: FontStack, max_width: float) -> str:
+    """*text* cut short with a trailing "…" until it fits *max_width* in
+    *stack*; unchanged when it already fits."""
+    n = len(text)
+    while n > 1 and _text_width(text, stack) > max_width:
+        n -= 1
+        text = text[:n].rstrip() + "…"
+        n = len(text) - 1
+    return text
+
+
+def _fit_text(text: str, weight: str, px: int, max_width: float) -> Tuple[FontStack, str]:
+    """``_fit_stack``, then, if *text* still overflows at the 8 px floor,
+    the text shortened with "…" so it never runs past *max_width*."""
+    stack = _fit_stack(text, weight, px, max_width)
+    return stack, _ellipsize(text, stack, max_width)
+
+
 def _date_range(timeline: Timeline) -> str:
     dates = [leg.date for leg in timeline.legs if leg.date is not None]
     if not dates:
@@ -881,11 +899,11 @@ class Overlay:
         w, h = self.size
         s = min(w, h)
         card = self._card_base()
-        big = _fit_stack(title, "bold", round(s * 0.085), w * 0.85)
+        big, title = _fit_text(title, "bold", round(s * 0.085), w * 0.85)
         sub_text = " · ".join(t for t in (
             _date_range(self.timeline),
             format_km(sum(self.timeline.km_totals.values()))) if t)
-        sub = _fit_stack(sub_text, "regular", round(s * 0.04), w * 0.85)
+        sub, sub_text = _fit_text(sub_text, "regular", round(s * 0.04), w * 0.85)
         block = big.size_px * 1.3 + sub.size_px * 1.2
         _, top, _, bottom = self.content_rect()
         y = (top + bottom - block) / 2
@@ -897,7 +915,7 @@ class Overlay:
         w, h = self.size
         s = min(w, h)
         card = self._card_base()
-        head = _fit_stack(title, "bold", round(s * 0.06), w * 0.85)
+        head, title = _fit_text(title, "bold", round(s * 0.06), w * 0.85)
         row_px = round(s * 0.045)
         totals = self.timeline.km_totals
         rows = [(m, f"{MODE_LABELS.get(m, m.title())}  {format_km(totals[m])}")
@@ -909,8 +927,9 @@ class Overlay:
             fitted = _fit_stack(text, "regular", row.size_px, w * 0.85 - row_px * 1.4)
             if fitted.size_px < row.size_px:
                 row = fitted
+        rows = [(m, _ellipsize(text, row, w * 0.85 - row_px * 1.4)) for m, text in rows]
         line = round(row_px * 1.5)
-        foot = _fit_stack("TraxJourney", "regular", round(s * 0.03), w * 0.85)
+        foot, foot_text = _fit_text("TraxJourney", "regular", round(s * 0.03), w * 0.85)
         block = head.size_px * 1.6 + line * len(rows) + foot.size_px * 2
         _, top, _, bottom = self.content_rect()
         y = (top + bottom - block) / 2
@@ -923,7 +942,7 @@ class Overlay:
             card.alpha_composite(ic, (round(x), round(y)))
             _draw_text(card, (x + row_px * 1.4, y - row_px * 0.1), text, row, _TEXT)
             y += line
-        self._centered(card, y + foot.size_px, "TraxJourney", foot, _MUTED)
+        self._centered(card, y + foot.size_px, foot_text, foot, _MUTED)
         return _Card(card.convert("RGB"), card.getchannel("A"))
 
     def _card_alpha(self, state: FrameState) -> Tuple[Optional[_Card], float]:

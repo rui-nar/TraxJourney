@@ -625,6 +625,33 @@ def test_a_wide_frame_has_no_safe_area(size):
     assert ov._panel_rect("br", 50, 20) == (w - m - 50, h - m - 20, w - m, h - m)
 
 
+@pytest.mark.parametrize("size", [(180, 320), (320, 180)])
+def test_preview_size_cards_keep_long_text_inside_the_frame(size, monkeypatch):
+    long_title = "A very long trip title of exactly sixty characters, no less!"[:60]
+    monkeypatch.setattr(overlay_module, "_date_range", lambda tl: long_title)
+    monkeypatch.setattr(Timeline, "km_totals", property(
+        lambda self: {m: 12345678.0 for m in MODE_COLORS}))
+    w, h = size
+    ov = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), size, long_title)
+    ov.modes = list(MODE_COLORS)
+    for card in (ov._title_card(long_title), ov._end_card(long_title)):
+        left, top, right, bottom = card.rgb.getbbox()
+        assert left >= (w - 0.85 * w) / 2 - 1 and right <= (w + 0.85 * w) / 2 + 1
+        c_left, c_top, c_right, c_bottom = ov.content_rect()
+        assert top >= c_top - 1 and bottom <= c_bottom + 1
+
+
+def test_ellipsize_shortens_text_that_cannot_fit_and_keeps_text_that_does():
+    stack = overlay_module._stack("bold", 8)
+    long_text = "A very long trip title of exactly sixty characters, no less!"
+    limit = overlay_module._text_width(long_text, stack) / 3
+    fitted_stack, text = overlay_module._fit_text(long_text, "bold", 8, limit)
+    assert fitted_stack.size_px == 8
+    assert text.endswith("…") and len(text) < len(long_text)
+    assert overlay_module._text_width(text, stack) <= limit
+    assert overlay_module._fit_text("Short", "bold", 8, 1000)[1] == "Short"
+
+
 @pytest.mark.parametrize("size", [s for pair in _TWINS for s in pair])
 def test_the_widest_cards_keep_inside_the_content_rectangle(size, monkeypatch):
     long_title = "A very long trip title of exactly sixty characters, no less!"[:60]

@@ -185,9 +185,9 @@ the box it frames and the number of faded legs after the clips.
   planning is area-based, so the memory and render-time budgets are unchanged
   (D8).
 
-The bench and `python -m src.video` take `--format wide|mobile` (default
-`wide`); `--height` is the tier, so `--height 1080 --format mobile` renders
-1080×1920.
+Only the bench (`python -m src.video.bench`) takes `--format wide|mobile`
+(default `wide`); `--height` is the tier, so `--height 1080 --format mobile`
+renders 1080×1920. `python -m src.video` takes neither flag.
 
 ## Camera (`src/video/camera.py`)
 
