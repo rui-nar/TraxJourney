@@ -241,7 +241,7 @@ Table approved as presented (owner, 2026-12-06).
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: —
+- Outcome: fixed (fee69af2)
 
 ### I1-2 — Migrations d7f2a4c9e1b6 and e3b9c4d8a2f1 cannot be re-run after an interrupted first run, unlike f4c8a2e6d1b9 next to them
 - Trigger: the API container is killed or restarted while startup runs `alembic upgrade head` → the next start fails with "duplicate column name: public_id" (or "table _alembic_tmp_routejob already exists") and the API does not start until the database is repaired by hand
