@@ -83,4 +83,7 @@ gated on it.
 - **Backups** card — in **Settings**, not on the dashboard, shown to admins only:
   pick one of the daily database backups (taken at 02:00 UTC, last 30 kept) from
   the drop-down and **Restore** it, which replaces the entire database
-  (`/api/backup/`, admin-only).
+  (`/api/backup/`, admin-only). Restart the API after a restore: sessions are
+  checked against an in-memory cache of each account's session epoch, which
+  the restore does not clear, so until the restart some people are signed out
+  as soon as they sign in.

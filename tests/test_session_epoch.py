@@ -17,6 +17,9 @@ import jwt
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event as sa_event
+from sqlalchemy import update as sa_update
+from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -238,6 +241,70 @@ class TestDeletion:
         client.delete("/api/auth/me", headers=_auth(deleting))
         session_epoch.reset()
         assert _me(client, other_device).status_code == 401
+
+
+class TestUpdateMe:
+    """PUT /auth/me mints a token from the row: it must never hand a session
+    the bump was ending a token at the new epoch (review U1R1-1)."""
+
+    def _name(self, engine, uid) -> str:
+        with Session(engine) as sess:
+            return sess.get(UserInfo, uid).display_name
+
+    def _bump_row_only(self, engine, uid) -> None:
+        """The bump committed, but after this request's dependency check: the
+        cache still holds the old epoch."""
+        with engine.begin() as conn:
+            conn.execute(sa_update(UserInfo).where(UserInfo.id == uid)
+                         .values(session_epoch=UserInfo.session_epoch + 1))
+
+    def test_a_normal_update_returns_a_working_token(self, engine, client):
+        uid = _mk_user(engine, "a@e.com")
+        _bump_in_db(engine, uid)
+        token = _login(client, "a@e.com")
+        resp = client.put("/api/auth/me", headers=_auth(token), json={"display_name": "New"})
+        assert resp.status_code == 200, resp.text
+        fresh = resp.json()["access_token"]
+        assert jwt.decode(fresh, jwt_secret(), algorithms=[_JWT_ALGORITHM])["sep"] == 1
+        assert _me(client, fresh).status_code == 200
+        assert self._name(engine, uid) == "New"
+
+    def test_a_bump_before_the_write_refuses_and_writes_nothing(self, engine, client):
+        uid = _mk_user(engine, "a@e.com")
+        stale = _login(client, "a@e.com")
+        assert _me(client, stale).status_code == 200  # cached at epoch 0
+        self._bump_row_only(engine, uid)
+
+        resp = client.put("/api/auth/me", headers=_auth(stale), json={"display_name": "Thief"})
+        assert resp.status_code == 401
+        assert resp.headers["www-authenticate"] == _SESSION_ENDED
+        assert "access_token" not in resp.text
+        assert self._name(engine, uid) == "a@e.com"
+
+    def test_a_bump_after_the_commit_returns_no_token(self, engine, client):
+        """The bump lands between the name's commit and the read the token
+        would be minted from."""
+        uid = _mk_user(engine, "a@e.com")
+        stale = _login(client, "a@e.com")
+
+        bumped = []
+
+        def _bump_once(session):
+            if not bumped:
+                bumped.append(True)
+                self._bump_row_only(engine, uid)
+
+        sa_event.listen(OrmSession, "after_commit", _bump_once)
+        try:
+            resp = client.put("/api/auth/me", headers=_auth(stale),
+                              json={"display_name": "Late"})
+        finally:
+            sa_event.remove(OrmSession, "after_commit", _bump_once)
+        assert bumped
+        assert self._name(engine, uid) == "Late"  # committed before the bump
+        assert resp.status_code == 401
+        assert resp.headers["www-authenticate"] == _SESSION_ENDED
+        assert "access_token" not in resp.text
 
 
 # ── The optional dependency ──────────────────────────────────────────────────

@@ -25,6 +25,7 @@ from fastapi.responses import RedirectResponse
 from google.auth.transport import requests as google_requests
 from google.oauth2.id_token import verify_oauth2_token
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import update
 from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import select
 
@@ -41,7 +42,7 @@ from models.db import get_session
 from models.user import LocalUser
 
 from models.user import AppleToken, UserInfo
-from api.deps import create_access_token, get_current_user
+from api.deps import _SESSION_ENDED, create_access_token, get_current_user
 import os
 
 from src.config.settings import Config
@@ -650,16 +651,39 @@ def update_me(
     body: UpdateProfileRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
-    """Update display name and return a refreshed JWT."""
+    """Update display name and return a refreshed JWT.
+
+    The refreshed JWT is minted from the row, so it must never carry an epoch
+    the caller's token did not (#693, review U1R1-1): a session a password
+    change is ending could otherwise pass the dependency's check just before
+    the bump and leave with a new token at the new epoch. The name is written
+    only while the row's epoch is still the caller's, in the same statement,
+    and the row the token is minted from is checked again after the commit.
+    """
     user_info_id = int(current_user["sub"])
+    sep = current_user.get("sep", 0)
+    session_ended = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED, detail="Session ended",
+        headers=_SESSION_ENDED,
+    )
     with get_session() as sess:
         user_info = sess.get(UserInfo, user_info_id)
         if user_info is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-        user_info.display_name = body.display_name
-        sess.add(user_info)
+        written = sess.execute(
+            update(UserInfo)
+            .where(UserInfo.id == user_info_id, UserInfo.session_epoch == sep)
+            .values(display_name=body.display_name)
+        ).rowcount
+        if written != 1:
+            sess.rollback()
+            raise session_ended
         sess.commit()
         sess.refresh(user_info)
+        if user_info.session_epoch != sep:
+            # Bumped between the commit and this read: the name was written
+            # while the session was current, but it is over now.
+            raise session_ended
         return _token_response(user_info)
 
 
