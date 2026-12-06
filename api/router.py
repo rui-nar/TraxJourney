@@ -30,6 +30,7 @@ from src.jobs.route_jobs import (
     sweep_orphaned_jobs,
     sweep_stale_resolver_segments,
     warn_stuck_route_jobs,
+    sweep_stuck_pending_segments,
 )
 from src.poster.poster_job_runner import sweep_orphaned_poster_jobs, sweep_poster_jobs
 from src.people.avatar_move import move_companion_avatars
@@ -241,6 +242,18 @@ async def lifespan(_app: FastAPI):
     _scheduler.add_job(enqueue_rail_data_refresh, "cron", day=rail_refresh_day(),
                        hour=4, minute=10, id="rail_data_refresh",
                        replace_existing=True)
+    # And the segments no job owes at all: a resolve that marked its job done
+    # without writing a verdict (a project renamed mid-resolve, before #681), or a job row
+    # that was never created after the segment was flipped to pending. Neither
+    # is reachable by sweep_orphaned_jobs, which asks whether a *job* is owed
+    # and only at startup; this asks whether a *segment* is waiting for
+    # something that is never coming. Safe against a live API because it skips
+    # anything holding a non-terminal job row — which also means a job lost
+    # with its row still pending or running waits for the startup sweep, not
+    # this one (see STUCK_PENDING_AFTER_S). On its own minute for the same
+    # reason as above.
+    _scheduler.add_job(sweep_stuck_pending_segments, "cron", minute=30,
+                       id="stuck_pending_retry", replace_existing=True)
     # One listener covers every job — current and future — with run counts,
     # duration and a last-success timestamp (issue #125).
     _scheduler.add_listener(record_job_event, JOB_EVENT_MASK)

@@ -269,3 +269,63 @@ def test_the_endpoint_tolerance_still_refuses_a_relation_serving_other_stations(
     assert _crow_km(*other_station, poly[0][1], poly[0][0]) < 0.05
 
     assert _best_relation_geometry([rel], *MONTPARNASSE, *BORDEAUX) is None
+
+
+# ---------------------------------------------------------------------------
+# 6 — what the named-stop rule actually restricts  (adversarial review of #375)
+# ---------------------------------------------------------------------------
+
+def test_the_anchor_radius_is_the_number_it_says():
+    """Pins ``_STOP_ANCHOR_KM``, which no other test constrains.
+
+    Widening it silently — 1 km to 5 km — changes which stop anchors a leg and
+    so which component may bridge, and every other test in this file passes
+    either way. Check both sides of the stated boundary.
+    """
+    from src.services.overpass_service import _STOP_ANCHOR_KM
+
+    assert _STOP_ANCHOR_KM == 1.0
+
+    def _named_at(km_north):
+        stop = (MONTPARNASSE[0] + km_north / 111.0, MONTPARNASSE[1])
+        return _resolve([_throat(100), *MAIN, _stop(stop, ref=3)])
+
+    assert _start_km(_named_at(0.5)) < 0.05, "a stop well inside the radius"
+    assert _start_km(_named_at(2.0)) > 3.0, "a stop outside it must not anchor"
+
+
+def test_an_invented_path_is_bounded_at_two_edges_not_one():
+    """The bound the docstring now states, rather than the one it used to.
+
+    Two broken throats either side of a shared fragment each bridge to it, so a
+    path can cross two invented edges. Both are still ``_COMPONENT_BRIDGE_M``
+    or less, which is what keeps this three orders of magnitude away from the
+    116 km Hanko-Salo teleport — but "one edge" was wrong.
+    """
+    mid = (47.4000, 0.7000)
+    stepping = _way(6, [(mid[0] + 200 / _M_PER_DEG_LAT, mid[1]),
+                        (mid[0] + 201 / _M_PER_DEG_LAT, mid[1])])
+    members = [
+        _way(1, [MONTPARNASSE, (mid[0] + 400 / _M_PER_DEG_LAT, mid[1])]),
+        stepping,
+        _way(2, [mid, BORDEAUX]),
+        _stop(MONTPARNASSE, ref=1), _stop(BORDEAUX, ref=2),
+    ]
+    rel = _relation(members)
+    nodes, adj = _build_rail_graph(rel["members"])
+    before = {node: set(neighbours) for node, neighbours in adj.items()}
+    bridged = _bridge_to_named_stops(rel, nodes, adj, *MONTPARNASSE, *BORDEAUX)
+
+    # Exhibit the two-edge path, do not merely permit it: `<= 2` passed on a
+    # graph that built one edge, and passed with bridging deleted entirely.
+    assert bridged == 2
+    invented = [(a, b) for a, neighbours in adj.items() for b in neighbours
+                if b not in before.get(a, set())]
+    assert len(invented) == 4          # two undirected edges, both directions
+    for a, b in invented:
+        span = _crow_km(nodes[a][1], nodes[a][0], nodes[b][1], nodes[b][0]) * 1000
+        assert span <= _COMPONENT_BRIDGE_M, f"invented a {span:.0f} m edge"
+
+    # And the path really does cross both of them, which is the claim.
+    poly = _resolve(members)
+    assert _start_km(poly) < 0.05 and _end_km(poly) < 0.05

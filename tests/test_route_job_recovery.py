@@ -33,6 +33,7 @@ from src.jobs.route_jobs import (
     sweep_degraded_segments,
     sweep_orphaned_jobs,
     sweep_stale_resolver_segments,
+    sweep_stuck_pending_segments,
 )
 
 
@@ -463,6 +464,13 @@ def _stale_segment(**overrides):
     literal shape of every segment row written before #364, and the population
     the sweep exists to reach — a test that seeded ``0`` explicitly would pass
     while ``from_dict`` defaulted the missing key to anything at all.
+
+    Also absent, and just as deliberate: no ``train_number``. An unstamped row
+    carrying one is a row the rail resolver probably never drew — MOTIS returns
+    the trip's own track and the resolver is skipped entirely — and the sweep
+    leaves those alone (see :class:`TestStaleSweepLeavesMotisGeometryAlone`).
+    The routes #359 drew wrongly are exactly the ones with no train number, so
+    this is the population the sweep exists for.
     """
     seg = {
         "id": "seg-1", "segment_type": "train",
@@ -470,7 +478,7 @@ def _stale_segment(**overrides):
         "route_polyline": json.dumps([[0.0, 0.0], [1.0, 1.0]]),
         "route_degraded": False, "route_hafas_failed": False,
         "route_edited": False,
-        "hafas_provider": "db", "train_number": "ICE 596",
+        "hafas_provider": "db",
         "date": "2026-08-01",
     }
     seg.update(overrides)
@@ -531,10 +539,10 @@ class TestStaleResolverSweep:
         assert sweep_stale_resolver_segments() == 1
         project_arg, seg_id_arg, params, _started_at, _job_id = enqueued[0]
         assert (project_arg, seg_id_arg) == (project_id, "seg-1")
-        # The train the user picked is carried into the retry, same as the
-        # degraded sweep — a re-resolve must not quietly become a generic one.
+        # What the user picked is carried into the retry, same as the degraded
+        # sweep — a re-resolve must not quietly become a generic one.
         assert params == {
-            "hafas_provider": "db", "train_number": "ICE 596", "date": "2026-08-01",
+            "hafas_provider": "db", "train_number": None, "date": "2026-08-01",
         }
         assert _seg_json(engine, "seg-1")["route_status"] == "pending"
 
@@ -680,6 +688,127 @@ def _stamp_resolved(engine, seg_id: str) -> None:
         sess.add(row); sess.commit()
 
 
+class TestStaleSweepLeavesMotisGeometryAlone:
+    """A resolver-version bump must not re-draw what the resolver never drew.
+
+    Found in adversarial review of #375, and it is the difference between this
+    sweep doing its job and it being the worst thing in the release.
+    ``_compute_segment_geometry`` asks MOTIS for a matched train and returns the
+    trip's own track as ``motis_trip``, never reaching the rail resolver. Queue
+    one of those again and MOTIS is asked about a service date that has passed:
+    the board has nothing, ``HafasError`` is raised, and the verdict replaces
+    real track with a two-endpoint line while persisting ``route_hafas_failed``
+    and a "Train lookup failed" message the client shows the user. The segment
+    is provisional from then on, so the *uncapped* degraded sweep inherits it
+    for MAX_DEGRADE_RETRIES more attempts that fail identically.
+
+    This app records past trips, so without these guards the first bump
+    silently downgrades most train segments in the deployment.
+    """
+
+    def test_an_unstamped_segment_with_a_train_number_is_left_alone(
+            self, stale_env, monkeypatch):
+        """Unstamped means "we cannot tell what drew it". A train number means
+        MOTIS was tried, so it is either a motis_trip we must not touch or a
+        lookup that already failed — and a failed one is excluded as
+        provisional. Either way, not ours."""
+        stale_env(_stale_segment(train_number="ICE 596"))
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stale_resolver_segments() == 0
+        assert enqueued == []
+
+    def test_a_motis_trip_segment_is_left_alone(self, stale_env, monkeypatch):
+        """Stamped explicitly: the strategy says the rail resolver never ran."""
+        stale_env(_stale_segment(
+            train_number="ICE 596", route_strategy="motis_trip"))
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stale_resolver_segments() == 0
+        assert enqueued == []
+
+    def test_a_train_the_rail_resolver_did_draw_is_ALSO_left_alone(
+            self, stale_env, monkeypatch):
+        """The correction the second review round forced, and the whole point.
+
+        A rail strategy plus a train number is a real combination: MOTIS matches
+        the train, returns a trip with no shape, and its *stops* go to the rail
+        resolver. The first version of this guard admitted those, reasoning that
+        the rail resolver had drawn them and a rail fix could improve them.
+
+        Both true, and both beside the point. The damage is done by the resolve
+        *path*, not by whatever drew the line: re-resolving forwards the train
+        number, MOTIS is asked about a service date months gone, and the lookup
+        cannot succeed. The stored track — drawn through MOTIS's full stop list
+        — is replaced by a chord between two endpoints, and the segment is
+        flagged failed to the user. So the guard refuses on the train number.
+        """
+        stale_env(_stale_segment(
+            train_number="ICE 596", route_strategy="relation_uic"))
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stale_resolver_segments() == 0
+        assert enqueued == []
+
+    def test_a_motis_verdict_is_not_stamped_with_the_rail_version(
+            self, stale_env, monkeypatch):
+        """The other half of the guard, exercised at the write rather than read.
+
+        The first version of this test inspected the constant and called that
+        "at the write". Review round two pointed out that widening the set in
+        ``api.segments`` left all 67 tests green, so the guard the commit
+        message called independently verified had no test at all. This drives a
+        real ``_resolve_route_job`` and reads what it stored.
+
+        Stamping a motis_trip verdict would claim a rail resolver generation
+        produced it, and every future bump would then mark it stale.
+        """
+        engine, _user_id, _project_id = stale_env(_stale_segment())
+
+        assert TestTheStaleSweepTerminates._run_sweep_and_resolve(
+            monkeypatch, strategy="motis_trip") == 1
+        seg = _seg_json(engine, "seg-1")
+        assert seg["route_strategy"] == "motis_trip"
+        assert "route_resolver_version" not in seg or             seg["route_resolver_version"] == 0,             "a MOTIS verdict must not carry the rail resolver's generation"
+
+    def test_a_straight_lined_ferry_is_not_stamped_with_the_rail_version(
+            self, stale_env, monkeypatch):
+        """Ferry and bus straight-line under the bare name "straight" — the
+        route corpus keys on it — which is also a rail strategy. Only a train
+        can carry the rail resolver's generation."""
+        import api.segments as segments_mod
+
+        started_at = "2026-12-06T10:00:00+00:00"
+        engine, _user_id, project_id = stale_env(_stale_segment(
+            segment_type="boat", route_mode="ferry",
+            route_status="pending", route_started_at=started_at))
+        monkeypatch.setattr(segments_mod, "bust_geo_cache", lambda *a, **k: None)
+        monkeypatch.setattr(segments_mod, "warm_geo_cache", lambda *a, **k: None)
+        monkeypatch.setattr(segments_mod, "warm_meta_cache", lambda *a, **k: None)
+        monkeypatch.setattr(
+            segments_mod, "_compute_segment_geometry",
+            lambda seg, _p: ([[0.0, 0.0], [1.0, 1.0]], 2, True, "straight"))
+
+        segments_mod._resolve_route_job(project_id, "seg-1", {}, started_at)
+
+        seg = _seg_json(engine, "seg-1")
+        assert seg["route_status"] == "resolved"
+        assert seg["route_strategy"] == "straight"
+        assert seg.get("route_resolver_version", 0) == 0
+
+    def test_the_strategy_set_matches_what_the_resolver_can_emit(self):
+        from src.jobs.route_jobs import RAIL_RESOLVER_STRATEGIES
+
+        assert "motis_trip" not in RAIL_RESOLVER_STRATEGIES
+        assert "ferry" not in RAIL_RESOLVER_STRATEGIES
+        assert "bus" not in RAIL_RESOLVER_STRATEGIES
+        assert "manual" not in RAIL_RESOLVER_STRATEGIES
+        # Every strategy RailGeometry can report, and nothing else.
+        assert RAIL_RESOLVER_STRATEGIES == {
+            "relation_uic", "relation_endpoints", "coordinate_dijkstra", "straight",
+        }
+
+
 class TestTheStaleSweepTerminates:
     """The sweep and the resolve it queues must agree, or a version bump becomes
     a permanent hourly re-resolve of the same segments.
@@ -744,3 +873,155 @@ class TestTheStaleSweepTerminates:
         assert seg["route_strategy"] == "straight"
 
         assert self._run_sweep_and_resolve(monkeypatch) == 0
+
+
+class TestStuckPendingSegments:
+    """Segments waiting on a job that is never coming.
+
+    ``sweep_orphaned_jobs`` asks "is a job owed?" and only at startup, because
+    at startup nothing is in flight and it need not tell a live job from a dead
+    one. That leaves a hole in both directions, and the second half of it is
+    recovered by nothing at all: ``_resolve_route_job`` marks its job **done**
+    and returns without a verdict when the project cannot be loaded — a rename
+    mid-resolve — so the segment is pending with a terminal job row that no
+    sweep will look at again. Raised in adversarial review of #375.
+    """
+
+    @staticmethod
+    def _pending_segment(started_at, **overrides):
+        seg = {
+            "id": "seg-1", "segment_type": "train",
+            "route_status": "pending", "route_started_at": started_at,
+            "route_mode": "rail", "hafas_provider": "db", "date": "2026-08-01",
+        }
+        seg.update(overrides)
+        return seg
+
+    @staticmethod
+    def _long_ago():
+        from datetime import datetime, timedelta, timezone
+        from src.jobs.route_jobs import STUCK_PENDING_AFTER_S
+        return (datetime.now(timezone.utc)
+                - timedelta(seconds=STUCK_PENDING_AFTER_S + 60)).isoformat()
+
+    @staticmethod
+    def _just_now():
+        from datetime import datetime, timezone
+        return datetime.now(timezone.utc).isoformat()
+
+    def test_a_segment_whose_job_finished_without_a_verdict_is_recovered(
+            self, stale_env, monkeypatch):
+        """The hole nothing else covers: terminal job, pending segment."""
+        engine, user_id, project_id = stale_env(
+            self._pending_segment(self._long_ago()))
+        mark_done(create_job(user_id, project_id, "seg-1", "t", {}))
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stuck_pending_segments() == 1
+        assert enqueued[0][:2] == (project_id, "seg-1")
+        # Re-stamped, or _resolve_route_job would discard its own verdict as
+        # superseded by the row it is rescuing.
+        assert _seg_json(engine, "seg-1")["route_started_at"] != self._long_ago()
+
+    def test_a_live_resolve_is_never_duplicated(self, stale_env, monkeypatch):
+        """A running job owes the segment; this sweep must keep its hands off,
+        which is what lets it run against a serving API at all."""
+        _engine, user_id, project_id = stale_env(
+            self._pending_segment(self._long_ago()))
+        mark_running(create_job(user_id, project_id, "seg-1", "t", {}))
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stuck_pending_segments() == 0
+        assert enqueued == []
+
+    def test_a_lost_job_is_left_to_the_startup_sweep(self, stale_env, monkeypatch):
+        """A pending job row has its own MAX_ATTEMPTS budget. Spending it from
+        here would let a poison segment run twice the intended attempts."""
+        _engine, user_id, project_id = stale_env(
+            self._pending_segment(self._long_ago()))
+        create_job(user_id, project_id, "seg-1", "t", {})
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stuck_pending_segments() == 0
+        assert enqueued == []
+
+    def test_a_recently_started_resolve_is_left_alone(self, stale_env, monkeypatch):
+        """Even with no job row: the row is written after the segment flips to
+        pending, so a resolve triggered microseconds ago looks exactly like a
+        stuck one until the clock says otherwise."""
+        _engine, _user_id, _project_id = stale_env(
+            self._pending_segment(self._just_now()))
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stuck_pending_segments() == 0
+        assert enqueued == []
+
+    def test_a_resolved_segment_is_never_touched(self, stale_env, monkeypatch):
+        stale_env(_stale_segment())
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stuck_pending_segments() == 0
+        assert enqueued == []
+
+    def test_an_undateable_timestamp_is_not_assumed_stuck(
+            self, stale_env, monkeypatch):
+        """Re-queueing on a misparse would fight a resolve that is still alive."""
+        for stamp in ("", "not-a-date", None):
+            _engine, _user_id, _project_id = stale_env(
+                self._pending_segment(stamp))
+            enqueued = _capture_enqueue(monkeypatch)
+            assert sweep_stuck_pending_segments() == 0, f"stamp={stamp!r}"
+            assert enqueued == []
+
+    def test_a_broken_sweep_does_not_raise(self, stale_env, monkeypatch):
+        stale_env(self._pending_segment(self._long_ago()))
+        monkeypatch.setattr(route_jobs, "get_session",
+                            lambda: (_ for _ in ()).throw(RuntimeError("db gone")))
+
+        assert sweep_stuck_pending_segments() == 0
+
+    @staticmethod
+    def _between_read_and_claim(engine, monkeypatch, **changes):
+        """Apply *changes* to the stored segment after the sweep has read its
+        candidates and before it claims one — the window R1-1 is about."""
+        original = route_jobs._repo._segment_row
+
+        def _row(sess, project_id, seg_id):
+            with Session(engine) as other:
+                row = other.exec(select(DBProjectItem).where(
+                    DBProjectItem.segment_id == seg_id)).first()
+                data = json.loads(row.segment_json)
+                data.update(changes)
+                row.segment_json = json.dumps(data)
+                other.add(row)
+                other.commit()
+            return original(sess, project_id, seg_id)
+
+        monkeypatch.setattr(route_jobs._repo, "_segment_row", _row)
+
+    def test_a_re_trigger_after_the_read_is_not_superseded(
+            self, stale_env, monkeypatch):
+        """A user's re-trigger also writes "pending", so status alone would let
+        the sweep supersede the resolve the user just started (R1-1)."""
+        engine, _user_id, _project_id = stale_env(
+            self._pending_segment(self._long_ago()))
+        users = self._just_now()
+        self._between_read_and_claim(engine, monkeypatch, route_started_at=users)
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stuck_pending_segments() == 0
+        assert enqueued == []
+        assert _seg_json(engine, "seg-1")["route_started_at"] == users
+
+    def test_an_edit_after_the_read_is_resolved_with_the_new_params(
+            self, stale_env, monkeypatch):
+        """An edit leaves route_started_at alone, so the claim still passes; the
+        resolve must carry the train number the user just saved, or its verdict
+        writes the old one back over it (R1-1)."""
+        engine, _user_id, _project_id = stale_env(
+            self._pending_segment(self._long_ago(), train_number="ICE 1"))
+        self._between_read_and_claim(engine, monkeypatch, train_number="ICE 2")
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stuck_pending_segments() == 1
+        assert enqueued[0][2]["train_number"] == "ICE 2"
