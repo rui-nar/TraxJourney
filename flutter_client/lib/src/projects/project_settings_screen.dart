@@ -505,22 +505,26 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
-        content: SingleChildScrollView(
-          child: ColorPicker(
-            color: current,
-            onColorChanged: (c) => temp = c,
-            pickersEnabled: const {
-              ColorPickerType.wheel: true,
-              ColorPickerType.primary: false,
-              ColorPickerType.accent: false,
-            },
-            enableShadesSelection: false,
-            enableOpacity: false,
-            showColorCode: true,
-            colorCodeReadOnly: false,
-            colorCodeHasColor: true,
-            copyPasteBehavior: const ColorPickerCopyPasteBehavior(
-              copyFormat: ColorPickerCopyFormat.numHexRRGGBB,
+        // flex's ColorPicker is controlled: it follows `color`, so every
+        // change must be fed back or the hex field drifts from what Select applies.
+        content: StatefulBuilder(
+          builder: (_, setDialogState) => SingleChildScrollView(
+            child: ColorPicker(
+              color: temp,
+              onColorChanged: (c) => setDialogState(() => temp = c),
+              pickersEnabled: const {
+                ColorPickerType.wheel: true,
+                ColorPickerType.primary: false,
+                ColorPickerType.accent: false,
+              },
+              enableShadesSelection: false,
+              enableOpacity: false,
+              showColorCode: true,
+              colorCodeReadOnly: false,
+              colorCodeHasColor: true,
+              copyPasteBehavior: const ColorPickerCopyPasteBehavior(
+                copyFormat: ColorPickerCopyFormat.numHexRRGGBB,
+              ),
             ),
           ),
         ),

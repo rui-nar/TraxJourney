@@ -4,6 +4,7 @@
 // dialog must work without any SDK Material ancestor or localizations.
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
@@ -117,6 +118,40 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.byType(AlertDialog), findsNothing);
+    expect(_primarySwatch(tester), const Color(0xFFFF0000));
+  });
+
+  testWidgets('a pasted code updates the hex field and Select applies it',
+      (tester) async {
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') {
+        return <String, dynamic>{'text': '#FF0000'};
+      }
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await _pumpSettings(tester);
+    expect(_primarySwatch(tester), isNot(const Color(0xFFFF0000)));
+    await _openDialog(tester);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await _frames(tester);
+
+    final field = find.descendant(
+        of: find.byType(AlertDialog), matching: find.byType(TextField));
+    expect(tester.widget<TextField>(field).controller!.text.toUpperCase(),
+        contains('FF0000'));
+
+    await tester.tap(find.text('Select'));
+    await _frames(tester);
+
+    expect(tester.takeException(), isNull);
     expect(_primarySwatch(tester), const Color(0xFFFF0000));
   });
 
