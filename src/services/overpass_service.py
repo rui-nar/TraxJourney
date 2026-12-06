@@ -56,7 +56,9 @@ class RailGeometry:
     """
     polyline: list[list[float]]
     # rail: relation_uic | relation_endpoints | coordinate_dijkstra | straight
-    # ferry/bus: relation | way_dijkstra | ferry_yes_dijkstra | straight
+    # ferry: ferry_relation | ferry_way_dijkstra | ferry_yes_dijkstra | straight
+    # bus: bus_relation | bus_way_dijkstra | straight
+    # ("straight" stays bare for every mode: the route corpus matches on it)
     strategy: str
     degraded: bool
     source: str = "overpass"   # local | overpass — which source answered

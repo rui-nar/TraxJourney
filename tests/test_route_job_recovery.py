@@ -979,3 +979,49 @@ class TestStuckPendingSegments:
                             lambda: (_ for _ in ()).throw(RuntimeError("db gone")))
 
         assert sweep_stuck_pending_segments() == 0
+
+    @staticmethod
+    def _between_read_and_claim(engine, monkeypatch, **changes):
+        """Apply *changes* to the stored segment after the sweep has read its
+        candidates and before it claims one — the window R1-1 is about."""
+        original = route_jobs._repo._segment_row
+
+        def _row(sess, project_id, seg_id):
+            with Session(engine) as other:
+                row = other.exec(select(DBProjectItem).where(
+                    DBProjectItem.segment_id == seg_id)).first()
+                data = json.loads(row.segment_json)
+                data.update(changes)
+                row.segment_json = json.dumps(data)
+                other.add(row)
+                other.commit()
+            return original(sess, project_id, seg_id)
+
+        monkeypatch.setattr(route_jobs._repo, "_segment_row", _row)
+
+    def test_a_re_trigger_after_the_read_is_not_superseded(
+            self, stale_env, monkeypatch):
+        """A user's re-trigger also writes "pending", so status alone would let
+        the sweep supersede the resolve the user just started (R1-1)."""
+        engine, _user_id, _project_id = stale_env(
+            self._pending_segment(self._long_ago()))
+        users = self._just_now()
+        self._between_read_and_claim(engine, monkeypatch, route_started_at=users)
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stuck_pending_segments() == 0
+        assert enqueued == []
+        assert _seg_json(engine, "seg-1")["route_started_at"] == users
+
+    def test_an_edit_after_the_read_is_resolved_with_the_new_params(
+            self, stale_env, monkeypatch):
+        """An edit leaves route_started_at alone, so the claim still passes; the
+        resolve must carry the train number the user just saved, or its verdict
+        writes the old one back over it (R1-1)."""
+        engine, _user_id, _project_id = stale_env(
+            self._pending_segment(self._long_ago(), train_number="ICE 1"))
+        self._between_read_and_claim(engine, monkeypatch, train_number="ICE 2")
+        enqueued = _capture_enqueue(monkeypatch)
+
+        assert sweep_stuck_pending_segments() == 1
+        assert enqueued[0][3]["train_number"] == "ICE 2"

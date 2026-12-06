@@ -118,14 +118,20 @@ MAX_STALE_RESOLVES_PER_SWEEP = 3
 # :func:`sweep_stuck_pending_segments` takes it back.
 #
 # ``sweep_orphaned_jobs`` recovers a lost *job*; this recovers a lost *segment*,
-# which is a different hole and was open in both directions. A resolve can mark
-# its job done and write no verdict — ``_resolve_route_job`` returns early when
-# the project cannot be loaded, which a rename mid-resolve causes — and the
-# segment is then pending with a terminal job row that no sweep will look at
-# again. And an enqueue that fails after the compare-and-set leaves a pending
-# job that only the *next API restart* recovers. Before this, the only thing
-# that noticed either was the Flutter client's five-minute check, and only if
-# someone happened to reopen the project.
+# which is a different hole. A resolve can mark its job done and write no
+# verdict — ``_resolve_route_job`` returns early when the project cannot be
+# loaded, which a rename mid-resolve causes — and the segment is then pending
+# with a terminal job row that no sweep will look at again. Likewise when
+# ``create_job`` fails after the segment was flipped to pending, leaving no job
+# row at all. Before this, the only thing that noticed either was the Flutter
+# client's five-minute check, and only if someone happened to reopen the
+# project.
+#
+# What this does *not* recover is a job that is lost while its row is still
+# pending or running (an enqueue lost with the queue, a worker that died with
+# its retries spent): the row says a job is owed, so this skips the segment and
+# it waits for ``sweep_orphaned_jobs`` at the next API restart, which retries
+# it within its own MAX_ATTEMPTS budget.
 #
 # 15 minutes, against a worst case measured from the parts: a rail resolve
 # issues four or five Overpass queries at ``_TIMEOUT_HTTP`` = 60s each across
@@ -473,8 +479,10 @@ def sweep_stuck_pending_segments() -> int:
     forever: no job owes it, so no sweep looks at it again, and the tile spins
     until someone edits the segment by hand.
 
-    This closes both directions by asking the opposite question — not "is a job
+    This closes that hole by asking the opposite question — not "is a job
     owed?" but "is this segment waiting for something that is never coming?".
+    A job lost while its row is still non-terminal is not this sweep's: see
+    :data:`STUCK_PENDING_AFTER_S`.
 
     Two conditions, and the second is what makes it safe to run while the API is
     serving, which :func:`sweep_orphaned_jobs` deliberately is not:
@@ -519,29 +527,42 @@ def sweep_stuck_pending_segments() -> int:
                     continue
                 candidates.append((
                     row.project_id, user_info_id, name, seg.id,
-                    {
-                        "hafas_provider": seg.hafas_provider,
-                        "train_number": seg.train_number,
-                        "date": seg.date,
-                    },
+                    seg.route_started_at,
                 ))
     except Exception:  # noqa: BLE001 — a broken sweep must not take the scheduler down
         _log.exception("stuck-pending sweep failed to read candidates")
         return 0
 
     requeued = 0
-    for project_id, user_info_id, name, seg_id, params in candidates:
+    for project_id, user_info_id, name, seg_id, read_started_at in candidates:
         started_at = datetime.now(timezone.utc).isoformat()
         try:
             with get_session() as sess:
-                # Re-stamp the token as well as the status: `_resolve_route_job`
-                # compares `route_started_at` before writing its verdict, so a
-                # retry carrying the old one would be discarded as superseded by
-                # the very row it is trying to rescue.
+                # The params come from the row as it stands now, not from the
+                # candidate read: an edit in between (a new train number, which
+                # does not touch route_started_at) must not be written back over
+                # by a resolve carrying the old one.
+                current = _repo._segment_row(sess, project_id, seg_id)
+                if current is None:
+                    continue
+                stored = json.loads(current.segment_json or "{}")
+                params = {
+                    "hafas_provider": stored.get("hafas_provider"),
+                    "train_number": stored.get("train_number"),
+                    "date": stored.get("date"),
+                }
+                # Claimed on the token as well as the status. "pending" is also
+                # what a user's re-trigger writes, so status alone would let this
+                # supersede a resolve the user started after the candidate read.
+                # Re-stamp the token too: `_resolve_route_job` compares
+                # `route_started_at` before writing its verdict, so a retry
+                # carrying the old one would be discarded as superseded by the
+                # very row it is trying to rescue.
                 written = _repo.update_segment_fields(
                     sess, project_id, seg_id,
                     {"route_status": "pending", "route_started_at": started_at},
                     expect_status="pending",
+                    expect_started_at=read_started_at,
                 )
                 sess.commit()
         except Exception:  # noqa: BLE001
