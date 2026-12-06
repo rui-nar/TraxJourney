@@ -86,3 +86,7 @@ Triage approved by the owner, 2026-12-06.
 - Guard: —
 - Override: —
 - Outcome: fixed (in the plan)
+
+## Round 3 — 2026-12-06, reviewed at 484f0c0e (round-2 fix only)
+
+No findings.
