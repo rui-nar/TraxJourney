@@ -2215,6 +2215,60 @@ def test_a_pick_after_a_rejection_survives_a_rescan(env, broker):
     assert (key, "a170") in _pairs(env, second)
 
 
+def _alternatives(row) -> list:
+    return [a["asset_id"] for a in json.loads(row.alternatives_json)]
+
+
+def test_an_unread_untouched_match_gives_way_to_a_rival_the_rescan_read(env, broker):
+    """I1-1: A was ``high`` and ticked by default; the rescan cannot read A but
+    reads B and proposes it. A is carried ``low`` and unticked, B on offer first."""
+    uuid = _twins(env, 200, twin_read=False)
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a200", "high", True, False)
+    env.immich.thumbs["a200"] = ImmichRejected(500)
+    _twin_read(env, 200, True)
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "a200", "low", False, False)
+    assert _alternatives(row)[0] == "b200"
+    assert not row.chosen
+
+
+def test_an_unread_ticked_match_keeps_the_persons_tick_against_a_rival(env, broker):
+    """I1-1: the person ticked A themselves, so the rival does not change it."""
+    uuid = _twins(env, 201, twin_read=False)
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, selected=True)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a201", "high", True, True)
+    env.immich.thumbs["a201"] = ImmichRejected(500)
+    _twin_read(env, 201, True)
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "a201", "high", True, True)
+    assert _alternatives(row)[0] == "b201"
+
+
+def test_an_unread_pick_still_wins_over_a_rival_the_rescan_read(env, broker):
+    """I1-1 sanity: C1 is unchanged, the pick stays ``high`` and as ticked."""
+    _, (uuid,) = env.memory([202])
+    env.immich.add("a202", _album_thumb(202))
+    env.immich.add("other", _album_thumb(52))
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, asset_id="other", selected=True)
+    env.immich.thumbs["other"] = ImmichRejected(500)
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "other", "high", True, True)
+    assert row.chosen
+    assert _alternatives(row)[0] == "a202"
+
+
 def test_an_unread_match_after_a_rejection_is_carried(env, broker):
     """R1-1: A' rejected on scan 1, scan 2 proposes its twin A, scan 3 cannot
     read A. The row keeps A, not the rejection of A'."""

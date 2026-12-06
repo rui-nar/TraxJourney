@@ -81,6 +81,7 @@ from src.jobs.queue import QUEUE_PHOTOS, enqueue, queue_available
 from src.photo_upgrade.hashing import Fingerprint, fingerprint, from_hex, to_hex
 from src.photo_upgrade.matching import (
     HIGH,
+    LOW,
     MAX_ALTERNATIVES,
     NO_MATCH,
     PROPOSED,
@@ -997,6 +998,13 @@ def _match(scan_id: int) -> Optional[Step]:
                                  s.score if s.asset_id == e.asset_id else None)
                 elif listed[e.asset_id].fetch_failed:
                     rule, confidence, score = "C2", e.confidence, e.score
+                    # The earlier confidence was judged without a rival the
+                    # rescan read, so unless the person ticked it, it gives way
+                    # (review I1-1).
+                    if (s.state == PROPOSED and s.asset_id != e.asset_id
+                            and (s.key, s.asset_id) not in barred
+                            and not e.selected_by_person):
+                        confidence = LOW
                 elif state == PROPOSED and asset_id == e.asset_id:
                     rule = "C3"
             if rule in ("C1", "C2"):
