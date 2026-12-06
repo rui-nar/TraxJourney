@@ -109,4 +109,8 @@ rows it puts back. No product default needed.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed in 64fff552 (Retry failed keeps its re-tick, clears selected_by_person)
+
+## Unit review — U1 — round 3 — 2026-12-06, reviewed at 64fff552 (fixes since 3cd585ad)
+
+No findings, no envelope questions. U1 unit review closed.
