@@ -1014,12 +1014,36 @@ def _benchmark_trip() -> Project:
     return Project(name="Two weeks in France & Italy", items=items, activities=activities)
 
 
-def _peak_rss_mb():
-    """Peak RSS of this process and of the largest child (ffmpeg), in MB."""
+def _bench_render(size, out_path):
+    """Render the benchmark trip and measure it. Runs in a fresh spawned
+    process (see ``_bench_in_fresh_process``), so ``ru_maxrss`` is this
+    render's own peak. Returns ms/frame, frames, plan stats, MP4 size, and the
+    peak RSS in MB of this process and of the largest child (ffmpeg)."""
     import resource
-    own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    child = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
-    return own, child
+    tl = build_timeline(build_legs(_benchmark_trip()), 60.0)
+    start = time.perf_counter()
+    out = render_timeline(tl, size, Path(out_path),
+                          title="Two weeks in France & Italy", tile_fetcher=_retina_tile)
+    elapsed = time.perf_counter() - start
+    frames = len(camera_path(tl, 30, size))
+    plan = plan_bands(camera_path(tl, 30, size), size)
+    return {
+        "frames": frames, "ms": elapsed / frames * 1000,
+        "sheets": len(plan.sheets), "tiles": plan.tiles,
+        "mp4_mb": out.stat().st_size / 1e6,
+        "own": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+        "child": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024,
+    }
+
+
+def _bench_in_fresh_process(size, out_path):
+    """``ru_maxrss`` is cumulative per process, so each benchmark renders in
+    its own spawned process: its figure no longer depends on test order."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=1,
+                             mp_context=multiprocessing.get_context("spawn")) as pool:
+        return pool.submit(_bench_render, size, str(out_path)).result()
 
 
 @pytest.mark.skipif(not os.environ.get("VIDEO_BENCH"), reason="manual benchmark: VIDEO_BENCH=1")
@@ -1027,19 +1051,12 @@ def test_benchmark_1080p_60s(tmp_path):
     """A 60 s 1080p render of a two-week trip with a fake @2x tile fetcher:
     ms/frame (tile decoding included, network excluded) and peak RSS of the
     renderer and of ffmpeg. Run on Linux (resource module)."""
-    tl = build_timeline(build_legs(_benchmark_trip()), 60.0)
-    start = time.perf_counter()
-    out = render_timeline(tl, (1920, 1080), tmp_path / "video.mp4",
-                          title="Two weeks in France & Italy", tile_fetcher=_retina_tile)
-    elapsed = time.perf_counter() - start
-    frames = len(camera_path(tl, 30, (1920, 1080)))
-    ms = elapsed / frames * 1000
-    own, child = _peak_rss_mb()
-    plan = plan_bands(camera_path(tl, 30, (1920, 1080)), (1920, 1080))
-    print(f"\nBENCH 1080p 60 s: {frames} frames, {ms:.1f} ms/frame, "
-          f"{len(plan.sheets)} sheets, {plan.tiles} tiles, "
+    r = _bench_in_fresh_process((1920, 1080), tmp_path / "video.mp4")
+    ms, own, child = r["ms"], r["own"], r["child"]
+    print(f"\nBENCH 1080p 60 s: {r['frames']} frames, {ms:.1f} ms/frame, "
+          f"{r['sheets']} sheets, {r['tiles']} tiles, "
           f"peak RSS renderer {own:.0f} MB, ffmpeg {child:.0f} MB, "
-          f"MP4 {out.stat().st_size / 1e6:.1f} MB")
+          f"MP4 {r['mp4_mb']:.1f} MB")
     assert ms <= 150
     assert own + child <= 896
 
@@ -1050,18 +1067,11 @@ def test_benchmark_1080p_portrait_60s(tmp_path):
     tile fetcher at 1080×1920, held to the same gates (MOBILE_VIDEO_FORMAT_PLAN
     D8). Run on Linux (resource module)."""
     size = (1080, 1920)
-    tl = build_timeline(build_legs(_benchmark_trip()), 60.0)
-    start = time.perf_counter()
-    out = render_timeline(tl, size, tmp_path / "video.mp4",
-                          title="Two weeks in France & Italy", tile_fetcher=_retina_tile)
-    elapsed = time.perf_counter() - start
-    frames = len(camera_path(tl, 30, size))
-    ms = elapsed / frames * 1000
-    own, child = _peak_rss_mb()
-    plan = plan_bands(camera_path(tl, 30, size), size)
-    print(f"\nBENCH 1080x1920 60 s: {frames} frames, {ms:.1f} ms/frame, "
-          f"{len(plan.sheets)} sheets, {plan.tiles} tiles, "
+    r = _bench_in_fresh_process(size, tmp_path / "video.mp4")
+    ms, own, child = r["ms"], r["own"], r["child"]
+    print(f"\nBENCH 1080x1920 60 s: {r['frames']} frames, {ms:.1f} ms/frame, "
+          f"{r['sheets']} sheets, {r['tiles']} tiles, "
           f"peak RSS renderer {own:.0f} MB, ffmpeg {child:.0f} MB, "
-          f"MP4 {out.stat().st_size / 1e6:.1f} MB")
+          f"MP4 {r['mp4_mb']:.1f} MB")
     assert ms <= 150
     assert own + child <= 896
