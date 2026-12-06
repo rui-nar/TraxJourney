@@ -1032,3 +1032,117 @@ def test_camera_imports_no_framework():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          check=True)
     assert out.stdout.strip() == ""
+
+
+# ── portrait frames stay inside the world (MOBILE_VIDEO_FORMAT_PLAN U6, D6) ──
+
+PORTRAIT = [(720, 1280), (1080, 1920)]
+WIDE_TWINS = [(1280, 720), (1920, 1080)]
+LAT_EPS = 1e-6
+
+
+def _flight_trip(*stops) -> LegSet:
+    """One flight leg per consecutive pair of (lon, lat) *stops*, a day each;
+    longitudes may be unwrapped (past ±180) as the legs' are."""
+    d = date(2026, 5, 1)
+    return _legset([("flight", a, b, 4 * 3600, d + timedelta(days=i))
+                    for i, (a, b) in enumerate(zip(stops, stops[1:]))])
+
+
+WORLD_TRIPS = {
+    "paris-tokyo": lambda: _flight_trip((2.35, 48.85), (139.78, 35.55)),
+    "london-la": lambda: _flight_trip((-0.12, 51.5), (-118.41, 33.94)),
+    "150-degrees": lambda: _flight_trip((-60.0, 40.0), (0.0, 50.0), (90.0, 30.0)),
+}
+ROUND_THE_WORLD = lambda: _flight_trip((0.0, 50.0), (100.0, 35.0), (200.0, 40.0), (300.0, 45.0))
+
+
+def _within_world(shot, size):
+    box = viewport_bounds(shot.lon, shot.lat, shot.zoom, size)
+    return box["south"] >= -cam.MAX_LAT - LAT_EPS and box["north"] <= cam.MAX_LAT + LAT_EPS
+
+
+def _unclamped(monkeypatch):
+    """Make the clamp a no-op, with the path cache cleared either side."""
+    cam._path.cache_clear()
+    monkeypatch.setattr(cam, "_keep_in_world", lambda view, size, floor: view)
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+@pytest.mark.parametrize("size", PORTRAIT)
+@pytest.mark.parametrize("trip", sorted(WORLD_TRIPS))
+def test_a_portrait_shot_never_leaves_the_world_vertically(trip, size, mode):
+    tl = build_timeline(WORLD_TRIPS[trip](), 30)
+    for n, shot in enumerate(camera_path(tl, FPS, size, mode)):
+        assert _within_world(shot, size), n
+
+
+@pytest.mark.parametrize("size", PORTRAIT)
+def test_round_the_world_portrait_shows_the_route_and_keeps_the_marker(size):
+    tl = build_timeline(ROUND_THE_WORLD(), 30)
+    xs, ys = zip(*cam._world_points(tl.legs))
+    held = camera_path(tl, FPS, size, "overview")[0]
+    hx, hy = lonlat_to_world(held.lon, held.lat)
+    hw = size[0] / 2.0 / cam._world_px(held.zoom)
+    hh = size[1] / 2.0 / cam._world_px(held.zoom)
+    assert hx - hw <= min(xs) and max(xs) <= hx + hw
+    assert hy - hh <= min(ys) and max(ys) <= hy + hh
+    for mode in ("variable", "fixed", "fixed_strict"):
+        for n, shot in enumerate(camera_path(tl, FPS, size, mode)):
+            assert _within_world(shot, size), (mode, n)
+            state = tl.sample(n / FPS)
+            if state.kind == "clip" and not shot.flying:   # no marker is drawn on a card
+                assert _marker_offset(shot, state, size) < 0.5, (mode, n)
+
+
+@pytest.mark.parametrize("mode", ("variable", "fixed", "fixed_strict"))
+@pytest.mark.parametrize("size", PORTRAIT)
+def test_the_floor_does_not_make_the_zoom_jump(monkeypatch, size, mode):
+    tl = build_timeline(ROUND_THE_WORLD(), 30)
+
+    def worst(path):
+        return max(abs(b.zoom - a.zoom) for a, b in zip(path, path[1:]))
+
+    cam._path.cache_clear()
+    clamped = worst(camera_path(tl, FPS, size, mode))
+    _unclamped(monkeypatch)
+    try:
+        assert clamped <= worst(camera_path(tl, FPS, size, mode)) + 1e-9
+    finally:
+        cam._path.cache_clear()
+
+
+@pytest.mark.parametrize("size", PORTRAIT)
+@pytest.mark.parametrize("make", [ROUND_THE_WORLD, *WORLD_TRIPS.values()])
+def test_the_portrait_overview_is_the_overview_cameras_shot(make, size):
+    tl = build_timeline(make(), 30)
+    x, y, z = cam.overview(tl, size)
+    held = camera_path(tl, FPS, size, "overview")[0]
+    assert (held.lon, held.lat, held.zoom) == (*world_to_lonlat(x, y), z)
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+@pytest.mark.parametrize("size", WIDE_TWINS)
+@pytest.mark.parametrize("make", [ROUND_THE_WORLD, *WORLD_TRIPS.values()])
+def test_wide_shots_are_not_clamped(monkeypatch, make, size, mode):
+    tl = build_timeline(make(), 30)
+    cam._path.cache_clear()
+    with_clamp = camera_path(tl, FPS, size, mode)
+    _unclamped(monkeypatch)
+    try:
+        assert camera_path(tl, FPS, size, mode) == with_clamp
+    finally:
+        cam._path.cache_clear()
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+@pytest.mark.parametrize("size", PORTRAIT)
+def test_a_short_trip_in_portrait_is_not_changed_by_the_clamp(monkeypatch, size, mode):
+    tl = build_timeline(_tour(), 30)
+    cam._path.cache_clear()
+    with_clamp = camera_path(tl, FPS, size, mode)
+    _unclamped(monkeypatch)
+    try:
+        assert camera_path(tl, FPS, size, mode) == with_clamp
+    finally:
+        cam._path.cache_clear()
