@@ -78,4 +78,28 @@ No envelope questions.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (e294339d, unit F1)
+
+## Integrated review — round 2 — 2026-12-06, reviewed at e294339d (fixes since 31164a70)
+
+No findings and no envelope questions. The review stops here (§6).
+
+## Delivery
+
+Delivered 2026-12-06 on fix/674-drop-material-bridge, with the owner's approval
+of the split (no stop after it), then under the owner's delegation of
+2026-12-06.
+
+| Unit | Route | Rule | Attempts | Verdict | Commit |
+|---|---|---|---|---|---|
+| U1 — swap the picker for flex_color_picker | Sonnet | S1–S5 pass | 1 | pass | 9b2119b6 |
+| U2 — drop the bridge, guard legacy imports | Sonnet | S1–S5 pass | 1 | pass | 31164a70 |
+| F1 — controlled ColorPicker (fixes I1-1) | Sonnet | S1–S5 pass | 1 | pass | e294339d |
+
+- Escalations: none. Overrides: none.
+- Checks: `flutter analyze` clean; full `flutter test` passed (2963) on the
+  integrated branch; F1's paste test fails on the pre-fix code.
+- The U1 commit missed its `Release-Note:` trailer; it is carried by the
+  commit that records this delivery.
+- Open for the owner: validation visual checks of the colour dialog, charts,
+  map, and the disabled Apple button in dark mode.
