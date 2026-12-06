@@ -104,3 +104,34 @@ moving cameras keep the zoom floor and never show black.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan amended: the overview gets the y clamp only; the zoom floor applies to the moving cameras; U6 test added)
+
+## Round 3 — 2026-12-06, reviewed at 0b0b5bf7 (fixes since 1823f2f5)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+No floor applies; decided by the table. No envelope questions.
+
+This is the last plan round REVIEW.md §6 allows. The R3-1 fix is not
+re-reviewed as a plan; the integrated review of the delivered diff checks it
+in the code, with the U6 tests that now pin it.
+
+The R2-2 orchestrator default is narrowed by R3-1: only the overview camera's
+held shot goes without the zoom floor; in the variable and fixed modes the
+cards are floored like the rest of the path.
+
+### R3-1 — D6 says the cards get no zoom floor, but in the variable and fixed modes the card frames are part of the floored path
+- Trigger: a Mobile video with the variable or fixed camera of a trip spanning more than ~172° → the card frames come from `_follow`'s `home = overview()` and are floored, against D6; exempting them instead fails U6's own test and steps the zoom at the hand-off.
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan amended: only the overview camera's held shot is unfloored; the whole moving path, cards included, is floored; U6 test pins continuity)
+
+### R3-2 — In a Mobile preview the overlay's overview shot is computed at 180×320 and hits MIN_ZOOM from ~108° of longitude, so the HUD corner search disagrees with the drawn frame
+- Trigger: a user previews a Mobile overview-camera video of a Paris–Tokyo trip → the preview's HUD corners are chosen against a footprint ~1.27× larger and shifted, so the preview can show panels on the route, or in other corners than the final video.
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=M/shared, confidence=inferred
+- Decision: Defer (D8)
+- Revisit when: a preview's HUD corners are seen to differ from the video's, or the preview's overlay is next reworked. The same mismatch exists today for wide previews of trips over ~191°.
+- Guard: —
+- Override: —
+- Outcome: open

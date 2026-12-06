@@ -133,13 +133,19 @@ next to the current **Wide**, which stays the default.
     world. This applies to the shots of the follow and fixed modes, whose
     centre tracks the marker, so the marker stays on screen; they show less
     of the route east and west.
-  - **The overview (the overview camera's held shot, and the title and end
-    cards) gets the y clamp only.** Its one shot must show the whole route
-    and keep the marker in frame. A floor there would leave part of a trip
-    spanning more than 202.5° of longitude never shown (review R2-2). A
-    portrait overview of a trip that wide keeps black bands at the top and
-    bottom instead (orchestrator default, owner to confirm: whole route
-    over no black, for the overview only).
+  - **The overview camera's held shot gets the y clamp only.** That camera
+    never moves, so its one shot must show the whole route and keep the
+    marker in frame. A floor there would leave part of a trip spanning
+    more than 202.5° of longitude never shown (review R2-2). A portrait
+    overview-camera video of a trip that wide keeps black bands at the top
+    and bottom instead (orchestrator default, owner to confirm: whole route
+    over no black, for the overview camera only).
+  - In the variable and fixed modes, the title and end cards and the
+    fly-to into the first clip are frames of the moving path (`_follow`
+    starts and ends at `home = overview()`), so they get the floor like
+    every other frame of that path. Flooring the whole path is continuous
+    (a max on the zoom, then the y clamp), so it cannot step between the
+    cards and the clips (review R3-1).
   The clamp lives in `camera.py` and `overview()` applies it itself, so
   every caller agrees: `camera_path` and `Overlay.overview_shot`, which the
   HUD corner search projects the route with (review R2-1). Wide frames are
@@ -321,10 +327,10 @@ owner to confirm; changing them later is a constant edit.
      `log2(size[1] / TILE_SIZE)`; then, when the frame is no taller than
      the world, the centre's y clamped to `[hh, 1 - hh]` where `hh` is half
      the frame's height in world units.
-  2. `overview()` returns its view through `_keep_in_world(..., floor=False)`;
-     the follow and fixed modes' shots go through it with `floor=True`. The
-     overview camera's shots and the cards come from `overview()`, so they
-     get no floor (D6).
+  2. `overview()` returns its view through `_keep_in_world(..., floor=False)`,
+     so the overview camera's held shot gets no floor. Every shot of the
+     variable and fixed modes' paths, cards and fly-to included, goes
+     through it with `floor=True` (D6).
   3. Tests (fixtures built like the existing ones in
      `test_video_camera.py`):
      - A Paris–Tokyo flight, a London–Los Angeles flight and a trip
@@ -332,9 +338,11 @@ owner to confirm; changing them later is a constant edit.
        camera mode: every shot's `viewport_bounds` stays within the
        world's latitude range (±85.0511°).
      - A round-the-world trip (over 202.5° of longitude) in portrait: the
-       overview shot contains every point of the route; the follow modes'
-       shots stay within the world's latitude range and contain the
-       marker.
+       overview camera's shot contains every point of the route; every
+       shot of the variable and fixed modes, cards included, stays within
+       the world's latitude range and contains the marker; no two
+       consecutive shots differ in zoom by more than the path does without
+       the clamp.
      - In portrait, `overview(timeline, size)` equals the overview
        camera's shot from `camera_path`, so `Overlay.overview_shot` and the
        rendered frame agree (R2-1).
