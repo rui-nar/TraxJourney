@@ -41,3 +41,17 @@ opens an App Store search for the app's name (see R1-3).
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Round 2 — 2026-12-06, reviewed at 86ab7ad4 (fixes since b99789e4)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+No floor applies, so the decision follows the table. No envelope questions.
+
+### R2-1 — The APK link targets /releases/latest, which nothing guarantees is a vX.Y.Z release with an APK attached
+- Trigger: an Android user without Play, below MIN_CLIENT_VERSION, taps "Or download the APK" while GitHub's Latest release has no APK yet (the android-release job is still building or failed), or while the hand-made `validation` release, which is not flagged prerelease, resolves as Latest → a release page with nothing to install, or the validation APK.
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: `/releases/latest` resolves to `validation` (checked 2026-12-06: it resolves to v0.55.2), or a user reports an APK-less release page. Before this change every Android build already opened the same URL, so this is not a regression. Owner action: mark the `validation` release as a prerelease (`gh release edit validation --prerelease`), which takes it out of `/releases/latest`.
+- Guard: —
+- Override: —
+- Outcome: open
