@@ -2269,6 +2269,69 @@ def test_an_unread_pick_still_wins_over_a_rival_the_rescan_read(env, broker):
     assert _alternatives(row)[0] == "a202"
 
 
+def test_an_unread_match_gives_way_to_a_rival_the_person_rejected_earlier(env, broker):
+    """I2-1: scan 1 proposes B and the person turns it down; scan 2 cannot read
+    B and proposes A ``high``; scan 3 cannot read A and reads B, which is
+    rejected so the match is "no match". A is ``low`` and unticked, B not offered."""
+    uuid = _twins(env, 203, twin_read=True)
+    env.immich.thumbs["a203"] = ImmichRejected(404)
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "b203", "high", True, False)
+    _patch(env, first, uuid, rejected=True)
+    _twin_read(env, 203, False)
+    env.immich.thumbs["a203"] = _album_thumb(203)
+    second = _scan_once(env, broker)
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a203", "high", True, False)
+    env.immich.thumbs["a203"] = ImmichRejected(404)
+    _twin_read(env, 203, True)
+
+    third = _scan_once(env, broker)
+
+    row = _row(env, third, uuid)
+    assert _tick(row) == ("proposed", "a203", "low", False, False)
+    assert "b203" not in _alternatives(row)
+
+
+def test_an_unread_match_gives_way_to_a_rival_rated_already_original(env, broker):
+    """I2-1: the rival the rescan read has no more pixels than the trip photo."""
+    _, (uuid,) = env.memory([204])      # stored at 400x300
+    env.immich.add("a204", _album_thumb(204))
+    env.immich.add("b204", _album_thumb(204), width=400, height=300)
+    env.immich.thumbs["b204"] = ImmichRejected(404)
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a204", "high", True, False)
+    env.immich.thumbs["a204"] = ImmichRejected(404)
+    env.immich.thumbs["b204"] = _album_thumb(204)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a204", "low", False, False)
+
+
+def test_an_unread_match_gives_way_to_a_rival_rejected_during_the_match(
+        env, broker, monkeypatch):
+    """I2-1: the rival is proposed by the match and rejected while it runs."""
+    uuid = _twins(env, 205, twin_read=False)
+    first = _scan_once(env, broker)
+    row = _row(env, first, uuid)
+    assert _tick(row) == ("proposed", "a205", "high", True, False)
+    key = scan_job.photo_key("memory", row.artifact_id, uuid)
+    env.immich.thumbs["a205"] = ImmichRejected(404)
+    _twin_read(env, 205, True)
+    real_match = scan_job.match
+
+    def match_then_the_user_rejects(*args, **kwargs):
+        result = real_match(*args, **kwargs)
+        scan_job.record_rejection(first, key, "b205")
+        return result
+
+    monkeypatch.setattr(scan_job, "match", match_then_the_user_rejects)
+    second = _scan_once(env, broker)
+
+    assert (key, "b205") in _pairs(env, second)
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a205", "low", False, False)
+
+
 def test_an_unread_match_after_a_rejection_is_carried(env, broker):
     """R1-1: A' rejected on scan 1, scan 2 proposes its twin A, scan 3 cannot
     read A. The row keeps A, not the rejection of A'."""
