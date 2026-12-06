@@ -48,7 +48,7 @@ dependencies:
   shared_preferences: ^2.3.2
 
   # Color picker
-  flutter_colorpicker: ^1.1.0
+  flex_color_picker: ^4.0.0
 
   # Map + charts
   flutter_map: ^8.3.0
