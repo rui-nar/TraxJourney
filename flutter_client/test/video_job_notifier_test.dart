@@ -1714,7 +1714,7 @@ void main() {
         ..setToken('jwt');
       late final VideoRequestNotifier n;
       n = VideoRequestNotifier(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         activities: activities,
         client: client,
         reveal: fakeReveal,
@@ -2010,7 +2010,7 @@ void main() {
       }))
         ..setToken('jwt');
       return VideoRequestNotifier(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         activities: activities,
         client: client,
         reveal: fakeReveal,
