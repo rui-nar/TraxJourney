@@ -97,10 +97,19 @@ person signed in does nothing.
    - **Otherwise**, nothing is sent.
 
    A disabled local account (`enabled=False`) counts as no account.
-3. **Rate limits are per address and per IP**, in the existing limiter, with
-   new keys:
-   - `pwreset-email:<normalized email>`: 3 per hour;
-   - `pwreset-ip:<client ip>`: 10 per hour.
+3. **Rate limits are per address and per IP**, in two `KeyedRateLimiter`
+   instances of reset's own, in `src/auth/password_reset.py` (the shared
+   `consume_rate_limit` is fixed at 10 per hour):
+   - per address, keyed on the normalized address: 3 per hour;
+   - per IP, keyed on the client address: 10 per hour.
+
+   The request model caps the address at 320 characters, the longest valid
+   e-mail address. The IP limit is counted first, and the address limit only
+   when the IP limit allowed the request, so a refused flood adds no address
+   keys. The limiter never forgets a key until the API restarts. That is
+   accepted at the E1 scale, but watched: each time either limiter passes
+   another 10,000 keys, a warning is logged with the key count and the longest
+   key length, never a key (review R1-7, Guard).
 
    Both are counted before anything else. Going over either still returns
    the same 200 and sends nothing: a 429 for one address only would reveal
@@ -117,8 +126,13 @@ person signed in does nothing.
    - Ending sessions means incrementing the epoch, in the same transaction as
      the password write. That happens in three places:
      - completing a self-service reset;
-     - `change-password`, which already returns a fresh token, so the device
-       that changed it stays signed in;
+     - `change-password`, which already returns a fresh token. The forced
+       change screen stores it, but the Settings screen throws it away
+       (`settings_screen.dart`), so it must store it too, or the device that
+       changed the password signs itself out (review R1-4). Installed builds
+       can't get that fix: changing the password from Settings on one signs
+       that device out at its next start, and its owner signs back in with
+       the new password. The owner accepts that (2026-12-06);
      - the admin reset.
    - *Rules out* a "valid after" timestamp. JWT `iat` has one-second
      resolution, so a token issued in the same second as the cut is ambiguous.
@@ -128,11 +142,20 @@ person signed in does nothing.
    - `src/auth/session_epoch.py` keeps a dict from user id to epoch. A miss
      reads `UserInfo.session_epoch`.
    - A bump writes the database, then updates the dict after the commit.
+   - **A cached epoch never goes down.** Every write to the dict, from a miss
+     or from a bump, stores the larger of the cached value and the new one,
+     under the lock. Without this, a miss that read epoch N before a bump
+     committed could store N after the bump stored N+1, and every pre-reset
+     token would work again until a restart (review R1-1).
    - This is correct because there is one API process (E1). The RQ workers
      never authenticate a request.
-   - A deleted account misses the cache and isn't in the database, so it is
-     rejected. That is a behaviour change: today its token works until it
-     expires.
+   - **Deleting an account removes it from the cache**, after the deletion
+     commits, in both deletion paths: `DELETE /auth/me` and the admin's
+     `DELETE /admin/users/{id}`. A deleted account then misses the cache,
+     isn't in the database, and is rejected. Without the eviction, the cache
+     filled by the deleting request itself would keep the account's other
+     devices signed in (review R1-2). That is a behaviour change: today a
+     deleted account's token works until it expires.
    - The check goes into `get_current_user` and `get_optional_current_user`,
      after the token is decoded or reused from the middleware. The access-log
      middleware keeps its quiet decode and doesn't check the epoch, because
@@ -177,11 +200,12 @@ person signed in does nothing.
 REVIEW.md defaults apply, plus:
 
 - **A new unauthenticated endpoint that sends e-mail**
-  (`/auth/forgot-password`). Its caller is fully untrusted (E2), and that
-  includes trying to learn which addresses are registered, through the
-  response body, the status code or the response time. Timing through the
-  background send is in scope. Timing measured to the microsecond inside the
-  database lookup is not.
+  (`/auth/forgot-password`). Its caller is fully untrusted (E2). The answer
+  must not reveal which addresses are registered through its body or status
+  code. Response timing is out of scope: `POST /auth/register` already
+  answers 409 for any registered password account, and the owner accepts
+  that (2026-12-06), so the guarantee is this endpoint's answer, not the
+  whole auth surface.
 - **A per-request database read on a cache miss**, at the scale in E1: a few
   hundred accounts, so the cache never needs evicting.
 - **The in-process cache and rate limiter assume one API process (E1).** A
@@ -254,8 +278,8 @@ REVIEW.md defaults apply, plus:
   - one new migration in `alembic/versions/`;
   - `src/auth/session_epoch.py` (new);
   - `api/deps.py`;
-  - `api/auth.py` (`change_password` only);
-  - `api/admin.py` (`reset_password` only);
+  - `api/auth.py` (`change_password` and `delete_account` only);
+  - `api/admin.py` (`reset_password` and `delete_user` only);
   - `tests/test_session_epoch.py` (new);
   - existing tests that build tokens by hand, only if they break.
 - **Context:**
@@ -277,6 +301,11 @@ REVIEW.md defaults apply, plus:
      - `bump(sess, user_info) -> int`: increments the field and adds it to
        the session; the caller commits;
      - `remember(user_id, epoch)`: updates the cache, called after the commit;
+     - `forget(user_id)`: removes the account from the cache, called after a
+       deletion commits;
+     - every write to the cache, from a miss or from `remember`, stores the
+       larger of the cached value and the new one, under the lock (Decision 5,
+       review R1-1);
      - `reset()` for tests.
   3. `create_access_token` adds `"sep": user_info.session_epoch`.
   4. `get_current_user`, for both the cached and the decoded payload:
@@ -293,6 +322,8 @@ REVIEW.md defaults apply, plus:
      - commit, then `remember`;
      - return the token minted from the refreshed `user_info`.
   7. The admin `reset_password` does the same: bump, commit, `remember`.
+  8. `delete_account` and the admin `delete_user` call `forget(user_info_id)`
+     after the deletion commits (Decision 5, review R1-2).
 - **Acceptance:**
   - `tests/test_session_epoch.py` covers:
     - a token without `sep` is accepted while the epoch is 0;
@@ -302,7 +333,13 @@ REVIEW.md defaults apply, plus:
       works;
     - after an admin reset, the target's old token gets 401 and the admin's
       own token still works;
-    - a deleted account's token gets 401;
+    - a deleted account's token gets 401 on another device, after the
+      deleting request itself went through `get_current_user`: delete through
+      `DELETE /auth/me` and through the admin endpoint, with the cache
+      already holding the account;
+    - a miss that read the old epoch and stores it after a bump does not
+      lower the cached value (call the store with the old value after
+      `remember` with the new one);
     - `get_optional_current_user` treats a stale token as anonymous, on a
       share endpoint;
     - the cache reads the database once per user, then serves from memory,
@@ -337,6 +374,8 @@ REVIEW.md defaults apply, plus:
   - `models/user.py` (the new `PasswordReset` model only);
   - one new migration in `alembic/versions/`, whose `down_revision` is U1's;
   - `src/auth/password_reset.py` (new);
+  - `src/utils/rate_limit.py` (one read-only `key_count()` method on
+    `KeyedRateLimiter`, for the R1-7 guard);
   - `src/email/templates.py`;
   - `src/email/templates/password_reset.{txt,html}.jinja2` and
     `password_reset_no_password.{txt,html}.jinja2` (new);
@@ -369,9 +408,13 @@ REVIEW.md defaults apply, plus:
      - the two background send functions.
   3. `forgot-password`:
      - normalize the address with `src.email.address`;
-     - count both rate-limit keys, using `request.client.host`;
+     - count the IP limit first, using `request.client.host`, and the
+       address limit only if the IP limit allowed it (Decision 3);
+     - after counting, log the warning from Decision 3 when either limiter has
+       passed another 10,000 keys (review R1-7, Guard);
      - then pick one of the three cases from Decision 2, queue the e-mail if
        there is one, and return `{"ok": true}`;
+     - the address field has `max_length=320`;
      - malformed input still gets 422 from Pydantic. The body model takes the
        address as a plain string, so a non-address gets the same 200 as an
        unknown one.
@@ -406,6 +449,10 @@ REVIEW.md defaults apply, plus:
     - reset ends other sessions, and the old token gets 401;
     - the returned token works;
     - the association file lists `/reset-password/*`;
+    - requests refused by the IP limit add no address keys;
+    - the key-count warning fires when a limiter passes the threshold
+      (patch the threshold down in the test), and its message holds no key;
+    - an address over 320 characters gets 422;
     - nothing in the captured logs contains the token or the entered address;
     - each guard checked by removing it and watching a test fail.
   - The suite collects with no errors and the full suite passes.
@@ -432,6 +479,8 @@ REVIEW.md defaults apply, plus:
 - **Scope:**
   - `flutter_client/lib/src/api/client.dart`;
   - `flutter_client/lib/src/auth/auth_notifier.dart`;
+  - `flutter_client/lib/src/settings/settings_screen.dart` (the password-change
+    handler only, review R1-4);
   - new tests under `flutter_client/test/`.
 - **Context:**
   - Read Decision 6.
@@ -448,12 +497,19 @@ REVIEW.md defaults apply, plus:
   2. `AuthNotifier` sets the callback when it is created and clears it when
      disposed. The callback ends the session and notifies listeners. Make it
      idempotent: several requests failing together sign out once.
+  3. In `settings_screen.dart`, store the token and user that
+     `changePassword` returns, exactly as
+     `forced_change_password_screen.dart` does (`AuthService().persistToken`,
+     then `AuthNotifier.updateUser`). Otherwise the epoch bump signs out the
+     device that changed the password (Decision 4, review R1-4).
 - **Acceptance:**
   - Widget or unit tests:
     - a 401 with the header signs out;
     - a 401 without it, as from the Polarsteps import, doesn't;
     - several failing together sign out once;
     - a request sent without a token doesn't trigger it.
+    - changing the password in Settings stores the returned token, so the
+      next request carries it.
   - `flutter analyze` is clean.
   - `flutter test` passes.
 - **Out of scope:**
