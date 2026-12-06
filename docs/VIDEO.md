@@ -170,7 +170,11 @@ the box it frames and the number of faded legs after the clips.
   half a frame of the top and bottom edges, and the follow and fixed modes
   also never zoom out past the point where the frame is as tall as the world.
   The overview camera's held shot gets the centre clamp only, so it still shows
-  the whole route (a trip wider than about 202° keeps black bands). Wide
+  the whole route, so a trip wider than about 172° of longitude (the overview
+  fits it to 0.85 of the width, and a 9:16 frame is then taller than the
+  world) keeps black bands at the top and bottom. The zoom floor would only
+  hide part of the route from about 202.5°, which is why the overview doesn't
+  get it. Wide
   frames are not clamped.
 - **Preview.** `preview_size` gives `(320, 180)` for a Wide video and
   `(180, 320)` for a Mobile one. The zoom offset is `log2(width / preview
