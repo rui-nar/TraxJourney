@@ -555,6 +555,7 @@ async def apple_app_site_association():
                             {"/": "/share/*"},
                             {"/": "/join/*"},
                             {"/": "/verify-email/*"},
+                            {"/": "/reset-password/*"},
                         ],
                     }
                 ]
