@@ -88,7 +88,7 @@ Map<String, Map<String, dynamic>> _days(Map<String, List<String>> tagsByDay) => 
 ProjectNotifier _notifier(Map<String, Map<String, dynamic>> dayMeta,
         {String? tripEnd}) =>
     ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip')
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
       ..itemsFacetWriter.setTripStart('2026-06-01')
       ..itemsFacetWriter.setTripEnd(tripEnd)
       ..itemsFacetWriter.setDayMeta(dayMeta);
@@ -111,7 +111,7 @@ Future<void> _pumpSettings(WidgetTester tester, ProjectNotifier n) async {
       routes: [
         GoRoute(
           path: 'settings',
-          builder: (_, _) => const ProjectSettingsScreen(projectName: 'Trip'),
+          builder: (_, _) => const ProjectSettingsScreen(tripId: 'Trip'),
         ),
       ],
     ),
@@ -287,7 +287,7 @@ void main() {
       final today = DateTime.now();
       final twoAgo = today.subtract(const Duration(days: 2));
       final n = ProjectNotifier(ProjectService())
-        ..ref = const ProjectRef(name: 'Trip')
+        ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
         ..itemsFacetWriter.setTripStart(_ymd(twoAgo))
         ..itemsFacetWriter.setActivities([
           {'start_date_local': '${_ymd(twoAgo)}T08:00:00'}
@@ -353,7 +353,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       // What load() does synchronously, then trip B's /meta lands.
       n
-        ..ref = const ProjectRef(name: 'Other')
+        ..ref = const ProjectRef(id: 'Other', name: 'Other', role: 'owner')
         ..itemsFacetWriter.setDayMeta(_days({'2026-07-01': [], '2026-07-02': []}));
       patchGate!.complete();
       await save;

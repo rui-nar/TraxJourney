@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
@@ -56,6 +56,27 @@ class ProjectNameTaken(Exception):
     def __init__(self, name: str) -> None:
         super().__init__(name)
         self.name = name
+
+
+class WrittenTrip(NamedTuple):
+    """The trip an import wrote, as of its commit.
+
+    Taken from the row the import wrote, so the response names that trip
+    even when a rename or delete commits right after (#681, U1R1-1).
+    """
+
+    project_id: int
+    #: ``public_id``, called ``trip_id`` on the wire.
+    trip_id: str
+    name: str
+
+
+class ReplacedTrip(NamedTuple):
+    """What :meth:`ImportExportMixin.replace_project` wrote and dropped."""
+
+    trip: WrittenTrip
+    #: The photo files to delete once the replace has committed.
+    removals: List["PhotoRemoval"]
 
 
 class PhotoUpgradeRunning(Exception):
@@ -208,8 +229,8 @@ class ImportExportMixin:
         *, copy: bool = False, staged: Optional[StagedPhotos] = None,
         placements: Optional[List["Placement"]] = None,
         span_check: Optional[SpanCheck] = None,
-    ) -> str:
-        """Write a parsed ``.traxj`` project as a new trip; return its name.
+    ) -> WrittenTrip:
+        """Write a parsed ``.traxj`` project as a new trip; return it.
 
         ``copy=False``: under *name* or not at all. ``copy=True`` ("Keep
         both", issue #452): under *name* if free, else under
@@ -237,12 +258,12 @@ class ImportExportMixin:
             if target in taken:
                 raise ProjectNameTaken(name)
             try:
-                found = self.ingest_project(
+                written, found = self.ingest_project(
                     sess, user_info_id, target, project, staged=staged,
                     span_check=span_check)
                 if placements is not None:
                     placements.extend(found)
-                return target
+                return written
             except IntegrityError as exc:
                 sess.rollback()
                 retry = _is_name_clash(exc) or _is_public_id_clash(exc)
@@ -254,7 +275,7 @@ class ImportExportMixin:
         self, sess: Session, user_info_id: int, db_name: str, project: Project,
         *, staged: Optional[StagedPhotos] = None,
         span_check: Optional[SpanCheck] = None,
-    ) -> List["Placement"]:
+    ) -> Tuple[WrittenTrip, List["Placement"]]:
         """Write a parsed ``.traxj`` project into the DB under ``db_name``.
 
         The caller derives ``db_name`` from the uploaded **filename** (minus
@@ -270,8 +291,8 @@ class ImportExportMixin:
         the file carries gets a new row of the trip (#592, plan Decision 8).
 
         Every row is new, so its folder holds nothing yet: a memory or journal
-        entry stores only the photo names *staged* for it. Returns the staged
-        files to move into place after the commit.
+        entry stores only the photo names *staged* for it. Returns the trip
+        written and the staged files to move into place after the commit.
 
         *span_check*, when given, runs just before the commit, with a span
         before of 0: the trip is new. If it raises, nothing is committed.
@@ -287,15 +308,17 @@ class ImportExportMixin:
             sess, user_info_id, row.id, project, staged=staged)
         if span_check is not None:
             _check_span(sess, row.id, 0, span_check)
+        # Read before the commit, which expires the row.
+        written = WrittenTrip(row.id, row.public_id, db_name)
         sess.commit()
-        return placements
+        return written, placements
 
     def replace_project(
         self, sess: Session, user_info_id: int, name: str, project: Project,
         *, data_dir: Optional[str] = None, staged: Optional[StagedPhotos] = None,
         placements: Optional[List["Placement"]] = None,
         span_check: Optional[SpanCheck] = None,
-    ) -> Optional[List["PhotoRemoval"]]:
+    ) -> Optional[ReplacedTrip]:
         """Overwrite the content of the owner's trip *name* with *project*.
 
         "Replace" on import (issue #452). The trip itself is kept: its row
@@ -327,8 +350,12 @@ class ImportExportMixin:
         staged files to move into place once this has committed, less those
         already in place.
 
-        Returns the photo files the caller must delete once this has
-        committed, or None if the trip does not exist (any more). The caller
+        The trip is looked up by name: Replace is import's answer to a name
+        that is taken (#681, D8).
+
+        Returns the trip replaced, with the photo files the caller must
+        delete once this has committed, or None if the trip does not exist
+        (any more). The caller
         deletes them *before* it moves *placements* into place: SQLite can
         give a new row the id of a row this deleted, so a removal and a
         placement can name the same folder and photo, and the other order
@@ -348,10 +375,13 @@ class ImportExportMixin:
         """
         if data_dir is None:
             raise ValueError("replace_project needs data_dir to keep the photos already on disk")
-        row = self._get_project_row(sess, user_info_id, name)
+        row = self.trip_to_replace(sess, user_info_id, name)
         if row is None:
             return None
         project_id = row.id
+        # The trip as it is replaced: its id never changes, and the name is
+        # the one it was found by, held under the write lock taken below.
+        replaced = WrittenTrip(project_id, row.public_id, name)
         used = trip_days_used(sess, project_id) if span_check is not None else 0
         bump_lock_version(sess, project_id)
         # Rows the session read before the write lock may be stale, and nothing
@@ -454,7 +484,7 @@ class ImportExportMixin:
         sess.commit()
         if placements is not None:
             placements.extend(found)
-        return removals
+        return ReplacedTrip(replaced, removals)
 
     def _write_content(
         self, sess: Session, user_info_id: int, project_id: int, project: Project,

@@ -45,6 +45,18 @@ from models.user import StravaToken, UserInfo
 _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _raw_act(act_id: int, name: str = "Run", start: str = "2024-06-02T10:00:00Z") -> dict:
     """Minimal raw Strava API activity dict accepted by Activity.from_strava_api."""
     return {
@@ -130,7 +142,7 @@ def test_companion_import_attributes_rows_to_companion(env):
     row belongs to the trip's owner (#592, plan Decisions 4 and 5)."""
     client, engine, ids, act_as = env
     act_as("editor")
-    r = client.post(f"/api/projects/Trip/activities?owner={ids['owner']}",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities",
                     json={"activities": [_raw_act(222)]})
     assert r.status_code == 200, r.text
     assert r.json()["added"] == 1
@@ -145,7 +157,7 @@ def test_companion_import_attributes_rows_to_companion(env):
 
     # The owner sees both activities in the project details.
     act_as("owner")
-    detail = client.get("/api/projects/Trip").json()
+    detail = client.get(f"/api/projects/{_trip_id('Trip')}").json()
     assert {a["strava_id"] for a in detail["activities"]} == {111, 222}
     assert {a["id"] for a in detail["activities"]} == {111, row.id}
 
@@ -153,7 +165,7 @@ def test_companion_import_attributes_rows_to_companion(env):
 def test_owner_import_still_attributes_to_owner(env):
     client, engine, ids, act_as = env
     act_as("owner")
-    r = client.post("/api/projects/Trip/activities",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities",
                     json={"activities": [_raw_act(333)]})
     assert r.status_code == 200, r.text
     row = _row_for(engine, 333)
@@ -181,12 +193,12 @@ def test_owner_refreshes_companions_activity_with_companions_token(env, monkeypa
     companion's token, the only one that can see it (plan Decision 5)."""
     client, engine, ids, act_as = env
     act_as("editor")
-    client.post(f"/api/projects/Trip/activities?owner={ids['owner']}",
+    client.post(f"/api/projects/{_trip_id('Trip')}/activities",
                 json={"activities": [_raw_act(222)]})
     row_id = _row_for(engine, 222).id
     used = _record_tokens(monkeypatch)
     act_as("owner")
-    r = client.post(f"/api/projects/Trip/activities/{row_id}/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/{row_id}/refresh")
     assert r.status_code == 409
     assert "no longer connected" in r.json()["detail"]
     assert used == [ids["editor"]]
@@ -196,7 +208,7 @@ def test_companion_refreshes_owners_activity_with_owners_token(env, monkeypatch)
     client, _, ids, act_as = env
     used = _record_tokens(monkeypatch)
     act_as("editor")
-    r = client.post(f"/api/projects/Trip/activities/111/refresh?owner={ids['owner']}")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 409
     assert "no longer connected" in r.json()["detail"]
     assert used == [ids["owner"]]
@@ -206,7 +218,7 @@ def test_importer_without_a_strava_connection_is_told_so(env, monkeypatch):
     client, _, ids, act_as = env
     used = _record_tokens(monkeypatch)
     act_as("owner")
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 409
     assert "Strava not connected" in r.json()["detail"]
     assert used == [ids["owner"]]
@@ -232,25 +244,26 @@ def test_enrichment_uses_importer_client_and_owner_cache(env, monkeypatch):
     busts, warms = [], []
     monkeypatch.setattr(activities_module, "_strava_client_for_user", _factory)
     monkeypatch.setattr(activities_module, "bust_geo_cache",
-                        lambda uid, name: busts.append((uid, name)))
+                        lambda project_id: busts.append(project_id))
     monkeypatch.setattr(activities_module, "warm_geo_cache",
-                        lambda uid, name: warms.append((uid, name)))
+                        lambda project_id: warms.append(project_id))
 
     # Companion imports → enrichment must be constructed for the COMPANION.
     act_as("editor")
-    r = client.post(f"/api/projects/Trip/activities?owner={ids['owner']}",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities",
                     json={"activities": [_raw_act(444)]})
     assert r.status_code == 200, r.text
     assert factory_calls == [ids["editor"]]
 
-    # ...and the geo cache busted/warmed for the OWNER's project key.
-    assert (ids["owner"], "Trip") in busts
-    assert (ids["owner"], "Trip") in warms
-    assert all(uid == ids["owner"] for uid, _ in busts + warms)
+    # ...and the geo cache busted/warmed for the OWNER's project key: the
+    # trip's row id (#681), never anything of the companion's.
+    assert ids["project"] in busts
+    assert ids["project"] in warms
+    assert all(pid == ids["project"] for pid in busts + warms)
 
     # Owner imports next → enrichment for the OWNER. Never the wrong user.
     act_as("owner")
-    r = client.post("/api/projects/Trip/activities",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities",
                     json={"activities": [_raw_act(555)]})
     assert r.status_code == 200, r.text
     assert factory_calls == [ids["editor"], ids["owner"]]
@@ -275,7 +288,7 @@ def test_add_enriches_the_new_row_by_its_row_id(env, monkeypatch):
     fake = _Streams()
     monkeypatch.setattr(activities_module, "_strava_client_for_user", lambda _uid: fake)
     act_as("editor")
-    r = client.post(f"/api/projects/Trip/activities?owner={ids['owner']}",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities",
                     json={"activities": [_raw_act(444)]})
     assert r.status_code == 200, r.text
     assert r.json()["pending_enrichment"] == 1
@@ -296,7 +309,7 @@ def test_a_re_add_counts_nothing_and_changes_nothing(env, monkeypatch):
         row.name = "Owner ride (1/2)"
         sess.add(row); sess.commit()
     act_as("owner")
-    r = client.post("/api/projects/Trip/activities",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities",
                     json={"activities": [_raw_act(111, name="Strava name"),
                                          _raw_act(666)]})
     assert r.status_code == 200, r.text
@@ -316,7 +329,7 @@ def test_enrichment_asks_nothing_once_the_importer_left_the_trip(env, monkeypatc
     act_as("editor")
     # Not connected while adding, so the add's own enrichment does nothing.
     monkeypatch.setattr(activities_module, "_strava_client_for_user", lambda _uid: None)
-    client.post(f"/api/projects/Trip/activities?owner={ids['owner']}",
+    client.post(f"/api/projects/{_trip_id('Trip')}/activities",
                 json={"activities": [_raw_act(777)]})
     row_id = _row_for(engine, 777).id
     with Session(engine) as sess:
@@ -327,7 +340,7 @@ def test_enrichment_asks_nothing_once_the_importer_left_the_trip(env, monkeypatc
     monkeypatch.setattr(activities_module, "_strava_client_for_user",
                         lambda uid: used.append(uid) or _Streams())
 
-    activities_module._enrich_activities_background([row_id], ids["editor"], ids["owner"], "Trip")
+    activities_module._enrich_activities_background([row_id], ids["editor"], ids["project"])
 
     assert used == []
     assert _row_for(engine, 777).summary_polyline == polyline_lib.encode(_TRACK)
@@ -352,7 +365,7 @@ def test_sync_check_companion_uses_own_cache(env):
         sess.commit()
 
     act_as("editor")
-    r = client.get(f"/api/projects/Trip/sync/check?owner={ids['owner']}")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/sync/check")
     assert r.status_code == 200, r.text
     body = r.json()
     # The companion's own new activity is offered; the in-project one is not.
@@ -362,7 +375,7 @@ def test_sync_check_companion_uses_own_cache(env):
 def test_sync_check_owner_without_token_is_empty_not_500(env):
     client, _, ids, act_as = env
     act_as("owner")  # owner has no Strava token/cache
-    r = client.get("/api/projects/Trip/sync/check")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/sync/check")
     assert r.status_code == 200
     assert r.json() == {"strava": [], "polarsteps": []}
 
@@ -383,7 +396,7 @@ def test_companion_strava_list_flags_shared_project(env):
         sess.commit()
 
     act_as("editor")
-    r = client.get(f"/api/strava/activities?project=Trip&owner={ids['owner']}")
+    r = client.get(f"/api/strava/activities?trip_id={_trip_id('Trip')}")
     assert r.status_code == 200, r.text
     flags = {a["id"]: a["in_project"] for a in r.json()["activities"]}
     assert flags == {111: True, 777: False}
@@ -410,7 +423,7 @@ def test_companion_polarsteps_steps_flag_shared_project(env, monkeypatch):
 
     act_as("editor")
     r = client.get(
-        f"/api/polarsteps/trips/1/steps?project_name=Trip&owner={ids['owner']}")
+        f"/api/polarsteps/trips/1/steps?for_trip={_trip_id('Trip')}")
     assert r.status_code == 200, r.text
     flags = {s["id"]: s["already_imported"] for s in r.json()}
     assert flags == {9: True, 10: False}

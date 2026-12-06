@@ -146,7 +146,7 @@ class TestHttpInstrumentation:
 
         # The path parameter is templated, so two distinct projects — and every
         # project name a user ever invents — share a single time series.
-        assert 'handler="/api/projects/{name}"' in body
+        assert 'handler="/api/projects/{trip_id}"' in body
         assert 'handler="/api/projects/alpha"' not in body
         assert "traxjourney_http_requests_total" in body
 

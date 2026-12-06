@@ -188,7 +188,7 @@ def _guard_alone(method, path, headers, chunks):
 
 
 def _concrete(template: str) -> str:
-    return template.replace("{name}", "My Trip").replace("{old_uuid}", "abc-1") \
+    return template.replace("{trip_id}", "0123456789abcdef0123456789abcdef").replace("{old_uuid}", "abc-1") \
         .replace("{journal_id}", "7").replace("{memory_id}", "7").replace("{person_id}", "7")
 
 

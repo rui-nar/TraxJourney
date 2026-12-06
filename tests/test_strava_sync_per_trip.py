@@ -35,6 +35,18 @@ from models.user import StravaToken, UserInfo
 _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def engine(monkeypatch, tmp_path):
     engine = db_module._make_engine(f"sqlite:///{(tmp_path / 'sync.db').as_posix()}")
@@ -139,7 +151,7 @@ def test_sync_into_a_trip_gives_it_its_own_row_of_an_activity_another_trip_holds
     trip = _trip(engine, uid, "Trip")
     strava.append(_raw(900))
 
-    r = _as(uid).post("/api/projects/Trip/strava/sync")
+    r = _as(uid).post(f"/api/projects/{_trip_id('Trip')}/strava/sync")
 
     assert r.status_code == 200, r.text
     assert r.json() == {"added": 1, "total": 1}
@@ -161,7 +173,7 @@ def test_a_companions_sync_rows_belong_to_the_trip_owner_and_record_the_companio
     trip = _trip(engine, owner, "Trip", members=[companion])
     strava.append(_raw(901))
 
-    r = _as(companion).post("/api/projects/Trip/strava/sync", params={"owner": owner})
+    r = _as(companion).post(f"/api/projects/{_trip_id('Trip')}/strava/sync")
 
     assert r.status_code == 200, r.text
     [row] = _trip_rows(engine, trip)
@@ -178,7 +190,7 @@ def test_resyncing_an_activity_the_trip_holds_adds_nothing_and_keeps_its_name(
     trip = _trip(engine, uid, "Trip", [5001])
     strava.append(_raw(900, name="Strava name"))
 
-    r = _as(uid).post("/api/projects/Trip/strava/sync")
+    r = _as(uid).post(f"/api/projects/{_trip_id('Trip')}/strava/sync")
 
     assert r.status_code == 200, r.text
     assert r.json() == {"added": 0, "total": 1}
@@ -193,7 +205,7 @@ def test_resyncing_an_activity_the_trip_holds_adds_nothing_and_keeps_its_name(
 # ── The activity browser's in_project ──────────────────────────────────────────
 
 def _browse(uid: int, trip: str, **params) -> dict:
-    r = _as(uid).get("/api/strava/activities", params={"project": trip, **params})
+    r = _as(uid).get("/api/strava/activities", params={"trip_id": _trip_id(trip), **params})
     assert r.status_code == 200, r.text
     return {a["id"]: a["in_project"] for a in r.json()["activities"]}
 
@@ -228,4 +240,21 @@ def test_in_project_for_a_companion_browsing_the_owners_trip(engine):
     _trip(engine, owner, "Trip", [5002], members=[companion])
     _cache(engine, companion, 910, 911)
 
-    assert _browse(companion, "Trip", owner=owner) == {910: True, 911: False}
+    assert _browse(companion, "Trip") == {910: True, 911: False}
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(engine, strava):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    uid = _user(engine, "owner")
+    stranger = _user(engine, "stranger")
+    trip = _trip(engine, uid, "Trip")
+    trip_id = _trip_id("Trip")
+    with Session(engine) as sess:
+        row = sess.get(DBProject, trip)
+        row.name = "Renamed"
+        sess.add(row)
+        sess.commit()
+    strava.append(_raw(902))
+
+    assert _as(uid).post(f"/api/projects/{trip_id}/strava/sync").status_code == 200
+    assert _as(stranger).post(f"/api/projects/{trip_id}/strava/sync").status_code == 404

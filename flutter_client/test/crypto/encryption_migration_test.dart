@@ -47,7 +47,7 @@ void main() {
       final path = req.url.path;
       if (req.method == 'GET' && path == '/api/projects/') {
         return http.Response(jsonEncode([
-          {'name': 'Trip1'}
+          {'trip_id': 'Trip1', 'name': 'Trip1'}
         ]), 200);
       }
       if (req.method == 'GET' && path == '/api/projects/Trip1/meta') {
@@ -116,7 +116,7 @@ void main() {
     final mock = MockClient((req) async {
       if (req.method == 'GET' && req.url.path == '/api/projects/') {
         return http.Response(jsonEncode([
-          {'name': 'Trip1'}
+          {'trip_id': 'Trip1', 'name': 'Trip1'}
         ]), 200);
       }
       if (req.method == 'GET') {
@@ -158,8 +158,9 @@ void main() {
     final mock = MockClient((req) async {
       if (req.method == 'GET' && req.url.path == '/api/projects/') {
         return http.Response(jsonEncode([
-          {'name': 'OwnTrip'},
+          {'trip_id': 'OwnTrip', 'name': 'OwnTrip'},
           {
+            'trip_id': 'FriendTrip',
             'name': 'FriendTrip',
             'owner_id': 7,
             'owner_name': 'Bob',

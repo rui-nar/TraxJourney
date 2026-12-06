@@ -26,6 +26,18 @@ _ENVELOPE_NAME = "v1.YWJj.ZGVm"
 _ENVELOPE_DESC = "v1.eGl6.enp6"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _seed(engine) -> tuple[int, int, int]:
     """Seed a user + project with one encrypted and one plaintext memory.
 
@@ -78,7 +90,7 @@ def env(monkeypatch):
 class TestUploadShareMemoryContent:
     def test_uploads_content_for_encrypted_memory(self, env):
         client, engine, _uid, enc_mem_id, _plain_id = env
-        resp = client.put("/api/projects/My Trip/share/content", json={
+        resp = client.put(f"/api/projects/{_trip_id('My Trip')}/share/content", json={
             "items": [{"memory_id": enc_mem_id,
                       "name_ciphertext": "v1.aaa.bbb",
                       "description_ciphertext": "v1.ccc.ddd"}],
@@ -99,7 +111,7 @@ class TestUploadShareMemoryContent:
 
     def test_skips_plaintext_memory(self, env):
         client, engine, _uid, _enc_id, plain_mem_id = env
-        resp = client.put("/api/projects/My Trip/share/content", json={
+        resp = client.put(f"/api/projects/{_trip_id('My Trip')}/share/content", json={
             "items": [{"memory_id": plain_mem_id,
                       "name_ciphertext": "v1.aaa.bbb"}],
         })
@@ -119,7 +131,7 @@ class TestUploadShareMemoryContent:
             sess.add(other_mem); sess.commit(); sess.refresh(other_mem)
             other_mem_id = other_mem.id
 
-        resp = client.put("/api/projects/My Trip/share/content", json={
+        resp = client.put(f"/api/projects/{_trip_id('My Trip')}/share/content", json={
             "items": [{"memory_id": other_mem_id, "name_ciphertext": "v1.aaa.bbb"}],
         })
         assert resp.status_code == 200
@@ -127,10 +139,10 @@ class TestUploadShareMemoryContent:
 
     def test_upsert_overwrites_existing_content(self, env):
         client, engine, _uid, enc_mem_id, _plain_id = env
-        client.put("/api/projects/My Trip/share/content", json={
+        client.put(f"/api/projects/{_trip_id('My Trip')}/share/content", json={
             "items": [{"memory_id": enc_mem_id, "name_ciphertext": "v1.old.old"}],
         })
-        resp = client.put("/api/projects/My Trip/share/content", json={
+        resp = client.put(f"/api/projects/{_trip_id('My Trip')}/share/content", json={
             "items": [{"memory_id": enc_mem_id, "name_ciphertext": "v1.new.new"}],
         })
         assert resp.json() == {"updated": 1}
@@ -143,7 +155,7 @@ class TestUploadShareMemoryContent:
 
     def test_project_not_found(self, env):
         client, *_ = env
-        resp = client.put("/api/projects/No Such Trip/share/content", json={"items": []})
+        resp = client.put("/api/projects/no-such-trip/share/content", json={"items": []})
         assert resp.status_code == 404
 
 
@@ -157,7 +169,7 @@ class TestSharedViewSurfacesShareContent:
             proj.share_token = "tok_full"
             sess.add(proj); sess.commit()
 
-        client.put("/api/projects/My Trip/share/content", json={
+        client.put(f"/api/projects/{_trip_id('My Trip')}/share/content", json={
             "items": [{"memory_id": enc_mem_id,
                       "name_ciphertext": "v1.aaa.bbb",
                       "description_ciphertext": "v1.ccc.ddd"}],
@@ -182,7 +194,7 @@ class TestSharedViewSurfacesShareContent:
             proj.share_token = "tok_full"
             sess.add(proj); sess.commit()
 
-        client.put("/api/projects/My Trip/share/content", json={
+        client.put(f"/api/projects/{_trip_id('My Trip')}/share/content", json={
             "items": [{"memory_id": enc_mem_id, "name_ciphertext": "v1.aaa.bbb"}],
         })
         invalidate_share_cache("tok_full")
@@ -218,14 +230,14 @@ class TestSharedViewSurfacesShareContent:
 class TestRevokeClearsShareContent:
     def test_revoke_deletes_share_memory_content(self, env):
         client, engine, _uid, enc_mem_id, _plain_id = env
-        client.post("/api/projects/My Trip/share")
-        client.put("/api/projects/My Trip/share/content", json={
+        client.post(f"/api/projects/{_trip_id('My Trip')}/share")
+        client.put(f"/api/projects/{_trip_id('My Trip')}/share/content", json={
             "items": [{"memory_id": enc_mem_id, "name_ciphertext": "v1.aaa.bbb"}],
         })
         with Session(engine) as sess:
             assert sess.exec(select(DBShareMemoryContent)).all() != []
 
-        resp = client.delete("/api/projects/My Trip/share")
+        resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/share")
         assert resp.status_code == 204
 
         with Session(engine) as sess:
@@ -233,28 +245,28 @@ class TestRevokeClearsShareContent:
 
     def test_revoke_without_share_content_is_noop(self, env):
         client, *_ = env
-        client.post("/api/projects/My Trip/share")
-        resp = client.delete("/api/projects/My Trip/share")
+        client.post(f"/api/projects/{_trip_id('My Trip')}/share")
+        resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/share")
         assert resp.status_code == 204  # no share content ever uploaded — no-op
 
     def test_revoke_without_existing_token_is_noop(self, env):
         """Never having created a share link at all — the existing revoke
         no-op semantics extend cleanly to the content table."""
         client, *_ = env
-        resp = client.delete("/api/projects/My Trip/share")
+        resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/share")
         assert resp.status_code == 204
 
     def test_no_memories_token_revoke_leaves_full_content_untouched(self, env):
         """The no-memories token never carries memory content, so revoking it
         must not touch DBShareMemoryContent rows tied to the full token."""
         client, engine, _uid, enc_mem_id, _plain_id = env
-        client.post("/api/projects/My Trip/share")
-        client.post("/api/projects/My Trip/share/no-memories")
-        client.put("/api/projects/My Trip/share/content", json={
+        client.post(f"/api/projects/{_trip_id('My Trip')}/share")
+        client.post(f"/api/projects/{_trip_id('My Trip')}/share/no-memories")
+        client.put(f"/api/projects/{_trip_id('My Trip')}/share/content", json={
             "items": [{"memory_id": enc_mem_id, "name_ciphertext": "v1.aaa.bbb"}],
         })
 
-        resp = client.delete("/api/projects/My Trip/share/no-memories")
+        resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/share/no-memories")
         assert resp.status_code == 204
 
         with Session(engine) as sess:

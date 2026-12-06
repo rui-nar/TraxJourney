@@ -20,7 +20,7 @@ import 'package:http/testing.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/gpx_import_dialog.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 final Uint8List _gpxBytes = utf8.encode('<gpx></gpx>');
 

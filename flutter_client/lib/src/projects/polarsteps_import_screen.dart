@@ -7,16 +7,14 @@ import 'polarsteps_import_notifier.dart';
 import 'project_notifier.dart';
 
 class PolarstepsImportScreen extends StatefulWidget {
-  final String projectName;
+  /// The trip's id, from the `?trip=` of the URL (issue #681 D4).
+  final String tripId;
 
-  /// Owning user's id for a project shared with the caller (issue #106);
-  /// null for one of the caller's own projects.
-  final int? ownerId;
+  const PolarstepsImportScreen({super.key, required this.tripId});
 
-  const PolarstepsImportScreen({super.key, required this.projectName, this.ownerId});
-
-  /// Addressing for [projectName]/[ownerId] — issue #106.
-  ProjectRef get projectRef => ProjectRef(name: projectName, ownerId: ownerId);
+  /// Addressing for [tripId]: owner and role unknown until the trip loads
+  /// (#681 D9b).
+  ProjectRef get projectRef => ProjectRef.fromUrl(tripId);
 
   @override
   State<PolarstepsImportScreen> createState() =>
@@ -52,9 +50,11 @@ class _PolarstepsImportScreenState
 
     if (added > 0) {
       // Reload the project so the newly-added memories appear immediately
-      // in the activity panel and on the map when we pop back to AppScreen.
+      // in the activity panel and on the map when we pop back to AppScreen —
+      // with the notifier's ref when it holds this trip, so a known owner
+      // and role are not reset to unknown (#681 D9b, R2-3).
       final projectNotifier = context.read<ProjectNotifier>();
-      projectNotifier.load(widget.projectRef);
+      projectNotifier.load(widget.projectRef.orKnown(projectNotifier.ref));
       projectNotifier.startPhotoPolling(widget.projectRef);
 
       final summary = StringBuffer(

@@ -211,12 +211,7 @@ class IncomingGpx extends ChangeNotifier {
   IncomingGpxFile? takeFor(ProjectRef trip) {
     final file = _file;
     final chosen = _trip;
-    if (file == null ||
-        chosen == null ||
-        chosen.name != trip.name ||
-        chosen.ownerId != trip.ownerId) {
-      return null;
-    }
+    if (file == null || chosen == null || chosen != trip) return null;
     _file = null;
     _trip = null;
     notifyListeners();

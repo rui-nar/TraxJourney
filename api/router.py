@@ -245,7 +245,7 @@ async def lifespan(_app: FastAPI):
                        hour=4, minute=10, id="rail_data_refresh",
                        replace_existing=True)
     # And the segments no job owes at all: a resolve that marked its job done
-    # without writing a verdict (a project renamed mid-resolve), or a job row
+    # without writing a verdict (a project renamed mid-resolve, before #681), or a job row
     # that was never created after the segment was flipped to pending. Neither
     # is reachable by sweep_orphaned_jobs, which asks whether a *job* is owed
     # and only at startup; this asks whether a *segment* is waiting for

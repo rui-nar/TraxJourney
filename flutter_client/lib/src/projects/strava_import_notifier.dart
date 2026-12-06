@@ -165,10 +165,7 @@ class StravaImportNotifier extends ChangeNotifier {
     if (selectedTypes.isNotEmpty) {
       params['types'] = selectedTypes.join(',');
     }
-    if (ref != null) {
-      params['project'] = ref.name;
-      if (ref.ownerId != null) params['owner'] = ref.ownerId.toString();
-    }
+    if (ref != null) params['trip_id'] = ref.id;
     if (refresh) params['refresh'] = 'true';
 
     final query = params.entries

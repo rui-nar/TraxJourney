@@ -42,6 +42,18 @@ from src.project.project_io import ProjectIO
 _HIKE_FINGERPRINT = "ab" * 32
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """The real app on an in-memory DB. User 1 owns the empty trip "Back";
@@ -119,26 +131,26 @@ def _create_trip(client, name, activities):
 
 
 def _export(client, name) -> bytes:
-    r = client.get(f"/api/projects/{name}/export")
+    r = client.get(f"/api/projects/{_trip_id(name)}/export")
     assert r.status_code == 200, r.text
     return r.content
 
 
 def _import_all(client, content, project):
     return client.post(
-        f"/api/projects/{project}/activities/import-gpx-tracks",
+        f"/api/projects/{_trip_id(project)}/activities/import-gpx-tracks",
         files={"file": ("Journey.gpx", content, "application/gpx+xml")})
 
 
 def _import_one(client, content, project, **fields):
     return client.post(
-        f"/api/projects/{project}/activities/import-gpx",
+        f"/api/projects/{_trip_id(project)}/activities/import-gpx",
         files={"file": ("Journey.gpx", content, "application/gpx+xml")},
         data={k: str(v) for k, v in fields.items()})
 
 
 def _inspect(client, content, project):
-    r = client.post(f"/api/projects/{project}/activities/gpx/inspect",
+    r = client.post(f"/api/projects/{_trip_id(project)}/activities/gpx/inspect",
                     files={"file": ("Journey.gpx", content, "application/gpx+xml")})
     assert r.status_code == 200, r.text
     return r.json()
@@ -264,7 +276,7 @@ def test_inspect_reports_the_activity_already_in_its_own_trip(env):
 
 
 def _split(client, trip, activity_id, at=3):
-    r = client.post(f"/api/projects/{trip}/activities/{activity_id}/split",
+    r = client.post(f"/api/projects/{_trip_id(trip)}/activities/{activity_id}/split",
                     json={"split_index": at})
     assert r.status_code == 200, r.text
 

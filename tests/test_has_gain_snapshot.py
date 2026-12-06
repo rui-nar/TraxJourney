@@ -69,7 +69,7 @@ def _by_id(payload):
 def _build(env, builder):
     with Session(env["engine"]) as sess:
         row = sess.exec(select(DBProject)).first()
-        return builder(sess, row, "Trip", env["owner"])
+        return builder(sess, row, env["owner"])
 
 
 @pytest.mark.parametrize("builder", [build_meta_payload, build_details_payload],
@@ -109,9 +109,15 @@ def test_the_light_path_issues_no_extra_query(env):
     assert "original_total_elevation_gain" in act_loads[0]
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 def test_a_traxj_export_carries_no_has_gain_snapshot(env):
     with Session(env["engine"]) as sess:
-        project = _repo.get_project(sess, env["owner"], "Trip")
+        project = _repo.get_project(sess, _trip_pk(sess, env["owner"], "Trip"))
     assert {a.id: a.has_gain_snapshot for a in project.activities} == _EXPECTED
     doc = _traxj_document(project)
     assert doc["activities"]

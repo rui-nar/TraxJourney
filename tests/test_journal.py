@@ -25,6 +25,18 @@ from models.project_db import DBActivity, DBJournalEntry, DBProject, DBProjectIt
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _make_app(user_payload: dict) -> FastAPI:
@@ -77,7 +89,7 @@ def created_journal(journal_env):
     """Create one journal entry via POST and return (client, journal_id, env)."""
     client, user_id, project_id, engine = journal_env
     resp = client.post("/api/journal/", json={
-        "project_name": "My Trip",
+        "trip_id": _trip_id("My Trip"),
         "date": "2025-06-01",
         "geo_mode": "custom",
         "description": "First entry",
@@ -93,7 +105,7 @@ class TestJournalCreate:
     def test_returns_201_with_id(self, journal_env):
         client, *_ = journal_env
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-01",
             "geo_mode": "custom",
         })
@@ -104,7 +116,7 @@ class TestJournalCreate:
     def test_inserts_project_item_with_journal_type(self, journal_env):
         client, user_id, project_id, engine = journal_env
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-01",
             "geo_mode": "custom",
         })
@@ -121,7 +133,7 @@ class TestJournalCreate:
     def test_description_stored(self, journal_env):
         client, _, __, engine = journal_env
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-02",
             "geo_mode": "custom",
             "description": "Stormy day on the Col.",
@@ -135,7 +147,7 @@ class TestJournalCreate:
     def test_unknown_project_returns_404(self, journal_env):
         client, *_ = journal_env
         resp = client.post("/api/journal/", json={
-            "project_name": "Nonexistent",
+            "trip_id": "nonexistent",
             "date": "2025-06-01",
             "geo_mode": "custom",
         })
@@ -155,7 +167,7 @@ class TestJournalCreate:
             sess.commit()
 
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-15",
             "geo_mode": "custom",
             "insert_after_index": 1,
@@ -181,7 +193,7 @@ class TestJournalCreate:
             sess.commit()
 
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-30",
             "geo_mode": "custom",
         })
@@ -321,7 +333,7 @@ class TestGeoResolution:
     def test_custom_mode_stores_provided_coords(self, journal_env):
         client, _, __, engine = journal_env
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-01",
             "geo_mode": "custom",
             "lat": 45.832,
@@ -336,7 +348,7 @@ class TestGeoResolution:
     def test_start_of_day_with_no_activities_stores_null_coords(self, journal_env):
         client, _, __, engine = journal_env
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-01",
             "geo_mode": "start_of_day",
         })
@@ -369,7 +381,7 @@ class TestGeoResolution:
             sess.commit()
 
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-01",
             "geo_mode": "start_of_day",
         })
@@ -406,7 +418,7 @@ class TestGeoResolution:
             sess.commit()
 
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-01",
             "geo_mode": "end_of_day",
         })
@@ -441,7 +453,7 @@ class TestGeoResolution:
             sess.commit()
 
         create_resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-01",
             "geo_mode": "custom",
             "lat": 0.0,
@@ -467,7 +479,7 @@ class TestJournalPrivacy:
         ensure journal entries never appear in shared project views."""
         client, _, __, engine = journal_env
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-01",
             "geo_mode": "custom",
         })
@@ -481,7 +493,7 @@ class TestJournalPrivacy:
     def test_journal_item_not_linked_to_activity_or_memory(self, journal_env):
         client, _, __, engine = journal_env
         resp = client.post("/api/journal/", json={
-            "project_name": "My Trip",
+            "trip_id": _trip_id("My Trip"),
             "date": "2025-06-01",
             "geo_mode": "custom",
         })
@@ -492,3 +504,23 @@ class TestJournalPrivacy:
             ).first()
         assert item.activity_id is None
         assert item.memory_id is None
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(journal_env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine = journal_env[0], journal_env[3]
+    trip_id = _trip_id("My Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        stranger = UserInfo(display_name="Stranger", email="stranger@e.com")
+        sess.add(row); sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        stranger_id = stranger.id
+
+    def call():
+        return client.post("/api/journal/", json={"trip_id": trip_id, "date": "2025-06-01", "geo_mode": "custom", "lat": 1.0, "lon": 2.0})
+
+    r = call()
+    assert r.status_code == 201, r.text
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(stranger_id)}
+    assert call().status_code == 404

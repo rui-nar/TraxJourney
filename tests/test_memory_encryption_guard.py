@@ -25,6 +25,18 @@ _ENV_NAME = "v1.YWJj.ZGVm"
 _ENV_DESC = "v1.eGl6.enp6"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """Owner + companion (editor member) on "Trip"; `encrypt_owner()` flips
@@ -70,8 +82,8 @@ def env(monkeypatch, tmp_path):
 
 
 def _create(client, ids, *, as_companion=False, **fields):
-    body = {"project_name": "Trip", "date": "2025-06-01", "geo_mode": "custom", **fields}
-    url = f"/api/memories/?owner={ids['owner']}" if as_companion else "/api/memories/"
+    body = {"trip_id": _trip_id("Trip"), "date": "2025-06-01", "geo_mode": "custom", **fields}
+    url = "/api/memories/" if as_companion else "/api/memories/"
     return client.post(url, json=body)
 
 
@@ -246,3 +258,23 @@ def test_update_without_lock_version_still_advances_it(env):
     assert _lock_version(engine, ids) == current + 1
     with Session(engine) as sess:
         assert sess.get(DBMemory, mem_id).name == "Porto"
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine = env[0], env[1]
+    trip_id = _trip_id("Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        stranger = UserInfo(display_name="Stranger", email="stranger@e.com")
+        sess.add(row); sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        stranger_id = stranger.id
+
+    def call():
+        return client.post("/api/memories/", json={"trip_id": trip_id, "date": "2025-06-01", "geo_mode": "custom", "lat": 1.0, "lon": 2.0})
+
+    r = call()
+    assert r.status_code == 201, r.text
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(stranger_id)}
+    assert call().status_code == 404

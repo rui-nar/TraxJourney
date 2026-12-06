@@ -13,7 +13,7 @@ const _longNote =
     'of the journey through the mountains.';
 
 ProjectNotifier _notifierWithGroupEncounter(String description) {
-  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   n.itemsFacetWriter.setGroups([
     {'id': 5, 'name': 'Crew', 'nationalities': [], 'socials': []},
   ]);

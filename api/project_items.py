@@ -1,9 +1,9 @@
 """REST project item-ordering endpoints — delete/reorder/sort timeline items.
 
 Routes:
-    DELETE /api/projects/{name}/items/{index}   — remove item at index
-    PUT    /api/projects/{name}/items/reorder   — move item from/to index
-    PUT    /api/projects/{name}/items/sort      — sort items chronologically
+    DELETE /api/projects/{trip_id}/items/{index}   — remove item at index
+    PUT    /api/projects/{trip_id}/items/reorder   — move item from/to index
+    PUT    /api/projects/{trip_id}/items/sort   — sort items chronologically
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from api.deps import get_current_user
 from api.geo import bust_geo_cache
-from api.project_access import OwnerParam, journal_visible_positions, resolve_project
+from api.project_access import journal_visible_positions, resolve_trip
 from api.project_shared import _refresh_share_tiles, _refresh_stats_background, _repo, queue_share_tiles_refresh, queue_stats_refresh
 from src.project.project_io import ProjectIO
 
@@ -25,19 +25,19 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 # ── Item management (delete + reorder) ────────────────────────────────────────
 
-@router.delete("/{name}/items/{index}", status_code=status.HTTP_204_NO_CONTENT,
+@router.delete("/{trip_id}/items/{index}", status_code=status.HTTP_204_NO_CONTENT,
                summary="Remove an item from the project")
 def delete_item(
-    name: str,
+    trip_id: str,
     index: int,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
+        project_id = row.id
 
     removed: Dict[str, object] = {}
 
@@ -54,7 +54,7 @@ def delete_item(
         project.remove_item(real_index)
 
     project = _repo.save_project_with_retry(
-        owner_id, name, _remove)
+        project_id, _remove)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
 
@@ -70,9 +70,9 @@ def delete_item(
         with get_session() as sess:
             _repo.delete_unreferenced_activities(sess, [gone.activity_id])
             sess.commit()
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
 
 
 class ReorderRequest(BaseModel):
@@ -80,18 +80,18 @@ class ReorderRequest(BaseModel):
     to_index: int
 
 
-@router.put("/{name}/items/reorder", summary="Reorder project items")
+@router.put("/{trip_id}/items/reorder", summary="Reorder project items")
 def reorder_items(
-    name: str,
+    trip_id: str,
     body: ReorderRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
+        project_id = row.id
 
     def _move(project):
         # from/to are indices into the caller's *visible* item list (issue #106):
@@ -102,23 +102,22 @@ def reorder_items(
             project.move_item(visible[body.from_index], visible[to_index])
 
     project = _repo.save_project_with_retry(
-        owner_id, name, _move)
+        project_id, _move)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
     visible = journal_visible_positions(project.items, user_info_id, owner_id)
     return [ProjectIO._serialise_item(project.items[i]) for i in visible]
 
 
-@router.put("/{name}/items/sort", status_code=status.HTTP_204_NO_CONTENT,
+@router.put("/{trip_id}/items/sort", status_code=status.HTTP_204_NO_CONTENT,
             summary="Sort project items chronologically")
 def sort_items(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ) -> None:
     """Re-order all project items by date/time.
 
@@ -136,8 +135,8 @@ def sort_items(
 
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
 
     def _sort(project):
         # Build a lookup: (lat_4dp, lon_4dp) → activity start_date isoformat
@@ -204,8 +203,8 @@ def sort_items(
         ]
 
     if _repo.save_project_with_retry(
-            owner_id, name, _sort) is None:
+            project_id, _sort) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)

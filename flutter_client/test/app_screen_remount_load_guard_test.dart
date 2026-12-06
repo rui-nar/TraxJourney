@@ -25,7 +25,8 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 class _FakeProjectService extends ProjectService {
   @override
   Future<Map<String, dynamic>> getDetailsMeta(ProjectRef ref) async => {
-        'name': ref.name,
+        // The server names the trip; a URL-built ref has only its id (#681).
+        'name': ref.id,
         'activities': <dynamic>[],
         'items': <dynamic>[],
         'people': <dynamic>[],
@@ -87,12 +88,12 @@ void main() {
     final notifier = _CountingProjectNotifier(_FakeProjectService());
 
     final router = GoRouter(
-      initialLocation: '/app?project=${Uri.encodeComponent('Trip')}',
+      initialLocation: '/app?trip=${Uri.encodeComponent('Trip')}',
       routes: [
         GoRoute(
           path: '/app',
           builder: (context, state) => AppScreen(
-              projectName: state.uri.queryParameters['project'] ?? ''),
+              tripId: state.uri.queryParameters['trip'] ?? ''),
         ),
         // Stands in for view mode: any other route unmounts AppScreen so a
         // subsequent /app navigation is a genuine remount (initState reruns),
@@ -112,7 +113,7 @@ void main() {
     await _pumpUntilLoaded(tester, notifier);
 
     expect(notifier.loadCallCount, 1);
-    expect(notifier.ref, const ProjectRef(name: 'Trip'));
+    expect(notifier.ref, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     expect(notifier.error, isNull);
     expect(notifier.isLoading, isFalse);
 
@@ -120,7 +121,7 @@ void main() {
     // and remounts with a fresh State, so initState runs again.
     router.go('/other');
     await tester.pump();
-    router.go('/app?project=${Uri.encodeComponent('Trip')}');
+    router.go('/app?trip=${Uri.encodeComponent('Trip')}');
     await tester.pump();
     await _pumpUntilLoaded(tester, notifier);
 

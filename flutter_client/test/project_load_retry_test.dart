@@ -27,7 +27,7 @@ import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 const _fast = [Duration(milliseconds: 1), Duration(milliseconds: 1)];
 
 Map<String, dynamic> _details(String name) => {
@@ -235,7 +235,7 @@ void main() {
     final first = notifier.load(_ref);
     // Land the navigation while the first load is still backing off.
     await Future<void>.delayed(const Duration(milliseconds: 5));
-    await notifier.load(const ProjectRef(name: 'Other'));
+    await notifier.load(const ProjectRef(id: 'Other', name: 'Other', role: 'owner'));
     await first;
 
     expect(notifier.ref?.name, 'Other');

@@ -22,6 +22,18 @@ from models.project_db import DBProject
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _seed(engine):
     with Session(engine) as sess:
         u = UserInfo(display_name="A", email="a@e.com")
@@ -52,7 +64,7 @@ def env(monkeypatch):
 def test_profile_fields_round_trip(env):
     client, _, _ = env
     pid = client.post("/api/people/", json={
-        "project_name": "My Trip",
+        "trip_id": _trip_id("My Trip"),
         "name": "Alice",
         "socials": [
             {"network": "instagram", "handle": "alice_ig"},
@@ -76,7 +88,7 @@ def test_polarsteps_column_mirrored_from_socials(env):
     so the shared-trip view (which reads that column) keeps working."""
     client, _, _ = env
     pid = client.post("/api/people/", json={
-        "project_name": "My Trip",
+        "trip_id": _trip_id("My Trip"),
         "name": "Alice",
         "socials": [{"network": "polarsteps", "handle": "alice_ps"}],
     }).json()["id"]
@@ -86,7 +98,7 @@ def test_polarsteps_column_mirrored_from_socials(env):
 def test_update_replaces_socials_and_remirrors_polarsteps(env):
     client, _, _ = env
     pid = client.post("/api/people/", json={
-        "project_name": "My Trip", "name": "Alice",
+        "trip_id": _trip_id("My Trip"), "name": "Alice",
         "socials": [{"network": "polarsteps", "handle": "old_ps"}],
     }).json()["id"]
 
@@ -107,7 +119,7 @@ def test_update_replaces_socials_and_remirrors_polarsteps(env):
 
 def test_empty_profile_fields_default_to_empty(env):
     client, _, _ = env
-    pid = client.post("/api/people/", json={"project_name": "My Trip", "name": "Bob"}).json()["id"]
+    pid = client.post("/api/people/", json={"trip_id": _trip_id("My Trip"), "name": "Bob"}).json()["id"]
     body = client.get(f"/api/people/{pid}").json()
     assert body["socials"] == []
     assert body["nationalities"] == []

@@ -1,11 +1,11 @@
 """REST transport-segment endpoints — create/update/delete + async route resolution.
 
 Routes:
-    POST   /api/projects/{name}/segments                       — create a connecting segment
-    PUT    /api/projects/{name}/segments/{id}                   — update a segment
-    PUT    /api/projects/{name}/segments/{id}/track             — replace route with a manual edit
-    DELETE /api/projects/{name}/segments/{id}                   — delete a segment
-    POST   /api/projects/{name}/segments/{id}/resolve-route     — trigger async route resolution
+    POST   /api/projects/{trip_id}/segments                    — create a connecting segment
+    PUT    /api/projects/{trip_id}/segments/{id}                — update a segment
+    PUT    /api/projects/{trip_id}/segments/{id}/track          — replace route with a manual edit
+    DELETE /api/projects/{trip_id}/segments/{id}                — delete a segment
+    POST   /api/projects/{trip_id}/segments/{id}/resolve-route  — trigger async route resolution
 """
 from __future__ import annotations
 
@@ -22,9 +22,8 @@ from pydantic import BaseModel, Field
 from api.deps import get_current_user
 from api.geo import bust_geo_cache, warm_geo_cache
 from api.project_access import (
-    OwnerParam,
     journal_visible_positions,
-    resolve_project,
+    resolve_trip,
     translate_insert_after,
 )
 from api.project_shared import _refresh_share_tiles, _refresh_stats_background, _repo, queue_share_tiles_refresh, queue_stats_refresh, warm_meta_cache
@@ -175,10 +174,13 @@ def _token_guard(started_at: Optional[str]) -> Dict[str, Any]:
 
 
 def _resolve_route_job(
-    user_info_id: int, name: str, seg_id: str, params: Dict[str, Any],
+    project_id: int, seg_id: str, params: Dict[str, Any],
     started_at: Optional[str] = None, job_id: Optional[int] = None,
 ) -> None:
     """Background task: resolve a segment's real-world route geometry.
+
+    Runs by the trip's row id (#681, D7), so a rename between the trigger and
+    the run does not lose the trip.
 
     Runs the long HAFAS + Overpass lookups off the request path (holding no DB
     session during the slow work), then persists the verdict as a *payload*
@@ -197,9 +199,8 @@ def _resolve_route_job(
     try:
         # 1. Load the segment (cheap) and compute geometry with no session held.
         with get_session() as sess:
-            project = _repo.get_project(sess, user_info_id, name)
-            project_id = _repo.project_id_for(sess, user_info_id, name)
-        if project is None or project_id is None:
+            project = _repo.get_project(sess, project_id)
+        if project is None:
             mark_done(job_id)  # nothing to resolve — not a failure to retry
             return
         seg = _find_segment(project, seg_id)
@@ -324,18 +325,18 @@ def _resolve_route_job(
         _log.exception("resolve seg=%s crashed before persisting a verdict", seg_id)
         raise
     finally:
-        bust_geo_cache(user_info_id, name)
+        bust_geo_cache(project_id)
         # Warm the cache while still off the request path so returning to the
         # project after a resolve is a fast HIT, not a cold recompute that can
         # time out and leave activities as low-res straight lines. The /meta
         # payload matters just as much here: it is what the client polls while
         # the resolve runs, and what the activity panel blocks on (issue #178).
-        warm_geo_cache(user_info_id, name)
-        warm_meta_cache(user_info_id, name)
+        warm_geo_cache(project_id)
+        warm_meta_cache(project_id)
 
 
 def _mark_segment_failed(
-    user_info_id: int, name: str, seg_id: str, err: str,
+    project_id: int, seg_id: str, err: str,
     started_at: Optional[str] = None,
 ) -> None:
     """Best-effort: flip a still-``pending`` segment to ``failed`` after a crash.
@@ -351,9 +352,6 @@ def _mark_segment_failed(
     """
     try:
         with get_session() as sess:
-            project_id = _repo.project_id_for(sess, user_info_id, name)
-            if project_id is None:
-                return
             _repo.update_segment_fields(
                 sess, project_id, seg_id,
                 {
@@ -388,14 +386,13 @@ class SegmentBody(BaseModel):
     route_mode: Optional[str] = None  # "great_circle" | "rail"; None = preserve
 
 
-@router.post("/{name}/segments", status_code=status.HTTP_201_CREATED,
+@router.post("/{trip_id}/segments", status_code=status.HTTP_201_CREATED,
              response_model=SegmentIDOut, summary="Add a transport segment")
 def create_segment(
-    name: str,
+    trip_id: str,
     body: SegmentBody,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     user_info_id = int(current_user["sub"])
     seg = ConnectingSegment(
@@ -411,7 +408,7 @@ def create_segment(
     item = ProjectItem(item_type="segment", segment=seg)
 
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_row_id = row.id
 
@@ -435,28 +432,27 @@ def create_segment(
     # memory — into a 409 the client shows as "this trip changed elsewhere".
     # repo_retry owns the policy for exactly this (issues #172/#173).
     if _repo.save_project_with_retry(
-        owner_id, name, _insert,
+        project_row_id, _insert,
     ) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_row_id)
+    queue_stats_refresh(background_tasks, project_row_id)
+    queue_share_tiles_refresh(background_tasks, project_row_id)
     return {"id": seg.id}
 
 
-@router.put("/{name}/segments/{seg_id}", status_code=status.HTTP_204_NO_CONTENT,
+@router.put("/{trip_id}/segments/{seg_id}", status_code=status.HTTP_204_NO_CONTENT,
             summary="Update a transport segment")
 def update_segment(
-    name: str,
+    trip_id: str,
     seg_id: str,
     body: SegmentBody,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_row_id = row.id
 
@@ -502,12 +498,12 @@ def update_segment(
     # list on each attempt, which is also why the segment is looked up inside
     # the callback rather than once outside it.
     if _repo.save_project_with_retry(
-        owner_id, name, _update,
+        project_row_id, _update,
     ) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_row_id)
+    queue_stats_refresh(background_tasks, project_row_id)
+    queue_share_tiles_refresh(background_tasks, project_row_id)
     return
 
 
@@ -552,15 +548,14 @@ class SegmentTrackOut(BaseModel):
                      "a later auto-resolve (see ResolveRouteRequest.force)")
 
 
-@router.put("/{name}/segments/{seg_id}/track", response_model=SegmentTrackOut,
+@router.put("/{trip_id}/segments/{seg_id}/track", response_model=SegmentTrackOut,
             summary="Replace a segment's route with a manually edited track")
 def edit_segment_track(
-    name: str,
+    trip_id: str,
     seg_id: str,
     body: SegmentTrackEditRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """Overwrite a segment's route geometry with a hand-edited point list (issue #150).
 
@@ -594,12 +589,12 @@ def edit_segment_track(
         )
     mode_for_type = {"train": "rail", "boat": "ferry", "bus": "bus"}
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
         # include_heavy=False: this load is only used to find the segment and
         # check its type below — see edit_activity_track for why.
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_heavy=False,
         )
         if project is None:
@@ -632,13 +627,13 @@ def edit_segment_track(
             # version for geometry no resolver produced would only hide that.
             "route_strategy": "manual",
         }
-        if not _repo.update_segment_fields(sess, row.id, seg_id, fields):
+        if not _repo.update_segment_fields(sess, project_id, seg_id, fields):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Segment not found")
         sess.commit()
 
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
     return {
         "route_polyline": polyline,
         "route_mode": route_mode,
@@ -647,14 +642,13 @@ def edit_segment_track(
     }
 
 
-@router.delete("/{name}/segments/{seg_id}", status_code=status.HTTP_204_NO_CONTENT,
+@router.delete("/{trip_id}/segments/{seg_id}", status_code=status.HTTP_204_NO_CONTENT,
                summary="Delete a transport segment")
 def delete_segment(
-    name: str,
+    trip_id: str,
     seg_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """Delete one transport segment.
 
@@ -670,14 +664,14 @@ def delete_segment(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
-        if not _repo.delete_segment_row(sess, row.id, seg_id):
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
+        if not _repo.delete_segment_row(sess, project_id, seg_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Segment not found")
         sess.commit()
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
 
 
 class ResolveRouteRequest(BaseModel):
@@ -696,16 +690,15 @@ class ResolveRouteRequest(BaseModel):
     )
 
 
-@router.post("/{name}/segments/{seg_id}/resolve-route", response_model=RouteResolveTriggered,
+@router.post("/{trip_id}/segments/{seg_id}/resolve-route", response_model=RouteResolveTriggered,
              status_code=status.HTTP_202_ACCEPTED,
              summary="Trigger async route resolution for a train, ferry, or bus segment")
 def resolve_segment_route(
-    name: str,
+    trip_id: str,
     seg_id: str,
     body: ResolveRouteRequest,
     background_tasks: BackgroundTasks,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """
     Schedule OSM-based route resolution for a train, boat, or bus segment.
@@ -732,10 +725,11 @@ def resolve_segment_route(
     user_info_id = int(current_user["sub"])
     started_at = datetime.now(timezone.utc).isoformat()
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
+        project_id = row.id
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
         )
         if project is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
@@ -780,17 +774,16 @@ def resolve_segment_route(
             fields["train_number"] = body.train_number
         if body.hafas_provider:
             fields["hafas_provider"] = body.hafas_provider
-        _repo.update_segment_fields(sess, row.id, seg_id, fields)
+        _repo.update_segment_fields(sess, project_id, seg_id, fields)
         sess.commit()
-        project_id = row.id
-    bust_geo_cache(owner_id, name)
+    bust_geo_cache(project_id)
 
     # Record the job before queueing it: a row with no queue entry is recoverable
     # (the startup sweep re-queues it); a queue entry with no row is not.
-    job_id = create_job(owner_id, project_id, name, seg_id, started_at, body.model_dump())
+    job_id = create_job(owner_id, project_id, seg_id, started_at, body.model_dump())
     enqueue(
         QUEUE_RESOLVE, _resolve_route_job,
-        owner_id, name, seg_id, body.model_dump(), started_at, job_id,
+        project_id, seg_id, body.model_dump(), started_at, job_id,
         background_tasks=background_tasks,
     )
     return {"status": "pending", "route_status": "pending"}

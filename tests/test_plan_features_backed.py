@@ -39,7 +39,7 @@ _CODE_BACKED: dict[str, tuple[tuple[str, str], ...]] = {
     # api/strava.py (sync activities into a trip) and api/polarsteps.py (read a
     # trip's steps, which the client imports as memories via api/memories.py).
     "Strava & Polarsteps import": (
-        ("POST", "/api/projects/{name}/strava/sync"),
+        ("POST", "/api/projects/{trip_id}/strava/sync"),
         ("GET", "/api/polarsteps/trips/{trip_id}/steps"),
     ),
     # api/memories.py, api/encounters.py, api/journal.py.
@@ -50,7 +50,7 @@ _CODE_BACKED: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     # api/project_shares.py creates the link, api/share.py serves it.
     "Share links": (
-        ("POST", "/api/projects/{name}/share"),
+        ("POST", "/api/projects/{trip_id}/share"),
         ("GET", "/api/share/{token}"),
     ),
 }

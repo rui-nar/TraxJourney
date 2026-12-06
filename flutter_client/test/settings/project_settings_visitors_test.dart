@@ -55,7 +55,7 @@ Future<void> _pumpSharing(WidgetTester tester) async {
   // call answered, and a token would make _ShareLinkCard build a share URL
   // from Uri.base, which has no origin under the test VM's file:// scheme.
   final n = ProjectNotifier(ProjectService())
-    ..ref = const ProjectRef(name: 'Trip');
+    ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   final router = GoRouter(routes: [
     GoRoute(
       path: '/',
@@ -63,7 +63,7 @@ Future<void> _pumpSharing(WidgetTester tester) async {
       routes: [
         GoRoute(
           path: 'settings',
-          builder: (_, _) => const ProjectSettingsScreen(projectName: 'Trip'),
+          builder: (_, _) => const ProjectSettingsScreen(tripId: 'Trip'),
         ),
       ],
     ),

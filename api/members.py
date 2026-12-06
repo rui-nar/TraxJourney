@@ -2,13 +2,13 @@
 (issue #106; roles: issue #109; invite emails: issue #113).
 
 Routes:
-    POST   /api/projects/{name}/members/invite     — create (or return) the invite link token,
+    POST   /api/projects/{trip_id}/members/invite  — create (or return) the invite link token,
                                                        optionally emailing it
-    DELETE /api/projects/{name}/members/invite     — revoke the invite link
-    GET    /api/projects/{name}/members            — list members (owner first)
-    DELETE /api/projects/{name}/members/{user_id}  — remove a member; a member removes themself
-    GET    /api/projects/{name}/members/pending    — list invites emailed but not yet accepted
-    DELETE /api/projects/{name}/members/pending/{id} — revoke one pending invite
+    DELETE /api/projects/{trip_id}/members/invite  — revoke the invite link
+    GET    /api/projects/{trip_id}/members         — list members (owner first)
+    DELETE /api/projects/{trip_id}/members/{user_id}  — remove a member; a member removes themself
+    GET    /api/projects/{trip_id}/members/pending    — list invites emailed but not yet accepted
+    DELETE /api/projects/{trip_id}/members/pending/{id} — revoke one pending invite
     GET    /api/invites/pending                    — invites addressed to me
     GET    /api/invites/{token}                    — preview an invite (project + owner name + role)
     POST   /api/invites/{token}/accept             — join the project with the invite's role
@@ -35,7 +35,7 @@ from sqlmodel import select
 
 from api.deps import get_current_user
 from api.geo import bust_project_cache
-from api.project_access import require_role, resolve_project
+from api.project_access import require_role, resolve_trip
 from models.project_db import (
     DBProject,
     DBProjectInvite,
@@ -124,8 +124,9 @@ class MyPendingInvitesOut(BaseModel):
     invites: List[MyPendingInviteOut] = Field(description="Oldest first")
 
 class InviteAcceptedOut(BaseModel):
+    trip_id: str = Field(description="The joined trip's permanent id")
     name: str = Field(description="Name of the joined project")
-    owner_id: int = Field(description="User id of the project owner — pass as ?owner= on project routes")
+    owner_id: int = Field(description="User id of the project owner")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -249,14 +250,13 @@ def _refuse_if_owner_encrypted(owner_user: Optional[UserInfo]) -> None:
 
 # ── Member management (owner + members) ───────────────────────────────────────
 
-@router.post("/{name}/members/invite", response_model=InviteTokenOut,
+@router.post("/{trip_id}/members/invite", response_model=InviteTokenOut,
              summary="Create invite link")
 def create_invite(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
     body: Optional[InviteCreateBody] = None,
-    owner: Optional[int] = None,
 ):
     """Create the project's invite token (idempotent — returns the existing
     one, unchanged, if one already exists; the requested role is ignored on
@@ -277,7 +277,7 @@ def create_invite(
             detail="Not a valid email address",
         )
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="co-owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
         if role == "co-owner":
             require_role(sess, row, user_info_id, "owner")
         owner_user = sess.get(UserInfo, row.user_info_id)
@@ -345,17 +345,16 @@ def create_invite(
         return {"token": invite.token, "role": invite.role}
 
 
-@router.delete("/{name}/members/invite", status_code=status.HTTP_204_NO_CONTENT,
+@router.delete("/{trip_id}/members/invite", status_code=status.HTTP_204_NO_CONTENT,
                summary="Revoke invite link")
 def revoke_invite(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: Optional[int] = None,
 ):
     """Delete the project's invite token. Existing members are unaffected."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="co-owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
         for invite in sess.exec(
             select(DBProjectInvite).where(DBProjectInvite.project_id == row.id)
         ).all():
@@ -363,18 +362,17 @@ def revoke_invite(
         sess.commit()
 
 
-@router.get("/{name}/members/pending", response_model=PendingInvitesOut,
+@router.get("/{trip_id}/members/pending", response_model=PendingInvitesOut,
             summary="List pending email invites")
 def list_pending_invites(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: Optional[int] = None,
 ):
     """Invites emailed to an address that hasn't joined yet (issue #110).
     Co-owner+, matching who may create and revoke them."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="co-owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
         rows = sess.exec(
             select(DBProjectPendingInvite)
             .where(
@@ -391,20 +389,19 @@ def list_pending_invites(
         } for p in rows]}
 
 
-@router.delete("/{name}/members/pending/{invite_id}",
+@router.delete("/{trip_id}/members/pending/{invite_id}",
                status_code=status.HTTP_204_NO_CONTENT,
                summary="Revoke a pending email invite")
 def revoke_pending_invite(
-    name: str,
+    trip_id: str,
     invite_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: Optional[int] = None,
 ):
     """Delete one pending invite; its token stops working immediately. Unlike
     revoking the shared link, this cuts off exactly one person."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="co-owner")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
         pending = sess.get(DBProjectPendingInvite, invite_id)
         # The project check matters: without it, any co-owner of any trip could
         # revoke an invite belonging to a trip they have nothing to do with.
@@ -415,17 +412,16 @@ def revoke_pending_invite(
         sess.commit()
 
 
-@router.get("/{name}/members", response_model=MembersOut, summary="List members")
+@router.get("/{trip_id}/members", response_model=MembersOut, summary="List members")
 def list_members(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: Optional[int] = None,
 ):
     """Return the owner plus all members (any role). Visible to any member,
     including viewers."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         owner_user = sess.get(UserInfo, row.user_info_id)
         members: list[dict] = [{
             "user_id": row.user_info_id,
@@ -448,13 +444,12 @@ def list_members(
         return {"members": members}
 
 
-@router.delete("/{name}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT,
+@router.delete("/{trip_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT,
                summary="Remove a member")
 def remove_member(
-    name: str,
+    trip_id: str,
     user_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: Optional[int] = None,
 ):
     """Co-owner+ removes an editor/viewer; a member may remove only themself
     (leave), at any role. Removing a co-owner is strict-owner-only, so
@@ -462,7 +457,7 @@ def remove_member(
     user_info_id = int(current_user["sub"])
     is_self = user_id == user_info_id
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner,
+        row = resolve_trip(sess, user_info_id, trip_id,
                               min_role="viewer" if is_self else "co-owner")
         member = sess.exec(
             select(DBProjectMember).where(
@@ -474,13 +469,13 @@ def remove_member(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
         if not is_self and member.role == "co-owner":
             require_role(sess, row, user_info_id, "owner")
-        owner_id = row.user_info_id  # read before the commit expires the row
+        project_id = row.id  # read before the commit expires the row
         sess.delete(member)
         sess.commit()
     # /meta is cached per caller and carries their caller_role (issue #178), so
     # a membership change has to invalidate the project's payloads even though
     # no project data moved.
-    bust_project_cache(owner_id, name)
+    bust_project_cache(project_id)
 
 
 # ── Invite preview / accept (any authenticated user) ──────────────────────────
@@ -619,7 +614,8 @@ def accept_invite(
             invite.accepted_at = time.time()
             sess.add(invite)
         project_name, project_owner = project.name, project.user_info_id
+        project_id, trip_id = project.id, project.public_id
         sess.commit()
     # See remove_member: the new member's caller_role has to be built fresh.
-    bust_project_cache(project_owner, project_name)
-    return {"name": project_name, "owner_id": project_owner}
+    bust_project_cache(project_id)
+    return {"trip_id": trip_id, "name": project_name, "owner_id": project_owner}

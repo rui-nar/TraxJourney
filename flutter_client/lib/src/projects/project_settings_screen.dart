@@ -28,16 +28,13 @@ const _kRed       = Color(0xFFEF4444);
 // ── Screen ─────────────────────────────────────────────────────────────────────
 
 class ProjectSettingsScreen extends StatefulWidget {
-  final String projectName;
+  /// The trip's id, from the `?trip=` of the URL (issue #681 D4). The screen
+  /// itself reads/writes through the ambient ProjectNotifier (already
+  /// addressing the right trip — see [ProjectNotifier.ref]), so this is
+  /// accepted only for router-signature symmetry with the other trip routes.
+  final String tripId;
 
-  /// Owning user's id for a project shared with the caller (issue #106);
-  /// null for one of the caller's own projects. The screen itself reads/writes
-  /// through the ambient ProjectNotifier (already addressing the right
-  /// project — see [ProjectNotifier.ref]), so this is accepted only for
-  /// router-signature symmetry with the other project routes.
-  final int? ownerId;
-
-  const ProjectSettingsScreen({super.key, required this.projectName, this.ownerId});
+  const ProjectSettingsScreen({super.key, required this.tripId});
 
   @override
   State<ProjectSettingsScreen> createState() => _ProjectSettingsScreenState();

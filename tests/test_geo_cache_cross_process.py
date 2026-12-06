@@ -49,12 +49,12 @@ def _load_geo(get_redis=None):
     return mod
 
 
-KEY = (1, "Trip", False)
+KEY = (1, False)
 
 
 def _cache(proc, key=KEY, payload=b"payload"):
     """Populate *proc*'s cache the way a real read would."""
-    proc._geo_cache_store(key, payload, proc._geo_generation(key[0], key[1]))
+    proc._geo_cache_store(key, payload, proc._geo_generation(key[0]))
 
 
 class TestTwoProcessesShareInvalidation:
@@ -69,7 +69,7 @@ class TestTwoProcessesShareInvalidation:
         _cache(a)
         assert a._geo_cache_get(KEY) == b"payload"
 
-        b.bust_geo_cache(1, "Trip")   # e.g. a resolve finishing in the worker
+        b.bust_geo_cache(1)   # e.g. a resolve finishing in the worker
 
         assert a._geo_cache_get(KEY) is None, (
             "process A kept serving a payload another process invalidated")
@@ -78,24 +78,22 @@ class TestTwoProcessesShareInvalidation:
         a, b = _load_geo(shared_redis), _load_geo(shared_redis)
         _cache(a)
 
-        b.bust_geo_cache(1, "Other Trip")
+        b.bust_geo_cache(2)
 
         assert a._geo_cache_get(KEY) == b"payload"
 
-    def test_the_counter_is_per_user(self, shared_redis):
-        a, b = _load_geo(shared_redis), _load_geo(shared_redis)
-        _cache(a)
-
-        b.bust_geo_cache(2, "Trip")   # same project name, different owner
-
-        assert a._geo_cache_get(KEY) == b"payload"
+    def test_the_shared_counter_is_keyed_by_the_project_id_alone(self, shared_redis):
+        """No name in the key (#681, D7): a rename leaves every process's
+        counter, and so every bust, on the same trip."""
+        a = _load_geo(shared_redis)
+        assert a._gen_redis_key(1) == "traxjourney:geo:gen:1"
 
     def test_a_store_racing_a_remote_bust_is_declined(self, shared_redis):
         """The pre-existing generation guard (#132) must also see remote busts."""
         a, b = _load_geo(shared_redis), _load_geo(shared_redis)
-        gen = a._geo_generation(1, "Trip")    # captured before the DB read
+        gen = a._geo_generation(1)            # captured before the DB read
 
-        b.bust_geo_cache(1, "Trip")           # lands while A is still reading
+        b.bust_geo_cache(1)           # lands while A is still reading
 
         a._geo_cache_store(KEY, b"computed-from-stale-read", gen)
         assert a._geo_cache_get(KEY) is None
@@ -111,7 +109,7 @@ class TestWithoutRedis:
 
         _cache(geo)
         assert geo._geo_cache_get(KEY) == b"payload"
-        geo.bust_geo_cache(1, "Trip")
+        geo.bust_geo_cache(1)
         assert geo._geo_cache_get(KEY) is None
 
     def test_two_processes_do_not_share_invalidation_without_a_broker(self, monkeypatch):
@@ -125,7 +123,7 @@ class TestWithoutRedis:
         a, b = _load_geo(), _load_geo()
 
         _cache(a)
-        b.bust_geo_cache(1, "Trip")
+        b.bust_geo_cache(1)
 
         assert a._geo_cache_get(KEY) == b"payload"  # A never hears about it
 
@@ -137,7 +135,7 @@ class TestWithoutRedis:
             geo = _load_geo()
             _cache(geo)                       # must not raise
             assert geo._geo_cache_get(KEY) == b"payload"
-            geo.bust_geo_cache(1, "Trip")     # must not raise
+            geo.bust_geo_cache(1)     # must not raise
             assert geo._geo_cache_get(KEY) is None
         finally:
             redis_client.reset_redis()

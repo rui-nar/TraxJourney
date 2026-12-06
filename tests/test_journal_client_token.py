@@ -29,6 +29,18 @@ from models.project_db import DBJournalEntry, DBProject, DBProjectItem
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """In-memory DB + journal TestClient for one user/project.
@@ -78,7 +90,7 @@ def _counts(engine, project_id):
 
 
 def _body(**over):
-    b = {"project_name": "My Trip", "date": "2026-03-04", "geo_mode": "custom",
+    b = {"trip_id": _trip_id("My Trip"), "date": "2026-03-04", "geo_mode": "custom",
          "description": "hi", "lat": 48.0, "lon": 8.9, "client_token": "tok-abc"}
     b.update(over)
     return b

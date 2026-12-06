@@ -22,6 +22,17 @@ from src.video.renderer import FrameRenderer, encode, render_timeline
 from tests.test_video_renderer import SMALL, db, fake_tile, needs_ffmpeg, timeline30  # noqa: F401
 
 
+def _trip_id(db) -> str:
+    """The ``trip_id`` (``project.public_id``) of *db*'s "Ride trip", as
+    ``--trip-id`` takes it (#681)."""
+    from sqlmodel import Session
+
+    import models.db as db_module
+    from models.project_db import DBProject
+    with Session(db_module.engine) as sess:
+        return sess.get(DBProject, db["trip"]).public_id
+
+
 # ── stage timings (renderer.py) ─────────────────────────────────────────────
 
 @needs_ffmpeg
@@ -164,7 +175,7 @@ def test_bench_renders_in_the_requested_camera_mode(db, tmp_path, monkeypatch, c
         return out_path
 
     monkeypatch.setattr(bench, "encode", fake_encode)
-    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+    rc = bench.main(["--trip-id", _trip_id(db),
                      "--length", "10", "--height", "180", "--camera", camera,
                      "--out", str(tmp_path / "out")])
     assert rc == 0
@@ -173,15 +184,15 @@ def test_bench_renders_in_the_requested_camera_mode(db, tmp_path, monkeypatch, c
 
 def test_refuses_an_unknown_camera_mode(capsys):
     with pytest.raises(SystemExit) as info:
-        bench.main(["--project", "x", "--owner", "1", "--camera", "zoom"])
+        bench.main(["--trip-id", "x", "--camera", "zoom"])
     assert info.value.code == 2
     assert "zoom" in capsys.readouterr().err
 
 
-def test_refuses_a_trip_the_owner_cant_see(db, tmp_path, capsys):
-    """``--owner`` names the requester: a trip owned by someone else 404s the
-    same way ``get_project`` already does for any other caller."""
-    rc = bench.main(["--project", "Ride trip", "--owner", str(db["friend"]),
+def test_refuses_an_unknown_trip_id(db, tmp_path, capsys):
+    """``--trip-id`` names the trip by its ``trip_id`` (#681): one no trip
+    has is refused before anything is rendered."""
+    rc = bench.main(["--trip-id", "no-such-trip",
                      "--length", "10", "--height", "180", "--out", str(tmp_path / "out")])
     assert rc == 1
     assert "no trip" in capsys.readouterr().err
@@ -197,7 +208,7 @@ def test_bench_plumbs_crf_and_tune_to_encode(db, tmp_path, monkeypatch):
         return out_path
 
     monkeypatch.setattr(bench, "encode", fake_encode)
-    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+    rc = bench.main(["--trip-id", _trip_id(db),
                      "--length", "10", "--height", "180", "--crf", "18",
                      "--tune", "animation", "--out", str(tmp_path / "out")])
     assert rc == 0
@@ -213,7 +224,7 @@ def test_bench_defaults_pass_no_encoder_overrides(db, tmp_path, monkeypatch):
         return out_path
 
     monkeypatch.setattr(bench, "encode", fake_encode)
-    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+    rc = bench.main(["--trip-id", _trip_id(db),
                      "--length", "10", "--height", "180", "--out", str(tmp_path / "out")])
     assert rc == 0
     assert captured == {}
@@ -223,7 +234,7 @@ def test_bench_defaults_pass_no_encoder_overrides(db, tmp_path, monkeypatch):
 def test_dump_frames_writes_two_pngs_per_frame_of_the_right_size(db, tmp_path, monkeypatch):
     monkeypatch.setattr(tile_stitcher, "_default_tile_fetcher", lambda: fake_tile)
     out_dir = tmp_path / "out"
-    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+    rc = bench.main(["--trip-id", _trip_id(db),
                      "--length", "10", "--height", "180",
                      "--dump-frames", "0,10", "--out", str(out_dir)])
     assert rc == 0
@@ -240,7 +251,7 @@ def test_profile_writes_stats_naming_an_overlay_function(db, tmp_path, monkeypat
     ``--preview`` so the test needs no ffmpeg."""
     monkeypatch.setattr(tile_stitcher, "_default_tile_fetcher", lambda: fake_tile)
     profile_path = tmp_path / "bench.prof"
-    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+    rc = bench.main(["--trip-id", _trip_id(db),
                      "--length", "10", "--height", "180", "--preview",
                      "--profile", str(profile_path), "--out", str(tmp_path / "out")])
     assert rc == 0
@@ -258,7 +269,7 @@ def test_without_profile_flag_no_profiler_is_created(db, tmp_path, monkeypatch):
         return real_profile(*args, **kwargs)
 
     monkeypatch.setattr(bench.cProfile, "Profile", spy)
-    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+    rc = bench.main(["--trip-id", _trip_id(db),
                      "--length", "10", "--height", "180", "--preview",
                      "--out", str(tmp_path / "out")])
     assert rc == 0
@@ -296,7 +307,7 @@ def _bench_timeline(db, tmp_path, monkeypatch, *flags):
 
     monkeypatch.setattr(renderer, "plan_bands", spy_plan_bands)
     monkeypatch.setattr(bench, "encode", fake_encode)
-    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+    rc = bench.main(["--trip-id", _trip_id(db),
                      "--height", "180", "--out", str(tmp_path / "out"), *flags])
     return rc, captured
 
@@ -351,7 +362,7 @@ def test_bench_reports_days_outside_the_trip(db, tmp_path, monkeypatch, capsys):
                                    ["--seconds-per-day", "0"]])
 def test_bench_refuses_bad_options(flags, capsys):
     with pytest.raises(SystemExit) as info:
-        bench.main(["--project", "x", "--owner", "1", *flags])
+        bench.main(["--trip-id", "x", *flags])
     assert info.value.code == 2
 
 
@@ -361,7 +372,7 @@ def test_the_timeline_cli_takes_the_same_options_and_prints_rest_days(db, capsys
     from src.video.__main__ import main
     from src.video.options import real_time_length
     _extend_ride_trip()
-    rc = main(["--project", "Ride trip", "--owner", str(db["owner"]),
+    rc = main(["--trip-id", _trip_id(db),
                "--seconds-per-day", "5", "--days", "2026-05-01,2026-05-02"])
     assert rc == 0
     out = capsys.readouterr().out
@@ -393,13 +404,13 @@ def test_bench_frames_the_whole_trip_and_fades_the_rest(db, tmp_path, monkeypatc
 ])
 def test_bench_refuses_overview_options_outside_an_overview_selection(flags):
     with pytest.raises(SystemExit) as info:
-        bench.main(["--project", "x", "--owner", "1", *flags])
+        bench.main(["--trip-id", "x", *flags])
     assert info.value.code == 2
 
 
 def test_the_timeline_cli_prints_the_whole_trip_box_with_trip_bounds(db, capsys):
     from src.video.__main__ import main
-    rc = main(["--project", "Ride trip", "--owner", str(db["owner"]), "--length", "10",
+    rc = main(["--trip-id", _trip_id(db), "--length", "10",
                "--days", "2026-05-01", "--framing", "trip",
                "--trip-bounds", "10.5,40.25,20.75,45.5"])
     assert rc == 0
@@ -412,7 +423,7 @@ def test_the_timeline_cli_prints_the_whole_trip_box_with_trip_bounds(db, capsys)
 def test_the_timeline_cli_refuses_a_bad_trip_bounds(bounds):
     from src.video.__main__ import main
     with pytest.raises(SystemExit) as info:
-        main(["--project", "x", "--owner", "1", "--days", "2026-05-01", "--framing", "trip",
+        main(["--trip-id", "x", "--days", "2026-05-01", "--framing", "trip",
               "--trip-bounds", bounds])
     assert info.value.code == 2
 
@@ -433,7 +444,7 @@ def test_bench_format_sets_the_frame_size(db, tmp_path, monkeypatch, flags, size
         return out_path
 
     monkeypatch.setattr(bench, "encode", fake_encode)
-    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+    rc = bench.main(["--trip-id", _trip_id(db),
                      "--length", "10", "--height", "180", "--out", str(tmp_path / "out"), *flags])
     assert rc == 0
     assert captured == {"size": size}
@@ -448,6 +459,6 @@ def test_bench_frame_size_for_the_two_tiers():
 
 def test_bench_refuses_an_unknown_format(capsys):
     with pytest.raises(SystemExit) as info:
-        bench.main(["--project", "x", "--owner", "1", "--format", "square"])
+        bench.main(["--trip-id", "x", "--format", "square"])
     assert info.value.code == 2
     assert "square" in capsys.readouterr().err

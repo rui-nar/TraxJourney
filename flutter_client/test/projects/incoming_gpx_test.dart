@@ -172,13 +172,20 @@ void main() {
     test('gives the file once, and only to the trip chosen for it', () async {
       final holder = IncomingGpx();
       await holder.receive(Future.value(_read('ride.gpx', _gpx)));
-      const alps = ProjectRef(name: 'Alps');
+      const alps = ProjectRef(id: 'Alps', name: 'Alps', role: 'owner');
 
       expect(holder.takeFor(alps), isNull, reason: 'no trip chosen yet');
       holder.chooseTrip(alps);
-      expect(holder.takeFor(const ProjectRef(name: 'Other')), isNull);
-      expect(holder.takeFor(const ProjectRef(name: 'Alps', ownerId: 7)),
+      expect(holder.takeFor(const ProjectRef(id: 'Other', name: 'Other', role: 'owner')), isNull);
+      // Same name, another trip: trips are told apart by id (#681 D9).
+      expect(holder.takeFor(const ProjectRef(id: 'Alps2', name: 'Alps', role: 'owner')),
           isNull);
+      // The chosen trip opened from its URL, which carries the id only.
+      expect(holder.takeFor(const ProjectRef.fromUrl('Alps'))!.name, 'ride.gpx');
+      expect(holder.file, isNull);
+
+      await holder.receive(Future.value(_read('ride.gpx', _gpx)));
+      holder.chooseTrip(alps);
       expect(holder.takeFor(alps)!.name, 'ride.gpx');
       expect(holder.takeFor(alps), isNull);
       expect(holder.file, isNull);
@@ -188,11 +195,11 @@ void main() {
         () async {
       final holder = IncomingGpx();
       await holder.receive(Future.value(_read('one.gpx', _gpx)));
-      holder.chooseTrip(const ProjectRef(name: 'Alps'));
+      holder.chooseTrip(const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner'));
       await holder.receive(Future.value(_read('two.gpx', _gpx)));
 
       expect(holder.file!.name, 'two.gpx');
-      expect(holder.takeFor(const ProjectRef(name: 'Alps')), isNull);
+      expect(holder.takeFor(const ProjectRef(id: 'Alps', name: 'Alps', role: 'owner')), isNull);
     });
 
     test('a refused file leaves no file, only the reason', () async {

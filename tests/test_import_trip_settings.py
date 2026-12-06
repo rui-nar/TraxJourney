@@ -37,30 +37,42 @@ _SETTINGS = (
 )
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _settings(client, name: str) -> dict:
-    r = client.get(f"/api/projects/{name}")
+    r = client.get(f"/api/projects/{_trip_id(name)}")
     assert r.status_code == 200, r.text
     trip = r.json()
     return {k: trip[k] for k in _SETTINGS}
 
 
 def _style(client, name, **style):
-    r = client.put(f"/api/projects/{name}/track-style", json=style)
+    r = client.put(f"/api/projects/{_trip_id(name)}/track-style", json=style)
     assert r.status_code == 204, r.text
 
 
 def _set_everything(client, name="Trip"):
     """Every setting away from its default."""
-    assert client.put(f"/api/projects/{name}", json={
+    assert client.put(f"/api/projects/{_trip_id(name)}", json={
         "trip_start": "2024-06-01", "trip_end": "2024-06-20"}).status_code == 200
     _style(client, name, track_color="#123456", track_secondary_color="#654321",
            track_width=4.5, alternating_track_colors=True, elevation_chart_color="#00ff00",
            elevation_chart_show_line=False, color_by_type=True,
            type_styles={"ride": {"color": "#ABCDEF", "style": "dashed"},
                         "train": {"color": "#16A34A"}})
-    assert client.put(f"/api/projects/{name}/languages",
+    assert client.put(f"/api/projects/{_trip_id(name)}/languages",
                       json={"languages": ["fr", "de"]}).status_code == 204
-    assert client.patch(f"/api/projects/{name}/day-meta", json={
+    assert client.patch(f"/api/projects/{_trip_id(name)}/day-meta", json={
         "days": {"2024-06-02": {"journal": "Big day", "tags": ["alps"],
                                     "sleeping": "Hut",
                                     "counters": [{"name": "Coffee", "value": 2},
@@ -72,7 +84,7 @@ def _set_everything(client, name="Trip"):
 
 
 def _export(client, name="Trip") -> bytes:
-    r = client.get(f"/api/projects/{name}/export-traxj")
+    r = client.get(f"/api/projects/{_trip_id(name)}/export-traxj")
     assert r.status_code == 200, r.text
     return r.content
 
@@ -113,7 +125,7 @@ def test_replace_takes_the_file_s_settings(app):  # noqa: F811
     exported, wanted = _export(client), _settings(client, "Trip")
     assert client.post("/api/projects", json={"name": "Other"}).status_code == 201
     _style(client, "Other", track_color="#000000", track_width=1.0)
-    assert client.put("/api/projects/Other/languages", json={"languages": ["pt"]}).status_code == 204
+    assert client.put(f"/api/projects/{_trip_id('Other')}/languages", json={"languages": ["pt"]}).status_code == 204
 
     r = _import(client, "Other", exported, on_conflict="replace")
 

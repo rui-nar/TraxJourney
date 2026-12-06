@@ -61,8 +61,8 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     final ref = projectRef;
     if (ref == null) return null;
     try {
-      final res = await api.post(ref.withOwner('/api/people/'), {
-        'project_name': ref.name,
+      final res = await api.post('/api/people/', {
+        'trip_id': ref.id,
         'name': ?name,
         'email': ?email,
         'phone': ?phone,
@@ -233,8 +233,8 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     itemsFacetWriter.setItems(newItems);
     notifyListeners();
     try {
-      await api.post(ref.withOwner('/api/encounters/'), {
-        'project_name': ref.name,
+      await api.post('/api/encounters/', {
+        'trip_id': ref.id,
         'person_id': personId,
         'group_id': groupId,
         'date': date,
@@ -394,8 +394,8 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     final ref = projectRef;
     if (ref == null) return null;
     try {
-      final res = await api.post(ref.withOwner('/api/groups/'), {
-        'project_name': ref.name,
+      final res = await api.post('/api/groups/', {
+        'trip_id': ref.id,
         'name': ?name,
         'nationalities': ?nationalities,
         'socials': ?socials,

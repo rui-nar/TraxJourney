@@ -38,7 +38,7 @@ import 'package:traxjourney_client/src/track_metrics/track_metrics.dart';
 
 import '../track_metrics/vectors.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 const _id = 42;
 const _lockVersion = 7;
 const _movingTime = 3600;

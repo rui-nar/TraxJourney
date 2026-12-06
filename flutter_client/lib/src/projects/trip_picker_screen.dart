@@ -100,8 +100,7 @@ class TripPickerScreen extends StatelessWidget {
 
   void _open(BuildContext context, IncomingGpx holder, ProjectRef trip) {
     holder.chooseTrip(trip);
-    context.go(
-        trip.withOwner('/app?project=${Uri.encodeComponent(trip.name)}'));
+    context.go(Uri(path: '/app', queryParameters: trip.routeParams).toString());
   }
 }
 

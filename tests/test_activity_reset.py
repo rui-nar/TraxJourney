@@ -37,7 +37,19 @@ _EDITED_EP = json.dumps({"distances_km": [0.0, 1.0, 2.0],
 _ENC_POLY = "v1.d2VsY29tZQ==.cG9seWxpbmU="
 _ENC_EP = "v1.d2VsY29tZQ==.ZWxldmF0aW9u"
 
-_URL = "/api/projects/Trip/activities/111/reset"
+_URL = "/api/projects/{trip_id}/activities/111/reset"
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -92,7 +104,7 @@ def _state(engine):
 
 def test_reset_with_current_lock_version_restores_and_advances(make_env):
     client, engine = make_env()
-    resp = client.post(_URL, json={"lock_version": 7})
+    resp = client.post(_URL.format(trip_id=_trip_id('Trip')), json={"lock_version": 7})
     assert resp.status_code == 200, resp.text
     s = _state(engine)
     assert s["polyline"] == _ORIG_POLY
@@ -103,7 +115,7 @@ def test_reset_with_current_lock_version_restores_and_advances(make_env):
 def test_reset_with_stale_lock_version_is_refused_and_writes_nothing(make_env):
     client, engine = make_env()
     before = _state(engine)
-    resp = client.post(_URL, json={"lock_version": 6})
+    resp = client.post(_URL.format(trip_id=_trip_id('Trip')), json={"lock_version": 6})
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["code"] == "stale_write"
     assert _state(engine) == before
@@ -111,7 +123,7 @@ def test_reset_with_stale_lock_version_is_refused_and_writes_nothing(make_env):
 
 def test_reset_without_body_behaves_as_before(make_env):
     client, engine = make_env()
-    resp = client.post(_URL)
+    resp = client.post(_URL.format(trip_id=_trip_id('Trip')))
     assert resp.status_code == 200, resp.text
     s = _state(engine)
     assert s["polyline"] == _ORIG_POLY
@@ -123,7 +135,7 @@ def test_reset_without_body_behaves_as_before(make_env):
 
 def test_reset_with_empty_body_behaves_as_before(make_env):
     client, engine = make_env()
-    resp = client.post(_URL, json={})
+    resp = client.post(_URL.format(trip_id=_trip_id('Trip')), json={})
     assert resp.status_code == 200, resp.text
     assert _state(engine)["lock_version"] == 8
 
@@ -138,7 +150,7 @@ def test_reset_with_null_original_polyline_is_refused_and_keeps_the_track(make_e
     client, engine = make_env(original_polyline=None,
                               original_elevation_profile_json=None, **track)
     before = _state(engine)
-    resp = client.post(_URL)
+    resp = client.post(_URL.format(trip_id=_trip_id('Trip')))
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["code"] == "nothing_to_restore"
     assert _state(engine) == before
@@ -148,7 +160,7 @@ def test_reset_with_null_original_polyline_is_refused_and_keeps_the_track(make_e
 def test_reset_of_unedited_row_is_still_the_old_conflict(make_env):
     client, _ = make_env(is_edited=False, original_polyline=None,
                          original_elevation_profile_json=None)
-    resp = client.post(_URL)
+    resp = client.post(_URL.format(trip_id=_trip_id('Trip')))
     assert resp.status_code == 409
     assert resp.json()["detail"] == "Activity has no edit to reset"
 
@@ -167,7 +179,7 @@ def test_reset_with_enveloped_originals_is_refused_and_keeps_the_row(
                               **originals)
     before = _state(engine)
     with caplog.at_level(logging.ERROR, logger="src.project.repo_activities"):
-        resp = client.post(_URL)
+        resp = client.post(_URL.format(trip_id=_trip_id('Trip')))
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["code"] == "nothing_to_restore"
     assert _state(engine) == before

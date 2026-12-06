@@ -12,7 +12,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 /// Activities, so a toggle that only concerns Activities can be checked for
 /// side effects on all of them.
 ProjectNotifier _notifierWithMixedMarkers() {
-  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   n.itemsFacetWriter.setPeople([
     {'id': 1, 'name': 'Alice'},
   ]);
@@ -66,7 +66,7 @@ ProjectNotifier _notifierWithMixedMarkers() {
 }
 
 ProjectNotifier _notifierWithActivity() {
-  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   n.itemsFacetWriter.setItems([
     {
       'item_type': 'activity',
@@ -138,7 +138,7 @@ void main() {
   testWidgets('no activity markers hides the Activities toggle',
       (tester) async {
     final notifier = ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip');
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
     final controller = AnimatedMapController(vsync: const TestVSync());
     addTearDown(controller.dispose);
 

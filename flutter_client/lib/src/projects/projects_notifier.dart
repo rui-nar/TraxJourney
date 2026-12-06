@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show ChangeNotifier;
 
 import '../api/client.dart';
 import '../billing/billing_service.dart';
+import '../core/project_ref.dart';
 import 'project_file.dart';
 import 'projects_service.dart';
 import 'upload/trip_file.dart';
@@ -84,13 +85,13 @@ class ProjectsNotifier extends ChangeNotifier {
     }
   }
 
-  Future<void> delete(String name) async {
+  Future<void> delete(ProjectRef trip) async {
     _isLoading = true;
     _error = null;
     notifyListeners();
     try {
-      await api.delete('/api/projects/${Uri.encodeComponent(name)}');
-      _projects = _projects.where((p) => p['name'] != name).toList();
+      await _service.delete(trip.id);
+      _projects = _projects.where((p) => p['trip_id'] != trip.id).toList();
     } on Exception catch (e) {
       _error = _msg(e);
     } finally {
@@ -99,8 +100,10 @@ class ProjectsNotifier extends ChangeNotifier {
     }
   }
 
-  Future<void> create(String name) async {
-    if (name.trim().isEmpty) return;
+  /// Creates a trip called [name] and returns it, addressed by the id the
+  /// server answered with (#681 D12) — or null on failure ([error] says why).
+  Future<ProjectRef?> create(String name) async {
+    if (name.trim().isEmpty) return null;
     _isLoading = true;
     _error = null;
     _quotaError = null;
@@ -108,9 +111,11 @@ class ProjectsNotifier extends ChangeNotifier {
     try {
       final project = await _service.create(name.trim());
       _projects = [..._projects, project];
+      return project.ref.copyWith(role: 'owner');
     } on Exception catch (e) {
       _quotaError = _quota(e);
       _error = _msg(e);
+      return null;
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -165,8 +170,8 @@ class ProjectsNotifier extends ChangeNotifier {
   /// A `zip` [extension] goes to `/import-zip`, a `traxj` one (the default)
   /// to `/import`. A proxy's bare 413 names the
   /// file type's cap only when [extension] is given.
-  /// Returns the saved project name on success, null on failure — or when the
-  /// name is taken and no [onConflict] was given, in which case
+  /// Returns the imported trip's id on success (#681 D12), null on failure —
+  /// or when the name is taken and no [onConflict] was given, in which case
   /// [nameConflict] holds it.
   Future<String?> uploadProjectFile({
     required TripFile file,
@@ -185,7 +190,7 @@ class ProjectsNotifier extends ChangeNotifier {
           filename: '$name.${extension ?? kProjectFileExtension}',
           onConflict: onConflict);
       await load();
-      return data['name'] as String?;
+      return data['trip_id'] as String?;
     } on Exception catch (e) {
       _nameConflict = _conflictName(e);
       if (_nameConflict == null) {

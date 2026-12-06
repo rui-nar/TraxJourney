@@ -33,7 +33,7 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 // A real (tiny, 1x1 transparent) PNG — Image.memory needs decodable bytes,
 // not just any Uint8List, or the widget throws asynchronously mid-test.

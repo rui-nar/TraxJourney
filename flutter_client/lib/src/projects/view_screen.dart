@@ -1,6 +1,6 @@
 /// View-mode project screen — map + elevation chart, no editing controls.
 ///
-/// Accessible to authenticated project owners via `/view?project=name`.
+/// Accessible to the trip's owner and members via `/view?trip=<trip_id>`.
 /// Shows the same map as manage mode but without the activity panel,
 /// and with the Esri World Imagery (satellite) basemap.
 library;
@@ -19,7 +19,6 @@ import '../core/brand.dart';
 import '../core/current_location.dart' show currentDeviceLatLng;
 import '../core/last_opened_project.dart';
 import '../core/project_ref.dart';
-import '../core/stale_shared_ref.dart';
 import 'activity_panel.dart';
 import 'basemaps.dart';
 import 'geo_viewport.dart';
@@ -31,6 +30,7 @@ import 'people_screen.dart';
 import 'project_add_fab.dart';
 import 'project_notifier.dart';
 import 'project_service.dart';
+import 'projects_screen.dart' show leaveUnavailableTrip;
 import 'sync_import_dialog.dart';
 import 'sync_import_notifier.dart';
 import 'viewport_sync.dart';
@@ -110,11 +110,8 @@ class ViewProjectNotifier extends ProjectNotifier {
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 class ViewScreen extends StatelessWidget {
-  final String projectName;
-
-  /// Owning user's id for a project shared with the caller (issue #106);
-  /// null for one of the caller's own projects.
-  final int? ownerId;
+  /// The trip's id, from the `?trip=` of the URL (issue #681 D4).
+  final String tripId;
 
   /// Camera position carried over from edit mode via the mode toggle, so
   /// switching modes doesn't reset the map viewport to fit-all-bounds.
@@ -124,8 +121,7 @@ class ViewScreen extends StatelessWidget {
 
   const ViewScreen({
     super.key,
-    required this.projectName,
-    this.ownerId,
+    required this.tripId,
     this.initialLat,
     this.initialLng,
     this.initialZoom,
@@ -137,8 +133,7 @@ class ViewScreen extends StatelessWidget {
       create: (_) => ViewProjectNotifier(),
       child: ProjectFacetProviders<ViewProjectNotifier>(
         child: _ViewBody(
-          projectName: projectName,
-          ownerId: ownerId,
+          tripId: tripId,
           initialLat: initialLat,
           initialLng: initialLng,
           initialZoom: initialZoom,
@@ -151,21 +146,20 @@ class ViewScreen extends StatelessWidget {
 // ── Screen body ───────────────────────────────────────────────────────────────
 
 class _ViewBody extends StatefulWidget {
-  final String projectName;
-  final int? ownerId;
+  final String tripId;
   final double? initialLat;
   final double? initialLng;
   final double? initialZoom;
   const _ViewBody({
-    required this.projectName,
-    this.ownerId,
+    required this.tripId,
     this.initialLat,
     this.initialLng,
     this.initialZoom,
   });
 
-  /// Addressing for [projectName]/[ownerId] — issue #106.
-  ProjectRef get projectRef => ProjectRef(name: projectName, ownerId: ownerId);
+  /// Addressing for [tripId]: owner and role unknown until the trip loads
+  /// (#681 D9b).
+  ProjectRef get projectRef => ProjectRef.fromUrl(tripId);
 
   @override
   State<_ViewBody> createState() => _ViewBodyState();
@@ -234,8 +228,7 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
       final cam = _mapController.mapController.camera;
       context.replace(viewportSyncPath(
         basePath: '/view',
-        projectName: widget.projectName,
-        ownerId: widget.ownerId,
+        tripId: widget.tripId,
         lat: cam.center.latitude,
         lng: cam.center.longitude,
         zoom: cam.zoom,
@@ -269,10 +262,10 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
     final notifier = context.read<ViewProjectNotifier>();
     final pending = notifier.pendingSync;
     if (pending == null) return;
-    // Captured before the dialog's async gap; see initState for why the
-    // URL-derived ref's role is resolved against the signed-in user.
-    final projectRef = widget.projectRef
-        .resolveRoleFor(context.read<AuthNotifier>().user?.id);
+    // Captured before the dialog's async gap: the notifier's ref when it
+    // holds this trip, so the reload after the import keeps the known owner
+    // and role instead of going back to unknown (#681 D9b, R2-3).
+    final projectRef = widget.projectRef.orKnown(notifier.ref);
     showDialog<void>(
       context: context,
       useRootNavigator: true,
@@ -281,7 +274,7 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
           stravaActivities: pending.strava,
           psSteps: pending.polarsteps,
         ),
-        child: SyncImportDialog(projectRef: widget.projectRef),
+        child: SyncImportDialog(projectRef: projectRef),
       ),
     ).then((_) {
       if (!mounted) return;
@@ -296,18 +289,14 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final notifier = context.read<ViewProjectNotifier>();
-      // Resolve the URL-derived ref's role against the signed-in user so
-      // editor gating is correct for shared projects (issue #106).
-      final projectRef = widget.projectRef
-          .resolveRoleFor(context.read<AuthNotifier>().user?.id);
+      // The URL-derived ref carries no owner or role: editor gating stays
+      // least-privileged until the load says (#681 D9b).
+      final projectRef = widget.projectRef;
       notifier.loadView(projectRef).then((_) {
         if (!mounted) return;
         if (notifier.error != null) {
-          // Stale shared-project ref (owner renamed the trip) — issue #111.
-          if (notifier.loadErrorStatus == 404 && !projectRef.isOwn) {
-            recoverFromStaleSharedRef(context,
-                staleRef: projectRef, routePath: '/view');
-          }
+          // Deleted, or access removed — own or shared (#681 D11).
+          if (notifier.loadErrorStatus == 404) leaveUnavailableTrip(context);
           return;
         }
         saveLastOpenedProject(
@@ -335,7 +324,7 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final title = context.select<ViewProjectNotifier, String>(
-      (n) => n.projectName ?? widget.projectName,
+      (n) => n.projectName ?? '',
     );
     final isLoading = context.select<ViewProjectNotifier, bool>((n) => n.isLoading);
     // The notifier itself, for the facet listeners below; its notifies do
@@ -386,13 +375,13 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
                   lng = cam.center.longitude;
                   zoom = cam.zoom;
                 } catch (_) {}
-                context.go(widget.projectRef.withOwner(viewportSyncPath(
+                context.go(viewportSyncPath(
                   basePath: '/app',
-                  projectName: widget.projectName,
+                  tripId: widget.tripId,
                   lat: lat,
                   lng: lng,
                   zoom: zoom,
-                )));
+                ));
               },
               style: const ButtonStyle(
                   visualDensity: VisualDensity.compact,
@@ -466,8 +455,8 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
             // here since view mode's ViewProjectNotifier is a separate
             // instance the singleton doesn't share.
             onPressed: isLoading ? null : () => context.push(
-              widget.projectRef.withOwner(
-                  '/stats?project=${Uri.encodeComponent(widget.projectName)}'),
+              Uri(path: '/stats', queryParameters: widget.projectRef.routeParams)
+                  .toString(),
             ),
           ),
           IconButton(

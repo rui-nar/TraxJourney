@@ -12,7 +12,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 const _kHereMarkerColor = Color(0xFF2563EB);
 
 ProjectNotifier _notifier() =>
-    ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+    ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 Future<void> _pump(WidgetTester tester, Widget panel) async {
   tester.view.physicalSize = const Size(800, 800);

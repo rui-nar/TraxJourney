@@ -129,7 +129,7 @@ void main() {
         ChangeNotifierProvider<ProjectNotifier>.value(value: app),
       ],
       child: const ProjectFacetProviders<ProjectNotifier>(
-        child: MaterialApp(home: ViewScreen(projectName: 'Trip')),
+        child: MaterialApp(home: ViewScreen(tripId: 'Trip')),
       ),
     ));
     await tester.pump();

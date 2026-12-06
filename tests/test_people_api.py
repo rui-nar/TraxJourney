@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import models.db as db_module
 from api.deps import get_current_user
@@ -16,6 +16,18 @@ from api.people import router as people_router
 from api.projects import router as projects_router
 from models.project_db import DBPerson, DBProject
 from models.user import UserInfo
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 def _seed(engine):
@@ -56,14 +68,14 @@ def _jpeg_bytes() -> bytes:
 def test_create_person_and_appears_in_project(env):
     client, _, _, _ = env
     resp = client.post("/api/people/", json={
-        "project_name": "My Trip", "name": "Alice", "email": "alice@x.com",
+        "trip_id": _trip_id("My Trip"), "name": "Alice", "email": "alice@x.com",
         "phone": "123", "polarsteps": "alice", "notes": "met at hostel",
     })
     assert resp.status_code == 201, resp.text
     pid = resp.json()["id"]
 
     # Surfaced in the full project payload (owner view).
-    proj = client.get("/api/projects/My Trip").json()
+    proj = client.get(f"/api/projects/{_trip_id('My Trip')}").json()
     people = proj["people"]
     assert len(people) == 1
     assert people[0]["id"] == pid
@@ -73,15 +85,15 @@ def test_create_person_and_appears_in_project(env):
 
 def test_create_person_without_name_is_allowed(env):
     client, _, _, _ = env
-    resp = client.post("/api/people/", json={"project_name": "My Trip"})
+    resp = client.post("/api/people/", json={"trip_id": _trip_id("My Trip")})
     assert resp.status_code == 201, resp.text
-    proj = client.get("/api/projects/My Trip").json()
+    proj = client.get(f"/api/projects/{_trip_id('My Trip')}").json()
     assert proj["people"][0]["name"] is None
 
 
 def test_get_person_returns_encounters_key(env):
     client, _, _, _ = env
-    pid = client.post("/api/people/", json={"project_name": "My Trip", "name": "Bob"}).json()["id"]
+    pid = client.post("/api/people/", json={"trip_id": _trip_id("My Trip"), "name": "Bob"}).json()["id"]
     resp = client.get(f"/api/people/{pid}")
     assert resp.status_code == 200
     body = resp.json()
@@ -91,7 +103,7 @@ def test_get_person_returns_encounters_key(env):
 
 def test_update_person(env):
     client, _, _, _ = env
-    pid = client.post("/api/people/", json={"project_name": "My Trip", "name": "Bob"}).json()["id"]
+    pid = client.post("/api/people/", json={"trip_id": _trip_id("My Trip"), "name": "Bob"}).json()["id"]
     resp = client.put(f"/api/people/{pid}", json={"name": "Bobby", "email": "b@x.com"})
     assert resp.status_code == 204
     body = client.get(f"/api/people/{pid}").json()
@@ -101,7 +113,7 @@ def test_update_person(env):
 
 def test_delete_person(env):
     client, engine, _, _ = env
-    pid = client.post("/api/people/", json={"project_name": "My Trip", "name": "Bob"}).json()["id"]
+    pid = client.post("/api/people/", json={"trip_id": _trip_id("My Trip"), "name": "Bob"}).json()["id"]
     resp = client.delete(f"/api/people/{pid}")
     assert resp.status_code == 204
     with Session(engine) as sess:
@@ -124,7 +136,7 @@ def test_cannot_access_another_users_person(env):
 
 def test_avatar_upload_serve_delete(env):
     client, _, _, _ = env
-    pid = client.post("/api/people/", json={"project_name": "My Trip", "name": "Bob"}).json()["id"]
+    pid = client.post("/api/people/", json={"trip_id": _trip_id("My Trip"), "name": "Bob"}).json()["id"]
 
     up = client.post(f"/api/people/{pid}/avatar",
                      files={"file": ("a.jpg", _jpeg_bytes(), "image/jpeg")})
@@ -137,3 +149,23 @@ def test_avatar_upload_serve_delete(env):
     assert client.delete(f"/api/people/{pid}/avatar").status_code == 204
     assert client.get(f"/api/people/{pid}").json()["avatar_photo"] is None
     assert client.get(f"/api/people/{pid}/avatar").status_code == 404
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine = env[0], env[1]
+    trip_id = _trip_id("My Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        stranger = UserInfo(display_name="Stranger", email="stranger@e.com")
+        sess.add(row); sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        stranger_id = stranger.id
+
+    def call():
+        return client.post("/api/people/", json={"trip_id": trip_id, "name": "Ann"})
+
+    r = call()
+    assert r.status_code == 201, r.text
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(stranger_id)}
+    assert call().status_code == 404

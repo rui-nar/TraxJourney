@@ -36,6 +36,18 @@ _RESTORED = _SCALARS + ("total_elevation_gain", "summary_polyline",
                         "elevation_profile_json", "elevation_profile_low_res_json")
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _env(seed: int) -> str:
     """An envelope as ``EncryptedField.encode`` writes one (see
     test_activity_encrypted_edit.py)."""
@@ -103,12 +115,12 @@ def _row(engine, aid=111):
 def _trim(client):
     points = [{"lat": lat, "lng": lng, "elev": e}
               for (lat, lng), e in zip(_TRACK[:3], _ELEV[:3])]
-    resp = client.put("/api/projects/Trip/activities/111/track", json={"points": points})
+    resp = client.put(f"/api/projects/{_trip_id('Trip')}/activities/111/track", json={"points": points})
     assert resp.status_code == 200, resp.text
 
 
 def _reset(client):
-    resp = client.post("/api/projects/Trip/activities/111/reset")
+    resp = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/reset")
     assert resp.status_code == 200, resp.text
 
 
@@ -125,7 +137,7 @@ def test_a_second_plaintext_edit_keeps_the_first_snapshot(make_env):
     client, engine = make_env(_PLAIN)
     _trim(client)
     points = [{"lat": lat, "lng": lng} for lat, lng in _TRACK[:2]]
-    assert client.put("/api/projects/Trip/activities/111/track",
+    assert client.put(f"/api/projects/{_trip_id('Trip')}/activities/111/track",
                       json={"points": points}).status_code == 200
     row = _row(engine)
     for field in _SCALARS:
@@ -154,7 +166,7 @@ def test_reset_after_an_encrypted_edit_restores_envelopes_and_scalars_exactly(ma
         distance=2500.0, moving_time=600, elapsed_time=700, average_speed=4.2,
         total_elevation_gain=30.0, elev_high=130.0, elev_low=101.0,
     )
-    resp = client.put("/api/projects/Trip/activities/111/track/encrypted",
+    resp = client.put(f"/api/projects/{_trip_id('Trip')}/activities/111/track/encrypted",
                       json=dict(piece, lock_version=1))
     assert resp.status_code == 200, resp.text
     _reset(client)
@@ -223,7 +235,7 @@ def test_reset_without_a_scalar_snapshot_still_recomputes_from_the_track(make_en
 
 def test_a_plaintext_split_tail_snapshots_its_own_values(make_env):
     client, engine = make_env(_PLAIN)
-    resp = client.post("/api/projects/Trip/activities/111/split", json={"split_index": 2})
+    resp = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/split", json={"split_index": 2})
     assert resp.status_code == 200, resp.text
     tail_id = next(a["id"] for a in resp.json()["activities"] if a["id"] < 0)
     tail = _row(engine, tail_id)

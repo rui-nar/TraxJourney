@@ -57,6 +57,18 @@ _MODELS = {"memory": DBMemory, "journal": DBJournalEntry}
 _FOLDERS = {"memory": "memories", "journal": "journal"}
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     # File-backed: the routes run the core in a worker thread.
@@ -507,7 +519,8 @@ def test_a_replace_busts_the_projects_cached_payloads(env, monkeypatch, kind):
 
     _replace(ids, kind, _image_bytes(shade=50))
 
-    assert busted == [(ids["user"], "My Trip")]
+    # The trip's cache key: its row id (#681).
+    assert busted == [ids["project"]]
 
 
 @pytest.mark.parametrize("kind", ["memory", "journal"])
@@ -583,7 +596,7 @@ def test_a_reimport_skips_a_file_deleted_while_it_is_hashed(env, monkeypatch):
     _, engine, ids, tmp_path = env
     old_full = _write_old(tmp_path, ids, "memory", _image_bytes(shade=200))
     reads = _vanish_on_read(monkeypatch, old_full)
-    body = mem_mod.MemoryBody(project_name="My Trip", date="2025-06-01", geo_mode="custom",
+    body = mem_mod.MemoryBody(trip_id=_trip_id("My Trip"), date="2025-06-01", geo_mode="custom",
                               polarsteps_step_id=42)
 
     assert mem_mod.create_memory(body, {"sub": str(ids["user"])})["id"] == ids["memory"]

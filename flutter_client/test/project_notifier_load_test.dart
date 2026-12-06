@@ -44,7 +44,7 @@ void main() {
     final notifier = ProjectNotifier(_OrphanRiskService())
       ..loadRetryBackoff = const [];
 
-    await notifier.load(const ProjectRef(name: 'Trip'));
+    await notifier.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     expect(notifier.error, isNotNull);
 
     // Give the still-in-flight getDetailsMeta() future time to reject. Before

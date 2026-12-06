@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import models.db as db_module
 from api.deps import get_optional_current_user
@@ -26,6 +26,12 @@ from src.project.project_repo import ProjectRepo
 
 
 # ── Share exclusion ────────────────────────────────────────────────────────────
+
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
 
 def _seed_shared(engine):
     with Session(engine) as sess:
@@ -120,7 +126,7 @@ def test_traxj_roundtrip_preserves_people_and_encounters(monkeypatch):
         with Session(engine) as sess:
             repo.ingest_project(sess, uid, "Roundtrip", ProjectIO.load(path))
         with Session(engine) as sess:
-            loaded = repo.get_project(sess, uid, "Roundtrip")
+            loaded = repo.get_project(sess, _trip_pk(sess, uid, "Roundtrip"))
 
     assert loaded is not None
     assert len(loaded.people) == 1
@@ -158,7 +164,7 @@ def test_traxj_roundtrip_preserves_groups_and_membership(monkeypatch):
         with Session(engine) as sess:
             repo.ingest_project(sess, uid, "Roundtrip", ProjectIO.load(path))
         with Session(engine) as sess:
-            loaded = repo.get_project(sess, uid, "Roundtrip")
+            loaded = repo.get_project(sess, _trip_pk(sess, uid, "Roundtrip"))
 
     assert loaded is not None
     assert len(loaded.groups) == 1

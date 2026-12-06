@@ -1,4 +1,4 @@
-"""``GET /api/projects/{name}/sync/check`` offers per trip, by Strava id (#592).
+"""``GET /api/projects/{trip_id}/sync/check`` offers per trip, by Strava id (#592).
 
 A Strava activity is offered unless the trip holds a row with its
 ``strava_id``. Another trip's row for it does not count, and a row whose id
@@ -27,6 +27,18 @@ from models.project_db import (
 from models.user import StravaToken, UserInfo
 
 _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02)]
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -83,7 +95,7 @@ def _seed(engine) -> int:
 
 def _offered(uid: int, trip: str) -> list[int]:
     app.dependency_overrides[get_current_user] = lambda: {"sub": str(uid), "email": "a@e.com"}
-    r = TestClient(app).get(f"/api/projects/{trip}/sync/check")
+    r = TestClient(app).get(f"/api/projects/{_trip_id(trip)}/sync/check")
     assert r.status_code == 200, r.text
     return sorted(a["id"] for a in r.json()["strava"])
 

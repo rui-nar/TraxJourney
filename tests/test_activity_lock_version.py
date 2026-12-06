@@ -34,6 +34,18 @@ _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02), (48.0, 2.03), (48.0, 2.04)]
 _ELEV = [100.0, 120.0, 110.0, 140.0, 130.0]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _seed(engine):
     with Session(engine) as sess:
         u = UserInfo(display_name="A", email="a@e.com")
@@ -99,7 +111,7 @@ class TestLockVersionBump:
     def test_edit_track_bumps_lock_version(self, env):
         client, engine = env
         before = _lock_version(engine)
-        resp = client.put("/api/projects/My Trip/activities/111/track",
+        resp = client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
                           json={"points": _points()})
         assert resp.status_code == 200, resp.text
         assert _lock_version(engine) == before + 1
@@ -107,26 +119,26 @@ class TestLockVersionBump:
     def test_split_bumps_lock_version(self, env):
         client, engine = env
         before = _lock_version(engine)
-        resp = client.post("/api/projects/My Trip/activities/111/split",
+        resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
                            json={"split_index": 2})
         assert resp.status_code == 200, resp.text
         assert _lock_version(engine) == before + 1
 
     def test_reset_bumps_lock_version(self, env):
         client, engine = env
-        client.put("/api/projects/My Trip/activities/111/track", json={"points": _points()})
+        client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track", json={"points": _points()})
         before = _lock_version(engine)
-        resp = client.post("/api/projects/My Trip/activities/111/reset")
+        resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset")
         assert resp.status_code == 200, resp.text
         assert _lock_version(engine) == before + 1
 
     def test_delete_local_activity_bumps_lock_version(self, env):
         client, engine = env
-        resp = client.post("/api/projects/My Trip/activities/111/split",
+        resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
                            json={"split_index": 2})
         tail_id = next(a["id"] for a in resp.json()["activities"] if a["id"] < 0)
         before = _lock_version(engine)
-        resp = client.delete(f"/api/projects/My Trip/activities/{tail_id}/local")
+        resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/activities/{tail_id}/local")
         assert resp.status_code == 204, resp.text
         assert _lock_version(engine) == before + 1
 
@@ -158,7 +170,7 @@ class TestLockVersionBump:
             activities_mod, "_strava_client_for_user", lambda _uid: _FakeClient())
 
         before = _lock_version(engine)
-        activities_mod._enrich_activities_background([111], 1, 1, "My Trip")
+        activities_mod._enrich_activities_background([111], 1, 1)
         assert _lock_version(engine) == before + 1
 
     def test_background_enrichment_without_writes_does_not_bump(self, env, monkeypatch):
@@ -171,7 +183,7 @@ class TestLockVersionBump:
             activities_mod, "_strava_client_for_user", lambda _uid: None)
 
         before = _lock_version(engine)
-        activities_mod._enrich_activities_background([111], 1, 1, "My Trip")
+        activities_mod._enrich_activities_background([111], 1, 1)
         assert _lock_version(engine) == before
 
 
@@ -182,13 +194,13 @@ class TestOptimisticLock:
     def test_stale_edit_returns_409_and_does_not_overwrite(self, env):
         client, engine = env
         # Both "tabs" open the editor at the same starting version.
-        track = client.get("/api/projects/My Trip/activities/111/track").json()
+        track = client.get(f"/api/projects/{_trip_id('My Trip')}/activities/111/track").json()
         v0 = track["lock_version"]
         assert v0 == 0
 
         # Tab A saves first and wins.
         resp_a = client.put(
-            "/api/projects/My Trip/activities/111/track",
+            f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
             json={"points": _points(3), "lock_version": v0},
         )
         assert resp_a.status_code == 200, resp_a.text
@@ -196,7 +208,7 @@ class TestOptimisticLock:
         # Tab B is still working from v0 — must be rejected, not applied on
         # top of Tab A's edit.
         resp_b = client.put(
-            "/api/projects/My Trip/activities/111/track",
+            f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
             json={"points": _points(2), "lock_version": v0},
         )
         assert resp_b.status_code == 409, resp_b.text
@@ -208,9 +220,9 @@ class TestOptimisticLock:
 
     def test_matching_lock_version_saves_normally(self, env):
         client, _ = env
-        track = client.get("/api/projects/My Trip/activities/111/track").json()
+        track = client.get(f"/api/projects/{_trip_id('My Trip')}/activities/111/track").json()
         resp = client.put(
-            "/api/projects/My Trip/activities/111/track",
+            f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
             json={"points": _points(3), "lock_version": track["lock_version"]},
         )
         assert resp.status_code == 200, resp.text
@@ -220,24 +232,24 @@ class TestOptimisticLock:
         client) still saves — Fix 2 is opt-in, not a breaking requirement."""
         client, _ = env
         resp = client.put(
-            "/api/projects/My Trip/activities/111/track",
+            f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
             json={"points": _points(3)},
         )
         assert resp.status_code == 200, resp.text
 
     def test_stale_split_returns_409_and_does_not_double_split(self, env):
         client, engine = env
-        track = client.get("/api/projects/My Trip/activities/111/track").json()
+        track = client.get(f"/api/projects/{_trip_id('My Trip')}/activities/111/track").json()
         v0 = track["lock_version"]
 
         resp_a = client.post(
-            "/api/projects/My Trip/activities/111/split",
+            f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
             json={"split_index": 2, "lock_version": v0},
         )
         assert resp_a.status_code == 200, resp_a.text
 
         resp_b = client.post(
-            "/api/projects/My Trip/activities/111/split",
+            f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
             json={"split_index": 1, "lock_version": v0},
         )
         assert resp_b.status_code == 409, resp_b.text
@@ -258,7 +270,7 @@ def _put_track_raw(client, payload):
     """
     body = json.dumps(payload, allow_nan=True).encode()
     return client.put(
-        "/api/projects/My Trip/activities/111/track",
+        f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
         content=body,
         headers={"content-type": "application/json"},
     )
@@ -271,7 +283,7 @@ class TestCoordinateValidation:
     def test_out_of_range_lat_rejected(self, env, bad_lat):
         client, engine = env
         resp = client.put(
-            "/api/projects/My Trip/activities/111/track",
+            f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
             json={"points": [{"lat": bad_lat, "lng": 2.0},
                               {"lat": 48.0, "lng": 2.01}]},
         )
@@ -284,7 +296,7 @@ class TestCoordinateValidation:
     def test_out_of_range_lng_rejected(self, env, bad_lng):
         client, engine = env
         resp = client.put(
-            "/api/projects/My Trip/activities/111/track",
+            f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
             json={"points": [{"lat": 48.0, "lng": bad_lng},
                               {"lat": 48.0, "lng": 2.01}]},
         )
@@ -316,7 +328,7 @@ class TestCoordinateValidation:
     def test_valid_points_still_accepted(self, env):
         client, _ = env
         resp = client.put(
-            "/api/projects/My Trip/activities/111/track",
+            f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
             json={"points": _points(2)},
         )
         assert resp.status_code == 200, resp.text

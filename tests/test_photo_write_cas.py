@@ -52,6 +52,18 @@ _BASELINE_USAGE = 1_000_000
 _HASH = "a" * 64
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     # File-backed: the racing writer is a second session on its own
@@ -392,7 +404,7 @@ def test_drop_unplaced_that_keeps_conflicting_logs_and_leaves_the_name(env, monk
 def _reimport(user_id) -> int:
     """A Polarsteps re-import of the fixture memory's step (same name+date):
     adopts the memory and refreshes it, keeping its photos."""
-    body = mem_mod.MemoryBody(project_name="My Trip", date="2025-06-01", geo_mode="custom",
+    body = mem_mod.MemoryBody(trip_id=_trip_id("My Trip"), date="2025-06-01", geo_mode="custom",
                               description="from the step", polarsteps_step_id=42)
     return mem_mod.create_memory(body, _user(user_id))["id"]
 
@@ -432,7 +444,7 @@ def test_a_reimport_that_keeps_conflicting_answers_409_and_writes_nothing(env, m
 
     _between_read_and_write(monkeypatch, _keep_changing(engine, "memory", row_id), times=5)
     resp = client.post("/api/memories/", json={
-        "project_name": "My Trip", "date": "2025-06-01", "geo_mode": "custom",
+        "trip_id": _trip_id("My Trip"), "date": "2025-06-01", "geo_mode": "custom",
         "description": "from the step", "polarsteps_step_id": 42})
 
     assert resp.status_code == 409

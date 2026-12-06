@@ -61,7 +61,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final notifier = ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip')
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
       ..geoFacetWriter.replaceKeepingLod(_largeGeo())
       ..isLoading = false;
     final controller = AnimatedMapController(vsync: const TestVSync());

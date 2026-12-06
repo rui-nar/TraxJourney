@@ -17,9 +17,9 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 
 import '../helpers/signed_in.dart';
 
-const _ref = ProjectRef(name: 'Trip');
-// Account 3's own trip: UI state is keyed by account, owner and name (#409).
-const _key = 'project_ui_state_3:3:Trip';
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
+// Account 3's trip: UI state is keyed by account and trip id (#409, #681).
+const _key = 'project_ui_state_3:Trip';
 
 Map<String, dynamic> _emptyGeo() =>
     {'type': 'FeatureCollection', 'features': <dynamic>[]};

@@ -17,40 +17,40 @@ MapCamera _camera({double zoom = 4}) => MapCamera(
     );
 
 void main() {
-  test('builds the /app path with project + camera query params', () {
+  test('builds the /app path with trip + camera query params', () {
     final path = viewportSyncPath(
       basePath: '/app',
-      projectName: 'Trip',
+      tripId: 'Trip',
       lat: 45.5,
       lng: 6.25,
       zoom: 12.0,
     );
-    expect(path, '/app?project=Trip&lat=45.5&lng=6.25&zoom=12.0');
+    expect(path, '/app?trip=Trip&lat=45.5&lng=6.25&zoom=12.0');
   });
 
   test('builds the /view path (mirrors app_screen.dart for view_screen.dart)',
       () {
     final path = viewportSyncPath(
       basePath: '/view',
-      projectName: 'Trip',
+      tripId: 'Trip',
       lat: -10.0,
       lng: 160.0,
       zoom: 8.5,
     );
-    expect(path, '/view?project=Trip&lat=-10.0&lng=160.0&zoom=8.5');
+    expect(path, '/view?trip=Trip&lat=-10.0&lng=160.0&zoom=8.5');
   });
 
-  test('URL-encodes the project name', () {
+  test('URL-encodes the trip id', () {
     final path = viewportSyncPath(
       basePath: '/app',
-      projectName: 'Alps & Dolomites',
+      tripId: 'Alps & Dolomites',
       lat: 46.0,
       lng: 11.0,
       zoom: 9.0,
     );
     expect(
       path,
-      '/app?project=Alps%20%26%20Dolomites&lat=46.0&lng=11.0&zoom=9.0',
+      '/app?trip=Alps%20%26%20Dolomites&lat=46.0&lng=11.0&zoom=9.0',
     );
   });
 

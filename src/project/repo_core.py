@@ -12,12 +12,12 @@ import time
 from collections import defaultdict
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import and_, case, func, not_, update
+from sqlalchemy import and_, case, delete, func, not_, update
 from sqlalchemy.orm import defer as _sa_defer
 from sqlmodel import Session, select
 
 from src.utils.logging import get_logger
-from models.project_db import DBActivity, DBEncounter, DBJournalEntry, DBMemory, DBMemoryComment, DBMemoryLike, DBPerson, DBPersonGroup, DBPhotoUpgradeScan, DBProject, DBProjectItem, delete_photo_upgrade_scans
+from models.project_db import DBActivity, DBEncounter, DBJournalEntry, DBMemory, DBMemoryComment, DBMemoryLike, DBPerson, DBPersonGroup, DBPhotoUpgradeScan, DBProject, DBProjectInvite, DBProjectItem, DBProjectMember, DBProjectPendingInvite, DBProjectSyncMeta, DBShareVisit, delete_photo_upgrade_scans
 from src.models.activity import Activity
 from src.models.journal import JournalEntry
 from src.models.memory import Memory
@@ -45,6 +45,12 @@ class StaleWriteError(Exception):
     """Raised by save_project when another writer committed since this project
     was loaded (optimistic-lock conflict). Callers should reload and retry, or
     surface a 409 to the client."""
+
+
+class ProjectNotFoundError(Exception):
+    """Raised by save_project when the trip's row no longer exists: it was
+    deleted after the project was loaded. save_project never creates a row
+    (#681, D7); creating a trip is the create and import paths' job."""
 
 
 def _parse_day_meta_json(raw: str | None) -> tuple[dict, str]:
@@ -172,15 +178,21 @@ class ProjectCoreMixin:
     # ------------------------------------------------------------------
 
     def list_projects(self, sess: Session, user_info_id: int) -> list[dict]:
-        """Return [{"name": …, "filename": …}] for all projects owned by user."""
+        """Return [{"trip_id": …, "name": …, "filename": …}] for all projects owned by user."""
         rows = sess.exec(
             select(DBProject)
             .where(DBProject.user_info_id == user_info_id)
             .order_by(DBProject.name)
         ).all()
-        return [{"name": r.name, "filename": r.name + ProjectIO.EXTENSION} for r in rows]
+        return [{"trip_id": r.public_id, "name": r.name,
+                 "filename": r.name + ProjectIO.EXTENSION} for r in rows]
 
-    def project_exists(self, sess: Session, user_info_id: int, name: str) -> bool:
+    def name_taken(self, sess: Session, user_info_id: int, name: str) -> bool:
+        """Whether the owner already has a trip called *name*.
+
+        Names stay unique per owner (#681, D8): this is the check behind
+        create, rename and import, not a way to find a trip.
+        """
         row = sess.exec(
             select(DBProject).where(
                 DBProject.user_info_id == user_info_id,
@@ -189,8 +201,14 @@ class ProjectCoreMixin:
         ).first()
         return row is not None
 
-    def _get_project_row(self, sess: Session, user_info_id: int, name: str) -> Optional[DBProject]:
-        """Look up a project's DB row by (user_info_id, name). Returns None if absent."""
+    def trip_to_replace(self, sess: Session, user_info_id: int, name: str) -> Optional[DBProject]:
+        """The owner's trip called *name*, which an import with
+        ``on_conflict=replace`` overwrites; None if they have none.
+
+        Names stay unique per owner (#681, D8), and an imported file names its
+        trip by name, so Replace finds it by name. Serves only that; anything
+        else finds a trip by its ``trip_id`` or ``project.id``.
+        """
         return sess.exec(
             select(DBProject).where(
                 DBProject.user_info_id == user_info_id,
@@ -198,25 +216,15 @@ class ProjectCoreMixin:
             )
         ).first()
 
-    def project_id_for(self, sess: Session, user_info_id: int, name: str) -> Optional[int]:
-        """The project's primary key, for callers that address rows directly.
-
-        Used by the payload-write path (issue #173), which updates one item row
-        by ``project_id`` rather than loading and re-saving the whole project.
-        """
-        row = self._get_project_row(sess, user_info_id, name)
-        return row.id if row is not None else None
-
     def get_project(
         self,
         sess: Session,
-        user_info_id: int,
-        name: str,
+        project_id: int,
         include_heavy: bool = True,
         include_elevation: bool = True,
         journal_user_id: Optional[int] = None,
     ) -> Optional[Project]:
-        """Load a project from DB. Returns ``None`` if no DB row exists.
+        """Load the trip *project_id* from DB. Returns ``None`` if no DB row exists.
 
         journal_user_id (issue #106) filters journal entries — and their timeline
         items — to those authored by that user (a NULL author = the project
@@ -234,7 +242,7 @@ class ProjectCoreMixin:
         spinning-disk NAS storage this avoids the overflow-page reads that made a
         cold geo load time out.
         """
-        row = self._get_project_row(sess, user_info_id, name)
+        row = sess.get(DBProject, project_id)
 
         if row is None:
             return None
@@ -264,9 +272,12 @@ class ProjectCoreMixin:
             return None
         return self._row_to_project(sess, row, include_heavy=False)
 
-    def create_project(self, sess: Session, user_info_id: int, name: str) -> Project:
-        """Create an empty project in the DB and return it."""
-        empty_project = Project(name=name)
+    def create_project(self, sess: Session, user_info_id: int, name: str) -> str:
+        """Create an empty project in the DB and return its ``public_id``.
+
+        Taken from the row just written, not looked up by name afterwards,
+        which a rename committed in between would defeat (#681, U1R1-1).
+        """
         row = DBProject(
             user_info_id=user_info_id,
             name=name,
@@ -277,12 +288,12 @@ class ProjectCoreMixin:
         )
         sess.add(row)
         sess.commit()
-        return empty_project
+        return row.public_id
 
     def save_project(
         self,
         sess: Session,
-        user_info_id: int,
+        project_id: int,
         project: Project,
         *,
         check_version: bool = False,
@@ -298,9 +309,11 @@ class ProjectCoreMixin:
 
         ``activity_user_id`` is the account adding activities — the importer,
         which for a shared project (issue #106) may be a companion rather than
-        the project owner passed as ``user_info_id``. A new Strava row records
-        it as ``strava_user_id``, whose token later refreshes it. Defaults to
-        ``user_info_id``.
+        the trip's owner. A new Strava row records it as ``strava_user_id``,
+        whose token later refreshes it. Defaults to the trip's owner.
+
+        Updates the row *project_id* and never creates one (#681, D7): raises
+        :class:`ProjectNotFoundError` when it no longer exists.
 
         Pass ``check_version=True`` for load-then-mutate-then-save flows that
         must not clobber a concurrent write (e.g. the segment endpoints and the
@@ -322,11 +335,9 @@ class ProjectCoreMixin:
                 "filtered view (journal_user_id) and its item list is incomplete. "
                 "Reload it without journal_user_id to mutate it."
             )
-        row = self._get_project_row(sess, user_info_id, project.name)
+        row = sess.get(DBProject, project_id)
         if row is None:
-            row = DBProject(user_info_id=user_info_id, name=project.name)
-            sess.add(row)
-            sess.flush()
+            raise ProjectNotFoundError(f"Project {project_id} does not exist")
 
         if check_version:
             # Atomic compare-and-swap on lock_version. rowcount 0 → another
@@ -364,7 +375,7 @@ class ProjectCoreMixin:
             sess.refresh(row)
             project.lock_version = row.lock_version
 
-        importer_id = activity_user_id if activity_user_id is not None else user_info_id
+        importer_id = activity_user_id if activity_user_id is not None else row.user_info_id
 
         row.version = project.version
         row.trip_start = project.trip_start
@@ -409,12 +420,12 @@ class ProjectCoreMixin:
 
         sess.commit()
 
-    def delete_project(self, sess: Session, user_info_id: int, name: str) -> bool:
+    def delete_project(self, sess: Session, project_id: int) -> bool:
         """Delete a project and its items. Activities are NOT deleted (shared).
 
         Returns True if a project was found and deleted, False if not found.
         """
-        row = self._get_project_row(sess, user_info_id, name)
+        row = sess.get(DBProject, project_id)
         if row is None:
             return False
 
@@ -457,6 +468,14 @@ class ProjectCoreMixin:
         # photos and suggestions (issue #33, D8).
         delete_photo_upgrade_scans(sess, DBPhotoUpgradeScan.project_id == row.id)
 
+        # Companions, invites, sync settings and share visits go with the
+        # trip: left behind, they would name whatever trip later held this id
+        # (#681, U3R2-1). Account deletion removes the same five for every
+        # trip it deletes. Job rows stay: a running worker still reads its own.
+        for model in (DBProjectMember, DBProjectInvite, DBProjectPendingInvite,
+                      DBProjectSyncMeta, DBShareVisit):
+            sess.execute(delete(model).where(model.project_id == row.id))
+
         sess.delete(row)
         sess.commit()
         return True
@@ -465,11 +484,9 @@ class ProjectCoreMixin:
     # Stats computation + caching
     # ------------------------------------------------------------------
 
-    def compute_and_cache_stats(
-        self, sess: Session, user_info_id: int, name: str
-    ) -> None:
+    def compute_and_cache_stats(self, sess: Session, project_id: int) -> None:
         """Compute project statistics and persist them to DBProject.stats_json."""
-        row = self._get_project_row(sess, user_info_id, name)
+        row = sess.get(DBProject, project_id)
         if row is None:
             return
         project = self._row_to_project(sess, row)

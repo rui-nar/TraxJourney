@@ -24,7 +24,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 import 'package:traxjourney_client/src/share/share_day_bounds.dart';
 import 'package:traxjourney_client/src/shared/shared_project_screen.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 const _day = '2026-06-01';
 
 http.Response _json(Map<String, dynamic> body) =>
@@ -124,7 +124,7 @@ void main() {
     );
 
     final n = SharedProjectNotifier('tok123');
-    await n.service.fetchFullGeoUncached(const ProjectRef(name: 'tok123'));
+    await n.service.fetchFullGeoUncached(const ProjectRef(id: 'tok123', name: 'tok123', role: 'owner'));
 
     expect(paths, ['/api/share/tok123/geo']);
     expect(paths.any((p) => p.startsWith('/api/geo/project')), isFalse,

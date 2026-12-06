@@ -23,11 +23,10 @@ from sqlmodel import select
 
 from api.deps import get_current_user
 from api.project_access import (
-    OwnerParam,
     assert_project_access,
     journal_visible_row_positions,
     row_position_for_index,
-    resolve_project,
+    resolve_trip,
     translate_insert_after,
 )
 from api.project_shared import bust_project_payloads, project_cache_ref
@@ -106,7 +105,7 @@ def _resolve_geo(sess, project_id: int, date: str, geo_mode: str):
 # ── Schemas ───────────────────────────────────────────────────────────────────
 
 class EncounterBody(BaseModel):
-    project_name: str = Field(description="Project the encounter belongs to")
+    trip_id: str = Field(description="trip_id of the trip the encounter belongs to")
     person_id: Optional[int] = Field(None, description="Person met (exactly one of person_id/group_id)")
     group_id: Optional[int] = Field(None, description="Group met (exactly one of person_id/group_id)")
     date: str = Field(description="Date of the encounter (YYYY-MM-DD)")
@@ -136,12 +135,11 @@ class EncounterUpdateBody(BaseModel):
 def create_encounter(
     body: EncounterBody,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Create an encounter with a person or group on a day and insert it at the requested position."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        project_row = resolve_project(sess, user_info_id, body.project_name, owner, min_role="editor")
+        project_row = resolve_trip(sess, user_info_id, body.trip_id, min_role="editor")
         project_id = project_row.id
         proj_owner_id = project_row.user_info_id
         _require_exactly_one_of_person_or_group(body.person_id, body.group_id)

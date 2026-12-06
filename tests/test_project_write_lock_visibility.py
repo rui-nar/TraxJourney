@@ -44,6 +44,24 @@ from src.project.project_repo import ProjectRepo, bump_lock_version
 from src.project.repo_core import StaleWriteError
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     # File-backed: these tests need two sessions to be genuinely independent
@@ -84,7 +102,7 @@ def test_deleting_a_journal_entry_advances_the_lock(env):
     structural save loaded before the delete re-inserted the orphaned row."""
     client, engine, ids = env
     r = client.post("/api/journal/", json={
-        "project_name": "Trip", "date": "2024-06-01",
+        "trip_id": _trip_id("Trip"), "date": "2024-06-01",
         "geo_mode": "custom", "lat": 1.0, "lon": 2.0, "description": "note",
     })
     assert r.status_code == 201, r.text
@@ -104,7 +122,7 @@ def test_a_structural_save_cannot_resurrect_a_deleted_item(env):
     """The effect the bump exists to produce, end to end."""
     client, engine, ids = env
     r = client.post("/api/journal/", json={
-        "project_name": "Trip", "date": "2024-06-01",
+        "trip_id": _trip_id("Trip"), "date": "2024-06-01",
         "geo_mode": "custom", "lat": 1.0, "lon": 2.0, "description": "note",
     })
     assert r.status_code == 201, r.text
@@ -113,7 +131,7 @@ def test_a_structural_save_cannot_resurrect_a_deleted_item(env):
     repo = ProjectRepo()
     with Session(engine) as sess:
         # A structural writer loads the project — snapshot still holds the item.
-        stale = repo.get_project(sess, ids["owner"], "Trip")
+        stale = repo.get_project(sess, _trip_pk(sess, ids["owner"], "Trip"))
         assert stale is not None
 
         r = client.delete(f"/api/journal/{journal_id}")
@@ -122,7 +140,7 @@ def test_a_structural_save_cannot_resurrect_a_deleted_item(env):
         # Its compare-and-swap must now fail rather than rewrite the item list
         # from the snapshot and re-create the row.
         with pytest.raises(StaleWriteError):
-            repo.save_project(sess, ids["owner"], stale, check_version=True)
+            repo.save_project(sess, _trip_pk(sess, ids["owner"], "Trip"), stale, check_version=True)
 
     with Session(engine) as sess:
         rows = sess.exec(
@@ -145,7 +163,7 @@ def test_a_blind_save_adds_to_a_concurrent_bump_instead_of_erasing_it(env):
         # to be right — which is why this bug survived: it is invisible unless
         # the caller looks like a real caller.
         row = sess.exec(select(DBProject).where(DBProject.name == "Trip")).one()
-        project = repo.get_project(sess, ids["owner"], "Trip")
+        project = repo.get_project(sess, _trip_pk(sess, ids["owner"], "Trip"))
         assert project is not None
         before = row.lock_version
 
@@ -155,7 +173,7 @@ def test_a_blind_save_adds_to_a_concurrent_bump_instead_of_erasing_it(env):
             other.commit()
         assert _lock_version(engine) == before + 1
 
-        repo.save_project(sess, ids["owner"], project)   # blind mode
+        repo.save_project(sess, _trip_pk(sess, ids["owner"], "Trip"), project)   # blind mode
         sess.commit()
 
     assert _lock_version(engine) == before + 2, (
@@ -190,7 +208,7 @@ def test_creating_a_segment_retries_a_concurrent_bump_instead_of_409ing(env, mon
 
     monkeypatch.setattr(segments_mod, "ensure_trip_days_quota", _quota_then_bump)
 
-    r = client.post("/api/projects/Trip/segments", json={
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/segments", json={
         "segment_type": "train", "label": "TGV", "date": "2024-06-01",
         "start_lat": 48.0, "start_lon": 2.0, "end_lat": 49.0, "end_lon": 3.0,
         "insert_after_index": -1,
@@ -273,7 +291,7 @@ def test_every_item_delete_advances_the_lock(env, kind):
 
 
 def _make_segment(client):
-    r = client.post("/api/projects/Trip/segments", json={
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/segments", json={
         "segment_type": "train", "label": "TGV", "date": "2024-06-01",
         "start_lat": 48.0, "start_lon": 2.0, "end_lat": 49.0, "end_lon": 3.0,
         "insert_after_index": -1,
@@ -283,7 +301,7 @@ def _make_segment(client):
 
 
 def _put_segment(client, seg_id, label="TGV 2"):
-    return client.put(f"/api/projects/Trip/segments/{seg_id}", json={
+    return client.put(f"/api/projects/{_trip_id('Trip')}/segments/{seg_id}", json={
         "segment_type": "train", "label": label, "date": "2024-06-01",
         "start_lat": 48.0, "start_lon": 2.0, "end_lat": 49.0, "end_lon": 3.0,
         "route_mode": "great_circle",

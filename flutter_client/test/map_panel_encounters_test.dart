@@ -8,7 +8,7 @@ import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
 ProjectNotifier _notifierWithEncounter() {
-  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   n.itemsFacetWriter.setPeople([
     {'id': 1, 'name': 'Alice'},
   ]);

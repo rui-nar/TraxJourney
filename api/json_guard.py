@@ -66,9 +66,9 @@ _MULTIPART_ALLOWANCE = 1024 * 1024
 #: file limit, read per request so the route and this always agree. A route
 #: not listed here gets :data:`MAX_OTHER_BYTES`.
 _UPLOAD_LIMITS = (
-    ("POST", "/api/projects/{name}/activities/gpx/inspect", "src.gpx.importer", "MAX_IMPORT_BYTES"),
-    ("POST", "/api/projects/{name}/activities/import-gpx", "src.gpx.importer", "MAX_IMPORT_BYTES"),
-    ("POST", "/api/projects/{name}/activities/import-gpx-tracks", "src.gpx.importer",
+    ("POST", "/api/projects/{trip_id}/activities/gpx/inspect", "src.gpx.importer", "MAX_IMPORT_BYTES"),
+    ("POST", "/api/projects/{trip_id}/activities/import-gpx", "src.gpx.importer", "MAX_IMPORT_BYTES"),
+    ("POST", "/api/projects/{trip_id}/activities/import-gpx-tracks", "src.gpx.importer",
      "MAX_IMPORT_BYTES"),
     ("POST", "/api/journal/{journal_id}/photos", "api.journal", "_MAX_PHOTO_UPLOAD_BYTES"),
     ("PUT", "/api/journal/{journal_id}/photos/{old_uuid}/replace", "api.journal",

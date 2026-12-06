@@ -5,7 +5,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import models.db as db_module
 from api.deps import get_current_user
@@ -15,6 +15,18 @@ from api.people import router as people_router
 from api.projects import router as projects_router
 from models.project_db import DBPerson, DBPersonGroup, DBProject
 from models.user import UserInfo
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 def _seed(engine):
@@ -53,7 +65,7 @@ def env(monkeypatch):
 
 
 def _create_group(client, **kw):
-    body = {"project_name": "Trip"}
+    body = {"trip_id": _trip_id("Trip")}
     body.update(kw)
     r = client.post("/api/groups/", json=body)
     assert r.status_code == 201, r.text
@@ -61,7 +73,7 @@ def _create_group(client, **kw):
 
 
 def _create_encounter(client, **kw):
-    body = {"project_name": "Trip", "date": "2026-01-01"}
+    body = {"trip_id": _trip_id("Trip"), "date": "2026-01-01"}
     body.update(kw)
     r = client.post("/api/encounters/", json=body)
     assert r.status_code == 201, r.text
@@ -73,7 +85,7 @@ def test_create_group_appears_in_project(env):
     gid = _create_group(client, name="Hostel crew",
                         nationalities=["FR", "DE"],
                         socials=[{"network": "instagram", "handle": "crew"}])
-    proj = client.get("/api/projects/Trip").json()
+    proj = client.get(f"/api/projects/{_trip_id('Trip')}").json()
     groups = proj["groups"]
     assert len(groups) == 1
     assert groups[0]["id"] == gid
@@ -92,7 +104,7 @@ def test_get_group_members_empty_then_set(env):
     members = client.get(f"/api/groups/{gid}").json()["members"]
     assert sorted(m["id"] for m in members) == sorted([alice, bob])
     # group_id surfaced on the people in the project payload
-    people = {p["id"]: p for p in client.get("/api/projects/Trip").json()["people"]}
+    people = {p["id"]: p for p in client.get(f"/api/projects/{_trip_id('Trip')}").json()["people"]}
     assert people[alice]["group_id"] == gid
     assert people[bob]["group_id"] == gid
 
@@ -103,7 +115,7 @@ def test_set_members_clears_removed(env):
     client.put(f"/api/groups/{gid}/members", json={"person_ids": [alice, bob]})
     # Now set to just alice → bob should be ungrouped.
     client.put(f"/api/groups/{gid}/members", json={"person_ids": [alice]})
-    people = {p["id"]: p for p in client.get("/api/projects/Trip").json()["people"]}
+    people = {p["id"]: p for p in client.get(f"/api/projects/{_trip_id('Trip')}").json()["people"]}
     assert people[alice]["group_id"] == gid
     assert people[bob]["group_id"] is None
 
@@ -114,7 +126,7 @@ def test_person_moves_between_groups(env):
     g2 = _create_group(client, name="G2")
     client.put(f"/api/groups/{g1}/members", json={"person_ids": [alice]})
     client.put(f"/api/groups/{g2}/members", json={"person_ids": [alice]})
-    people = {p["id"]: p for p in client.get("/api/projects/Trip").json()["people"]}
+    people = {p["id"]: p for p in client.get(f"/api/projects/{_trip_id('Trip')}").json()["people"]}
     assert people[alice]["group_id"] == g2  # moved, only one group
     assert client.get(f"/api/groups/{g1}").json()["members"] == []
 
@@ -237,3 +249,23 @@ def test_cannot_access_another_users_group(env):
     assert client.get(f"/api/groups/{ogid}").status_code == 403
     assert client.put(f"/api/groups/{ogid}", json={"name": "x"}).status_code == 403
     assert client.delete(f"/api/groups/{ogid}").status_code == 403
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine = env[0], env[1]
+    trip_id = _trip_id("Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        stranger = UserInfo(display_name="Stranger", email="stranger@e.com")
+        sess.add(row); sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        stranger_id = stranger.id
+
+    def call():
+        return client.post("/api/groups/", json={"trip_id": trip_id, "name": "Crew"})
+
+    r = call()
+    assert r.status_code == 201, r.text
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(stranger_id)}
+    assert call().status_code == 404
