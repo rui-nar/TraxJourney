@@ -56,8 +56,16 @@ next to the current **Wide**, which stays the default.
   `format: Literal["wide", "mobile"] = "wide"`. `height` keeps meaning the
   quality tier, 720 or 1080, which is the frame's **short side** in both
   formats. The API derives the frame: wide is `(WIDTH_FOR_HEIGHT[h], h)`,
-  mobile is `(h, WIDTH_FOR_HEIGHT[h])`. The stored request gains
-  `"format"` next to the real `width` and `height` in pixels.
+  mobile is `(h, WIDTH_FOR_HEIGHT[h])`. The stored request keeps the real
+  `width` and `height` in pixels and gains `"format": "mobile"` for a
+  mobile job only. A wide job's request is unchanged, the way
+  `VideoOptions.to_request` stores non-default options only (review R1-3).
+  `VideoPlanOut` gains `formats: ["wide", "mobile"]`, the formats this
+  server makes. The client shows the Format control only when the plan
+  lists `"mobile"`, so a new client talking to an older server, which
+  would ignore the field and render Wide while counting a video, never
+  offers it. This is VIDEO_OVERVIEW_FRAMING_PLAN D8's `overview_options`
+  precedent (review R1-1).
   *Why:* the paywall (`_ensure_height`), the plan's `resolutions`, the
   `max_video_height` limit and its pricing bullet ("· 1080p") all keep
   working unchanged, because they all speak about the tier.
@@ -81,30 +89,49 @@ next to the current **Wide**, which stays the default.
     title already is (the title-card subtitle, the end-card rows and the
     footer included). A wide video is unaffected whenever its text already
     fits, which is every current golden.
-  - Two HUD panels on one edge never overlap. When the default corners
-    would overlap (a narrow frame, a long place name), the panel that would
-    collide stacks on the same side above or below the other, inside the
-    frame. Wide frames keep today's corners whenever they do not overlap,
-    which is every current golden.
+  - HUD panels keep their corners. The HUD has no free text (a date ticker,
+    a speed badge, per-mode distance counters), and at a 720 px-wide frame
+    the widest realistic panels on one edge still leave a gap, safe area
+    included (review R1-5). No stacking logic: a test renders the widest
+    realistic HUD content at 720×1280 and 1080×1920 and asserts that no two
+    panels overlap and all are inside the content rectangle, so a future
+    panel that breaks this fails a test instead.
   - **Safe area, portrait only.** *Orchestrator default under the owner's
     delegation of 2026-12-06, owner to confirm.* Vertical feeds draw their
     own UI over the top and bottom of a video (account name and caption,
     like and share buttons). In a portrait frame the HUD and the cards keep
     out of the top 10 % and the bottom 20 % of the height, and the right
     12 % of the width at the bottom right. Wide frames have no safe area,
-    as today.
+    as today. The safe area protects TraxJourney's own overlays only; the
+    route and marker may pass under the feed's UI (orchestrator default,
+    owner to confirm; review R1-6).
   - The overview camera's corner search (`_overview_hud`) runs on the
     same panel rectangles, so it inherits both rules.
 - **D5 — The preview follows the format.** `PREVIEW_SIZE` becomes a function
   of the target size: `(320, 180)` for wide, `(180, 320)` for portrait. The
   zoom offset stays `log2(target width / preview width)`: 1280/320 and
   720/180 are both 4×, so the preview still shows the video's area. The
-  client's preview box takes the format's aspect ratio.
-- **D6 — Camera and basemap stay as they are.** They are already symmetric
-  where it matters (Current state); `fixed_floor` stays width-based because
-  the 180° rule is about longitude. A portrait route that runs east–west is
-  framed by `_fit_box` on both axes, so it fits, smaller. That is the honest
-  frame for that route; no special fit.
+  client's preview box takes the aspect ratio of the preview it shows (the
+  format in `previewSettings`, not the format currently selected), so a
+  dimmed out-of-date preview keeps its own shape. A portrait box is at most
+  360 px tall, centred, so it does not push the rest of the dialog off a
+  phone screen (review R1-4).
+- **D6 — A portrait frame never leaves the world vertically.** Most of the
+  camera and basemap is symmetric (Current state), and `fixed_floor` stays
+  width-based because the 180° rule is about longitude. But only longitude
+  wraps: north and south of the Mercator square the basemap is black. A
+  portrait frame that fits a long east–west span (a long-haul flight clip,
+  the cards and the overview of a trip spanning about 125° of longitude or
+  more) is taller than the world at the fitted zoom and shows black bands
+  (review R1-2). So, for portrait frames only, every shot `camera_path`
+  returns is clamped: the zoom is at least `log2(height / TILE_SIZE)`, so
+  the frame is never taller than the world, and the centre's y is kept
+  within half a frame of the top and bottom edges. Such a frame then shows
+  less of the route east and west; no black is preferred over the whole
+  route (orchestrator default, owner to confirm). Wide frames are not
+  clamped, so wide output stays identical.
+  *Ruled out:* clamping in `_fit_box` (also runs for wide, and the fly and
+  leash paths would still escape); clamping wide too (changes wide output).
 - **D7 — Client: a Format control.** A `SegmentedButton<String>` "Wide /
   Mobile" in the video dialog, next to Resolution, following the design
   system's SegmentedButton rules (`design_tokens.dart`). Wide is the default
@@ -127,14 +154,13 @@ on the server from it.
 ## Boundaries crossed
 
 - **API contract:** additive. `format` is optional with default `"wide"` on
-  `POST /video/plan`, `POST /video` and the preview route. An old client
-  sends no `format` and gets wide, as today. A new client talking to an old
-  server has its `format` ignored and gets wide; the client cannot tell, and
-  that is accepted for the deploy window (server and client ship together).
-  No response field changes.
-- **Stored data:** `DBVideoJob.request_json` gains a `"format"` key on new
-  rows. No migration: it is a JSON string column, and rows without the key
-  are wide (D2).
+  `POST /video/plan`, `POST /video` and the preview route. `VideoPlanOut`
+  gains `formats`. An old client sends no `format` and gets wide, as
+  today. A new client talking to an older server sees no `formats` in the
+  plan and does not offer Mobile (D1).
+- **Stored data:** `DBVideoJob.request_json` gains `"format": "mobile"` on
+  mobile jobs only. No migration: it is a JSON string column, and rows
+  without the key are wide (D2).
 - **Schema:** none. **Export format:** none.
 
 ## Conventions
@@ -175,15 +201,18 @@ owner to confirm; changing them later is a constant edit.
      `format: VideoFormat = "wide"` to the request models (on the shared
      base if every route takes it).
   2. Add `frame_size(height, format) -> (width, height)` next to
-     `WIDTH_FOR_HEIGHT`, and use it in both create routes. Store
-     `"format"` in the request dict.
-  3. Leave `_ensure_height`, `_max_height` and `resolutions` alone: they
+     `WIDTH_FOR_HEIGHT`, and use it in both create routes. Add
+     `"format": "mobile"` to the request dict for mobile only (D1).
+  3. Add `formats: List[str]` to `VideoPlanOut`, always
+     `["wide", "mobile"]` (D1), the way `overview_options` was added.
+  4. Leave `_ensure_height`, `_max_height` and `resolutions` alone: they
      speak about the tier.
-  4. Tests: default is wide (stored `width 1280, height 720, format wide`);
-     mobile 720 stores `720×1280`; mobile 1080 stores `1080×1920`; mobile
-     1080 on the free plan is 402 like wide 1080, and mobile 720 on free is
-     accepted; an unknown format is 422; the preview route stores the same
-     sizes.
+  5. Tests: a request without `format` stores exactly what it stores today
+     (the existing exact-dict assertions, unmodified); mobile 720 stores
+     `720×1280` and `"format": "mobile"`; mobile 1080 stores `1080×1920`;
+     mobile 1080 on the free plan is 402 like wide 1080, and mobile 720 on
+     free is accepted; an unknown format is 422; the preview route stores
+     the same sizes; the plan lists both formats.
 - **Acceptance:** `pytest tests/test_video_api.py tests/test_video_preview_api.py tests/test_video_quota.py -q`
   passes, existing assertions unmodified.
 - **Out of scope:** the renderer, the client.
@@ -208,25 +237,29 @@ owner to confirm; changing them later is a constant edit.
   3. A content rectangle: the full frame minus `margin` for wide; for
      portrait, also minus the safe area (D4). `_panel_rect` and the cards
      place inside it.
-  4. Resolve overlapping panels on one edge by stacking, and make
-     `_overview_hud` use the resolved rectangles.
+  4. Make `_overview_hud`'s corner search use the same content rectangle,
+     so its panel rectangles match where panels are drawn.
   5. Tests:
      - Wide output is byte-identical: the existing overlay tests and
        goldens pass unmodified (the marker test renamed per Conventions).
      - At 720×1280 and 1080×1920: line widths, marker and fonts equal those
        at 1280×720 and 1920×1080.
-     - At 720×1280 with long texts (a 40-character place name, a long trip
-       title and subtitle, end-card rows with large numbers): every panel
-       and text line is inside the content rectangle and no two panels
-       overlap.
+     - At 720×1280 and 1080×1920 with the widest realistic content (a
+       three-digit day number and the longest month name in the date
+       ticker, a four-digit speed, a counter row for every mode with
+       five-digit distances, a 60-character trip title and subtitle,
+       end-card rows with large numbers): every panel and text line is
+       inside the content rectangle and no two panels overlap (D4).
      - Portrait panels and cards avoid the safe area; wide ones are where
        they were.
 - **Acceptance:** `pytest tests/test_video_overlay.py tests/test_video_overview_framing.py tests/test_video_renderer.py -q`
   passes in the vlo-pytest container.
 - **Out of scope:** camera; preview; the API.
-- **Latitude:** local design (the stacking rule's details).
+- **Latitude:** local design.
 - **Escalate if:** a wide golden or existing test changes; the overview
-  layout search needs a different objective to stay clear of the route.
+  layout search needs a different objective to stay clear of the route;
+  the no-overlap test fails with realistic content (the D4 premise is
+  wrong); a file outside Scope must change (X3).
 - **Depends on:** —
 
 #### U3 — Renderer: preview size and bench
@@ -238,7 +271,10 @@ owner to confirm; changing them later is a constant edit.
 - **Context:** D5, D8. `PREVIEW_SIZE`, `preview_zoom_offset`,
   `render_preview` (l. 498–655); `bench.py` `_frame_size` and `--height`
   (l. 59–94); `test_benchmark_1080p_60s` (test_video_renderer.py
-  l. 1012–1030); `test_video_memory.py` l. 157–175.
+  l. 1012–1030); `test_video_memory.py` l. 157–175. Example to follow:
+  `preview_zoom_offset` and its tests in `test_video_preview_render.py`
+  (l. 88–117) for the size function; the existing 1080p benchmark for
+  its portrait twin.
 - **Do:**
   1. `preview_size(target) -> (320, 180)` or `(180, 320)` by orientation;
      use it where `PREVIEW_SIZE` was, keeping the constant for wide.
@@ -252,7 +288,40 @@ owner to confirm; changing them later is a constant edit.
   passes in the vlo-pytest container, wide assertions unmodified.
 - **Out of scope:** overlay; API.
 - **Latitude:** local design.
-- **Escalate if:** the portrait memory test exceeds the wide limit.
+- **Escalate if:** the portrait memory test exceeds the wide limit; a file
+  outside Scope must change (X3).
+- **Depends on:** —
+
+#### U6 — Camera: keep portrait frames inside the world
+
+- **Goal:** no portrait shot shows past the Mercator square's top or bottom
+  edge, and wide shots are unchanged (D6).
+- **Scope:** `src/video/camera.py`, `tests/test_video_camera.py`.
+- **Context:** D6. `camera_path` / `_path` (l. 417–436), `_fit_box`
+  (l. 187–197), `viewport_bounds` (l. 149–157), `TILE_SIZE`,
+  `world_to_lonlat`. Example to follow: how `_path` post-processes shots
+  today, and `viewport_bounds` for the frame's extent in world units.
+- **Do:**
+  1. A `_keep_in_world(view, size)` applied to every shot `camera_path`
+     returns when `size[0] < size[1]`: zoom at least
+     `log2(size[1] / TILE_SIZE)`, then the centre's y clamped to
+     `[hh, 1 - hh]` where `hh` is half the frame's height in world units.
+  2. Tests (fixtures built like the existing ones in
+     `test_video_camera.py`):
+     - A Paris–Tokyo flight, a London–Los Angeles flight and a trip
+       spanning 150° of longitude, at 720×1280 and 1080×1920, in every
+       camera mode: every shot's `viewport_bounds` stays within the
+       world's latitude range (±85.0511°).
+     - The same trips at 1280×720 and 1920×1080 produce exactly the shots
+       they produce today (compare with the unclamped path).
+     - A short trip in portrait is not changed by the clamp.
+- **Acceptance:** `pytest tests/test_video_camera.py tests/test_video_camera_render.py tests/test_video_overview_framing.py -q`
+  passes in the vlo-pytest container, existing assertions unmodified.
+- **Out of scope:** overlay; renderer; widening the clamp to wide frames.
+- **Latitude:** local design.
+- **Escalate if:** an existing test changes; the clamp makes a camera mode
+  jitter (zoom or y oscillating between frames); a file outside Scope must
+  change (X3).
 - **Depends on:** —
 
 #### U4 — Client: the Format control
@@ -272,16 +341,22 @@ owner to confirm; changing them later is a constant edit.
      call send `'format'` (`'wide'` or `'mobile'`).
   2. Notifier: a `format` field, default wide, `setFormat`, included in
      `VideoPreviewSettings`, sent by `submit` and `preview`.
-  3. Dialog: a "Format" `SegmentedButton` with "Wide" and "Mobile", next to
-     Resolution; the preview `AspectRatio` is `16 / 9` or `9 / 16`.
+  3. `VideoPlan` parses `formats` (absent → wide only). Dialog: a "Format"
+     `SegmentedButton` with "Wide" and "Mobile", next to Resolution, shown
+     only when the plan lists `"mobile"` (D1). The preview `AspectRatio` is
+     `16 / 9` or `9 / 16` from the preview's own settings, the portrait box
+     at most 360 px tall and centred (D5).
   4. Tests: default wide is sent; choosing Mobile sends mobile; changing
-     format marks the preview out of date; the preview box is 9:16 in
-     Mobile.
+     format marks the preview out of date; a plan without `formats` shows
+     no Format control and sends no `format`; a Mobile preview is shown in
+     a 9:16 box at most 360 px tall; a Wide preview made before switching
+     to Mobile keeps its 16:9 box while dimmed.
 - **Acceptance:** `flutter analyze` clean; `flutter test` passes in the
   container.
 - **Out of scope:** server; remembering the choice.
 - **Latitude:** local design.
-- **Escalate if:** the dialog's 380 px width cannot fit the control.
+- **Escalate if:** the dialog's 380 px width cannot fit the control; a file
+  outside Scope must change (X3).
 - **Depends on:** — (codes against D1's contract)
 
 ### Wave 2
@@ -291,15 +366,17 @@ owner to confirm; changing them later is a constant edit.
 - **Goal:** the docs describe the two formats.
 - **Scope:** `docs/VIDEO.md`, `docs/plans/README.md`.
 - **Context:** this plan; docs/VIDEO.md's format, preview and benchmark
-  sections.
+  sections. Example to follow: how docs/VIDEO.md documents the overview
+  options and video lengths (the VIDEO_OVERVIEW_FRAMING and
+  VIDEO_LENGTH_OPTIONS additions).
 - **Do:** describe Wide and Mobile, the tier as the short side, the
   short-side overlay rule and the portrait safe area, the preview size per
   format, and the portrait benchmark; add this plan to the index.
 - **Acceptance:** the doc names both formats and their sizes; links work.
 - **Out of scope:** code.
 - **Latitude:** wording.
-- **Escalate if:** —
-- **Depends on:** U1–U4.
+- **Escalate if:** a file outside Scope must change (X3).
+- **Depends on:** U1–U4, U6.
 
 ## Definition of done
 
@@ -310,6 +387,8 @@ owner to confirm; changing them later is a constant edit.
   unmodified.
 - The paywall, plan resolutions and pricing bullet are unchanged.
 - The preview matches the format, on the server and in the dialog.
-- Old clients get Wide; no migration.
+- No portrait frame shows black past the top or bottom of the map.
+- Old clients get Wide; a new client offers Mobile only to a server that
+  lists it; no migration.
 - Tests above added and passing; full suite and CI green; graphify updated
   after merge.
