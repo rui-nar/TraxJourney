@@ -115,3 +115,7 @@ Envelope question (to the owner, not triaged):
 - Guard: —
 - Override: —
 - Outcome: rejected; docs/ADMIN.md says to restart after a restore (6c066349)
+
+## U1 round 2 — 2026-12-06, reviewed at 6c066349 (U1 fix only)
+
+No findings.
