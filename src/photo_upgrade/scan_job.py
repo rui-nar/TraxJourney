@@ -18,7 +18,8 @@ the next, so a poster never waits behind more than one of them:
    the scan fails (INT-R3-1, INT-R4-1, INT-R5-1).
 3. ``run_scan_match``: fingerprints the trip photos from their thumbnails on
    disk, runs the matcher (``src/photo_upgrade/matching.py``), writes one
-   suggestion per trip photo, sets ``ready``, and only then deletes the
+   suggestion per trip photo, carrying the person's earlier ticks, picks and
+   unread matches into it (#657), sets ``ready``, and only then deletes the
    person's earlier scans of the trip, except one whose apply is in progress
    (D8).
 
@@ -47,7 +48,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 from PIL import Image
 from sqlalchemy import func, or_, update
@@ -80,6 +81,7 @@ from src.jobs.queue import QUEUE_PHOTOS, enqueue, queue_available
 from src.photo_upgrade.hashing import Fingerprint, fingerprint, from_hex, to_hex
 from src.photo_upgrade.matching import (
     HIGH,
+    MAX_ALTERNATIVES,
     NO_MATCH,
     PROPOSED,
     AlbumPhoto,
@@ -790,6 +792,69 @@ def _earlier_rejections(sess, scan: DBPhotoUpgradeScan) -> Dict[str, List[str]]:
     return found
 
 
+class _Earlier(NamedTuple):
+    """A trip photo's review on an earlier scan, as a new scan may carry it
+    (#657, D3)."""
+    asset_id: str
+    selected: bool
+    confidence: Optional[str]
+    score: Optional[int]
+    chosen: bool
+    selected_by_person: bool
+
+
+#: The states of an earlier row that carry into a new scan (#657, D3).
+_CARRIED_STATES = ("proposed", "failed")
+
+
+def _earlier_review(sess, scan: DBPhotoUpgradeScan) -> Dict[str, _Earlier]:
+    """``{photo key: review}`` the runner's earlier scans of this trip leave
+    for a new scan to carry (#657, D3).
+
+    The newest earlier scan with a row for the photo decides (``created_at``,
+    then ``id``, as in :func:`_earlier_rejections`). Its row carries only when
+    it is ``proposed`` or ``failed`` with an asset; any other state, a
+    rejection included, carries nothing, and an older scan's row is not
+    looked at instead.
+    """
+    scans = sess.exec(
+        select(DBPhotoUpgradeScan.id)
+        .where(DBPhotoUpgradeScan.project_id == scan.project_id,
+               DBPhotoUpgradeScan.user_info_id == scan.user_info_id,
+               DBPhotoUpgradeScan.id != scan.id)
+        .order_by(DBPhotoUpgradeScan.created_at.desc(), DBPhotoUpgradeScan.id.desc())
+    ).all()
+    if not scans:
+        return {}
+    rank = {sid: i for i, sid in enumerate(scans)}
+    S = DBPhotoUpgradeSuggestion
+    rows = sess.exec(
+        select(S.scan_id, S.artifact_kind, S.artifact_id, S.photo_uuid, S.state,
+               S.asset_id, S.selected, S.confidence, S.score, S.chosen,
+               S.selected_by_person)
+        .where(S.scan_id.in_(scans))
+        .order_by(S.id)
+    ).all()
+    newest: Dict[str, tuple] = {}
+    for row in rows:
+        key = photo_key(row[1], row[2], row[3])
+        if key not in newest or rank[row[0]] < rank[newest[key][0]]:
+            newest[key] = row
+    return {key: _Earlier(asset_id, selected, confidence, score, chosen, by_person)
+            for key, (_, _, _, _, state, asset_id, selected, confidence, score, chosen,
+                      by_person) in newest.items()
+            if state in _CARRIED_STATES and asset_id is not None}
+
+
+def _carried_tick(earlier: _Earlier, confidence: Optional[str]) -> Tuple[bool, bool]:
+    """``(selected, selected_by_person)`` of a carried row whose confidence is
+    now *confidence* (#657, D3 "whose tick it is"): the person's own tick
+    stays theirs; a tick that was the matcher's default is the default again."""
+    if earlier.chosen or earlier.selected_by_person:
+        return earlier.selected, True
+    return confidence == HIGH, False
+
+
 def _edit_pairs(scan_id: int, edit: Callable[[set], None]) -> bool:
     """Apply *edit* to the scan's ``rejected_pairs_json`` by compare-and-set
     on the column's old value, retried, so concurrent edits all land. False
@@ -873,6 +938,14 @@ def _match(scan_id: int) -> Optional[Step]:
     #   no rejected row is made up for it. The asset cannot be proposed by
     #   this scan any more; the next scan offers it again, and so does
     #   "Choose another".
+    # Then the earlier review is read and carried (#657, D3-D5), on a pair the
+    # rejections leave allowed, so a tick or pick made during the match is
+    # either carried or lands on a scan this transaction deletes:
+    # * C1, a pick whose album photo is still listed: kept, over the match;
+    # * C2, a proposal whose album photo this scan could not read: kept;
+    # * C3, a proposal the match makes again: its tick kept.
+    # A carried tick stays the person's only when it was (D3); otherwise the
+    # row takes the matcher's default for its confidence.
     # The earlier scans are deleted last, only once this scan is ready (D8);
     # the condition is in the DELETE, so an apply started meanwhile keeps its
     # scan. If anything here fails, all of it rolls back and the scan fails,
@@ -892,6 +965,11 @@ def _match(scan_id: int) -> Optional[Step]:
                                     .where(DBPhotoUpgradeScan.id == scan_id)).first())
         sess.execute(update(DBPhotoUpgradeScan).where(DBPhotoUpgradeScan.id == scan_id)
                      .values(rejected_pairs_json=_dump_pairs(list(still_pairs) + own)))
+        barred = still_pairs | set(own)
+        earlier = _earlier_review(sess, scan)
+        listed = {row.asset_id: row for row in sess.exec(
+            select(DBPhotoUpgradeAsset).where(DBPhotoUpgradeAsset.scan_id == scan_id)).all()}
+        carried = {"C1": 0, "C2": 0, "C3": 0}
         for s in suggestions:
             cur = current[s.key]
             state, asset_id, confidence = s.state, s.asset_id, s.confidence
@@ -904,14 +982,44 @@ def _match(scan_id: int) -> Optional[Step]:
             elif state == PROPOSED and (s.key, asset_id) in late:
                 state, selected = "rejected", False
             asset = assets.get(asset_id) if asset_id else None
+            score = s.score if state != "rejected" else None
+            alternatives = list(s.alternatives)
+            chosen = by_person = False
+            # The carry tests the pair, never this row's state: a row made
+            # rejected above for another album photo still takes a carried
+            # pick or unread match (D4).
+            e = earlier.get(s.key)
+            rule = None
+            if e is not None and (s.key, e.asset_id) not in barred and e.asset_id in listed:
+                if e.chosen:
+                    rule, confidence = "C1", HIGH
+                    score = next((sc for a, sc in alternatives if a == e.asset_id),
+                                 s.score if s.asset_id == e.asset_id else None)
+                elif listed[e.asset_id].fetch_failed:
+                    rule, confidence, score = "C2", e.confidence, e.score
+                elif state == PROPOSED and asset_id == e.asset_id:
+                    rule = "C3"
+            if rule in ("C1", "C2"):
+                # The match's own proposal stays on offer beside the carried one.
+                if (s.state == PROPOSED and s.asset_id != e.asset_id
+                        and (s.key, s.asset_id) not in barred):
+                    alternatives.insert(0, (s.asset_id, s.score))
+                alternatives = [(a, sc) for a, sc in alternatives
+                                if a != e.asset_id][:MAX_ALTERNATIVES]
+                state, asset_id, asset = PROPOSED, e.asset_id, listed[e.asset_id]
+                chosen = rule == "C1"
+            if rule is not None:
+                selected, by_person = _carried_tick(e, confidence)
+                carried[rule] += 1
             sess.add(DBPhotoUpgradeSuggestion(
                 scan_id=scan_id, artifact_kind=cur.artifact.kind,
                 artifact_id=cur.artifact.id, photo_uuid=cur.uuid,
                 position=cur.position, date=normalise(cur.artifact.date),
                 state=state, confidence=confidence, selected=selected,
-                asset_id=asset_id, score=s.score if state != "rejected" else None,
+                chosen=chosen, selected_by_person=by_person,
+                asset_id=asset_id, score=score,
                 alternatives_json=json.dumps(
-                    [{"asset_id": a, "score": score} for a, score in s.alternatives]),
+                    [{"asset_id": a, "score": sc} for a, sc in alternatives]),
                 asset_bytes=asset.file_bytes if asset is not None else None,
                 asset_width=_original_size(asset)[0] if asset is not None else None,
                 asset_height=_original_size(asset)[1] if asset is not None else None,
@@ -932,6 +1040,10 @@ def _match(scan_id: int) -> Optional[Step]:
     if late or lifted:
         _log.info("Photo scan %s: %d rejections made and %d lifted during the match",
                   scan_id, len(late), len(lifted))
+    if earlier:
+        _log.info("Photo scan %s carried the earlier review: %d picks (C1), "
+                  "%d unread matches (C2), %d ticks on the same match (C3)",
+                  scan_id, carried["C1"], carried["C2"], carried["C3"])
     _log.info("Photo scan %s ready: %d suggestions, %d earlier scans deleted",
               scan_id, len(suggestions), gone)
     return None
