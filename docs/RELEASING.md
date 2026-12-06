@@ -33,7 +33,8 @@ The server reports `min_client_version` on `GET /api/version`, from the
 nobody). A build below it is stopped: the Android and iOS apps show an
 "Update required" screen, and the web app shows a reload bar that cannot be
 dismissed. The screen's button opens the app's store page: Google Play on
-Android (the Play Store app, else the web listing), the App Store on iOS (its
+Android (the Play Store app, else the web listing, with a second link to the
+APK on the latest GitHub release), the App Store on iOS (its
 page once `kAppStoreId` is set in `flutter_client/lib/src/core/brand.dart`, an
 App Store search for the app's name until then). Desktop builds get the latest
 GitHub release (#634).

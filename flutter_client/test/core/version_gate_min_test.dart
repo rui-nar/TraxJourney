@@ -103,6 +103,13 @@ void main() {
           'https://apps.apple.com/search?term=TraxJourney');
     });
 
+    test('the APK link is offered on Android only', () {
+      expect(apkUpdateUrl(TargetPlatform.android).toString(),
+          'https://github.com/rui-nar/TraxJourney/releases/latest');
+      expect(apkUpdateUrl(TargetPlatform.iOS), isNull);
+      expect(apkUpdateUrl(TargetPlatform.linux), isNull);
+    });
+
     test('desktop builds: the latest GitHub release', () {
       for (final platform in [
         TargetPlatform.linux,
@@ -160,9 +167,23 @@ void main() {
       await tester.pump();
       debugDefaultTargetPlatformOverride = null;
 
+      // Whether or not kAppStoreId is filled in yet (R1-1 of the #634 review).
       expect(launcher.launched, [updateUrls(TargetPlatform.iOS).first.toString()]);
-      expect(launcher.launched.single, startsWith('https://apps.apple.com/'),
+      expect(Uri.parse(launcher.launched.single).host, 'apps.apple.com',
           reason: 'never the GitHub release page, which iOS cannot install');
+      expect(find.text('Or download the APK'), findsNothing);
+    });
+
+    testWidgets('on Android the APK stays one tap away', (tester) async {
+      final launcher = installFakeUrlLauncher();
+      _stubApi('v1.2.0', '1.1.0');
+
+      await _pump(tester, client: 'v1.0.0', isWeb: false);
+      await tester.tap(find.text('Or download the APK'));
+      await tester.pump();
+
+      expect(launcher.launched,
+          ['https://github.com/rui-nar/TraxJourney/releases/latest']);
     });
 
     testWidgets('web below the minimum shows the bar over the app',

@@ -270,7 +270,9 @@ An install below the server's `MIN_CLIENT_VERSION` (docs/RELEASING.md) shows
 through `market://details?id=com.traxjourney.app`, or
 `https://play.google.com/store/apps/details?id=com.traxjourney.app` on a device
 without it. That includes sideloaded APKs: Play signs with the same key (PEPK,
-step 1), so its build installs over them (#634).
+step 1), so its build installs over them. Below the button, "Or download the
+APK" opens the latest GitHub release, for devices without Play and while Play
+only has the internal track (#634).
 
 ## Changing the icon
 

@@ -62,9 +62,19 @@ List<Uri> updateUrls(TargetPlatform platform,
         Uri.parse('https://apps.apple.com/app/id$appStoreId'),
       ];
     default:
-      return [Uri.parse('$kRepoUrl/releases/latest')];
+      return [_latestRelease];
   }
 }
+
+final Uri _latestRelease = Uri.parse('$kRepoUrl/releases/latest');
+
+/// A second, visible route on Android: the signed APK on the latest GitHub
+/// release, for installs that cannot use Play (a sideloaded APK on a device
+/// without it, or while Play only has the internal track; docs/ANDROID.md).
+/// Null elsewhere: iOS has no sideloading, and desktop already gets the
+/// release from [updateUrls].
+Uri? apkUpdateUrl(TargetPlatform platform) =>
+    platform == TargetPlatform.android ? _latestRelease : null;
 
 /// Opens the first of [urls] the device can open. `launchUrl` answers false,
 /// or throws, when no app takes the link (no Play Store, say).
@@ -263,6 +273,12 @@ class _UpdateRequiredScreen extends StatelessWidget {
                       _openFirst(updateUrls(defaultTargetPlatform)),
                   child: const Text('Get the update'),
                 ),
+                if (apkUpdateUrl(defaultTargetPlatform) case final apk?)
+                  TextButton(
+                    onPressed: () =>
+                        launchUrl(apk, mode: LaunchMode.externalApplication),
+                    child: const Text('Or download the APK'),
+                  ),
               ],
             ),
           ),
