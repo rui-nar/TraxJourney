@@ -1014,19 +1014,23 @@ def _benchmark_trip() -> Project:
     return Project(name="Two weeks in France & Italy", items=items, activities=activities)
 
 
-def _bench_render(size, out_path):
+def _bench_render(size, out_path, camera=None):
     """Render the benchmark trip and measure it. Runs in a fresh spawned
     process (see ``_bench_in_fresh_process``), so ``ru_maxrss`` is this
     render's own peak. Returns ms/frame, frames, plan stats, MP4 size, and the
-    peak RSS in MB of this process and of the largest child (ffmpeg)."""
+    peak RSS in MB of this process and of the largest child (ffmpeg). *camera*
+    None leaves the renderer's default mode."""
     import resource
+    mode = {} if camera is None else {"camera": camera}
     tl = build_timeline(build_legs(_benchmark_trip()), 60.0)
     start = time.perf_counter()
     out = render_timeline(tl, size, Path(out_path),
-                          title="Two weeks in France & Italy", tile_fetcher=_retina_tile)
+                          title="Two weeks in France & Italy", tile_fetcher=_retina_tile,
+                          **mode)
     elapsed = time.perf_counter() - start
-    frames = len(camera_path(tl, 30, size))
-    plan = plan_bands(camera_path(tl, 30, size), size)
+    shots = camera_path(tl, 30, size, *mode.values())
+    frames = len(shots)
+    plan = plan_bands(shots, size)
     return {
         "frames": frames, "ms": elapsed / frames * 1000,
         "sheets": len(plan.sheets), "tiles": plan.tiles,
@@ -1036,14 +1040,14 @@ def _bench_render(size, out_path):
     }
 
 
-def _bench_in_fresh_process(size, out_path):
+def _bench_in_fresh_process(size, out_path, camera=None):
     """``ru_maxrss`` is cumulative per process, so each benchmark renders in
     its own spawned process: its figure no longer depends on test order."""
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
     with ProcessPoolExecutor(max_workers=1,
                              mp_context=multiprocessing.get_context("spawn")) as pool:
-        return pool.submit(_bench_render, size, str(out_path)).result()
+        return pool.submit(_bench_render, size, str(out_path), camera).result()
 
 
 @pytest.mark.skipif(not os.environ.get("VIDEO_BENCH"), reason="manual benchmark: VIDEO_BENCH=1")
