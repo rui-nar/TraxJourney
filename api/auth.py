@@ -8,6 +8,8 @@ Routes:
     POST   /api/auth/apple/callback  — Apple's form_post, relayed to the Android app
     POST   /api/auth/verify-email    — confirm an address from an emailed token
     POST   /api/auth/resend-verification — reissue and resend that token
+    POST   /api/auth/forgot-password — e-mail a password-reset link
+    POST   /api/auth/reset-password  — set a new password from that link → JWT
     GET    /api/auth/me              — current user profile
     PUT    /api/auth/me              — update display name → refreshed JWT
     POST   /api/auth/change-password — change password (local accounts only)
@@ -25,11 +27,11 @@ from fastapi.responses import RedirectResponse
 from google.auth.transport import requests as google_requests
 from google.oauth2.id_token import verify_oauth2_token
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import select
 
-from src.auth import apple, session_epoch
+from src.auth import apple, password_reset, session_epoch
 from src.auth.email_verification import (
     consume_token,
     issue_token,
@@ -188,6 +190,17 @@ class VerifyEmailRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(description="Current password for verification")
     new_password: str = Field(description="New password to set")
+
+class ForgotPasswordRequest(BaseModel):
+    # A plain string, not validated as an address: a non-address must get the
+    # same 200 as an unknown one (#693, Decision 2). 320 characters is the
+    # longest valid address, and bounds the rate limiter's keys.
+    email: str = Field(max_length=320, description="The account's e-mail address")
+
+class ResetPasswordRequest(BaseModel):
+    # Issued tokens are 43 characters; the cap only bounds what is hashed.
+    token: str = Field(max_length=256, description="Reset token from the emailed link")
+    new_password: str = Field(min_length=1, description="New password to set")
 
 class AppOpenedRequest(BaseModel):
     session_state: Literal["resumed", "login_required"] = Field(
@@ -613,6 +626,121 @@ def resend_verification(
             send_verification_email, user_info.email, user_info.display_name,
             verification.token)
         return {"ok": True}
+
+
+_PASSWORDLESS_PROVIDERS = {"google": "Google", "apple": "Apple"}
+
+
+@router.post("/forgot-password", response_model=OkOut,
+             summary="E-mail a password-reset link")
+def forgot_password(
+    body: ForgotPasswordRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+):
+    """Send a reset link to a local account's address (#693).
+
+    Public, so it must not tell its caller which addresses are registered:
+    every outcome below, rate-limited included, answers the same 200, and
+    every e-mail is sent from a background task after the response. Each case
+    mails only the address that was entered:
+
+    - a local account whose login is that address gets the link;
+    - otherwise, a Google or Apple account with that address is told it has
+      no password;
+    - otherwise nothing is sent.
+
+    A disabled local account counts as no account.
+    """
+    ok = {"ok": True}
+    address = normalize_email(body.email)
+    # Without a peer address every request shares one key: stricter, never
+    # looser.
+    ip = request.client.host if request.client else "unknown"
+    if not password_reset.allow_request(ip, address):
+        return ok
+    if not is_valid_email(address):
+        _log.info("Password reset requested: no account")
+        return ok
+
+    with get_session() as sess:
+        local_user = sess.exec(
+            select(LocalUser).where(LocalUser.username == address)
+        ).first()
+        user_info = (
+            _user_info_for_local_id(sess, local_user.id)
+            if local_user is not None and local_user.enabled and local_user.password_hash
+            else None
+        )
+        # The link only works while the account carries the address it was
+        # sent to, so it is only sent when the profile's address is this one.
+        if user_info is not None and normalize_email(user_info.email) == address:
+            token = password_reset.issue(sess, user_info)
+            _log.info("Password reset requested: link issued for user %s", user_info.id)
+            background_tasks.add_task(
+                password_reset.send_reset_email, address, user_info.id, token)
+            return ok
+
+        passwordless = sess.exec(
+            select(UserInfo.id, UserInfo.auth_provider).where(
+                func.lower(UserInfo.email) == address,
+                UserInfo.auth_provider.in_(_PASSWORDLESS_PROVIDERS),
+            ).order_by(UserInfo.id)
+        ).all()
+        if passwordless:
+            providers = " or ".join(sorted(
+                {_PASSWORDLESS_PROVIDERS[p] for _, p in passwordless}))
+            user_id = passwordless[0][0]
+            _log.info("Password reset requested: passwordless notice for user %s", user_id)
+            background_tasks.add_task(
+                password_reset.send_no_password_email, address, user_id, providers)
+            return ok
+
+    _log.info("Password reset requested: no account")
+    return ok
+
+
+_RESET_LINK_INVALID = "This reset link is invalid or has expired. Ask for a new one."
+
+
+@router.post("/reset-password", response_model=TokenResponse,
+             summary="Set a new password from a reset link")
+def reset_password(body: ResetPasswordRequest):
+    """Spend a reset token: set the password, end every other session, and
+    sign this device in (#693, Decision 7).
+
+    The token proves the inbox it was sent to, so the address is marked
+    verified too: ``consume`` only returns an account that still carries it.
+    """
+    invalid = HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=_RESET_LINK_INVALID)
+    with get_session() as sess:
+        user_info = password_reset.consume(sess, body.token)
+        if user_info is None:
+            raise invalid
+        # Deleted first, so of two requests spending one token only one gets
+        # past here.
+        if not password_reset.claim(sess, body.token):
+            sess.rollback()
+            raise invalid
+        local_user = (sess.get(LocalUser, user_info.local_auth_id)
+                      if user_info.local_auth_id is not None else None)
+        # A disabled account must not get a session this way: login refuses it.
+        if local_user is None or not local_user.password_hash or not local_user.enabled:
+            sess.commit()  # the token is spent either way
+            raise invalid
+        local_user.password_hash = LocalUser.hash_password(body.new_password)
+        local_user.password_change_required = False
+        sess.add(local_user)
+        user_info.email_verified = True
+        sess.add(user_info)
+        # Ends every other session, in the same transaction as the new hash.
+        epoch = session_epoch.bump(sess, user_info)
+        sess.commit()
+        session_epoch.remember(user_info.id, epoch)
+        sess.refresh(user_info)
+        _log.info("Password reset completed for user %s", user_info.id)
+        return _token_response(user_info)
 
 
 @router.get("/me", summary="Get current user profile")
