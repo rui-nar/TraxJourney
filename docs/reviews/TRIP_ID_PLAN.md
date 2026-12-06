@@ -231,3 +231,23 @@ No findings.
 - Outcome: —
 
 Table approved as presented (owner, 2026-12-06).
+
+## Integrated review, round 1 — 2026-12-06, reviewed at a4d7b4e5 (feat/681-trip-id against origin/main)
+
+### I1-1 — A trip that answers 404 still opens from the device's cached copy, so the D11 redirect and the last-opened clear never run on a device that has opened it before
+- Trigger: an owner opens a trip on their phone, deletes it (here or from the web), or a companion is removed, then the app is relaunched → the root redirect goes to /view?trip=<id>, /meta answers 404, load() falls back to the cached /meta (project_notifier.dart:1332-1340), the trip opens as an "offline" copy instead of the trip list with "This trip is no longer available", and last-opened is saved again so every launch lands there
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/shared, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: —
+
+### I1-2 — Migrations d7f2a4c9e1b6 and e3b9c4d8a2f1 cannot be re-run after an interrupted first run, unlike f4c8a2e6d1b9 next to them
+- Trigger: the API container is killed or restarted while startup runs `alembic upgrade head` → the next start fails with "duplicate column name: public_id" (or "table _alembic_tmp_routejob already exists") and the API does not start until the database is repaired by hand
+- Scores: trigger=plausible, impact=degraded-ux (triager corrected from wrong-visible), detect=logged, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: any environment fails `alembic upgrade head` in d7f2a4c9e1b6 or e3b9c4d8a2f1 with either error; or before the validation deploy, if the API container can be restarted while startup migrations run
+- Guard: —
+- Override: —
+- Outcome: —
