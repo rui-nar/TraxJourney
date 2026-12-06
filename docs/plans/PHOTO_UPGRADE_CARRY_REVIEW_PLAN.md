@@ -86,13 +86,13 @@ the earlier review.
     too, so an unreject is covered.
   - **Bulk `all`, true** on the rows it ticks: the person ticked rows the
     matcher left unticked.
-  - **Bulk `failed` leaves it, and the tick, alone.** "Retry failed" moves
-    failed rows back to `proposed` and clears their error; it writes neither
-    `selected` nor `selected_by_person`. A failed row is still ticked from
-    before the apply (the apply never unticks) unless the person unticked
-    it since, with "Clear" or a row untick, which flagged it; retrying keeps
-    that untick instead of re-ticking a row the person cleared
-    (orchestrator default, owner to confirm; reviews U1-R1-1, U1-R2-1).
+  - **Bulk `failed`, false** on the rows it puts back. "Retry failed" moves
+    failed rows back to `proposed`, ticked, as it always has (#33; the
+    client says so). Those ticks are the retry's, not a per-row call, so
+    they read as the matcher's default: a later rescan gives each such row
+    the new scan's default tick. That can only drop a tick the person made
+    before the apply, never keep one they did not make (reviews U1-R1-1,
+    U1-R2-1).
   - **Bulk `none`, true** on every `proposed` row of the scan, ticked or
     not: after "Clear selection" nothing should come back ticked by itself.
     Its `update` widens from `selected == True` to every `proposed` row; the
@@ -238,8 +238,8 @@ delivery does not wait on it.
      list says: true in every PATCH that changes a row (tick, untick, pick,
      reject, unreject); in the bulk select route
      (`select_photo_upgrade_suggestions`, l. 735–770), true for `all` and
-     `none` (widen `none` to every `proposed` row), false for `confident`;
-     `failed` writes neither the flag nor `selected`.
+     `none` (widen `none` to every `proposed` row), false for `confident`
+     and `failed` on the rows they tick.
   5. Tests:
      - A PATCH with a new `asset_id` sets `chosen`. A tick, a reject, an
        unreject, or choosing back the same rejected asset does not set it on
