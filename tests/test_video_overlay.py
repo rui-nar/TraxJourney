@@ -9,6 +9,7 @@ The overview timing runs only with ``VIDEO_BENCH=1``::
 from __future__ import annotations
 
 import ast
+import itertools
 import math
 import os
 import sys
@@ -34,7 +35,7 @@ from src.video.legs import build_legs
 from src.video.options import VideoOptions, timeline_for_options
 from src.video.overlay import ICON_DIR, MODE_COLORS, Overlay
 from src.video.renderer import FrameRenderer
-from src.video.timeline import build_timeline
+from src.video.timeline import FrameState, Timeline, build_timeline
 from tests.test_video_per_day import _activity as _per_day_activity
 from tests.test_video_per_day import _project as _per_day_project
 from tests.test_video_per_day import _thirty_days
@@ -532,11 +533,110 @@ def test_the_hud_avoids_the_faded_trip_when_a_corner_is_free_of_both():
     assert _hidden(ov) == []
 
 
-@pytest.mark.parametrize("size,d", [((1920, 1080), 40), ((1280, 720), 27), ((320, 180), 7)])
-def test_the_marker_is_3_75_percent_of_the_frame_height(size, d):
-    """Half the 7.5 % it was before 2026-12-04 (owner): the disc's diameter,
+@pytest.mark.parametrize("size,d", [((1920, 1080), 40), ((1280, 720), 27), ((320, 180), 7),
+                                    ((1080, 1920), 40), ((720, 1280), 27), ((180, 320), 7)])
+def test_the_marker_is_3_75_percent_of_the_frame_short_side(size, d):
+    """Half the 7.5 % it was before 2026-12-04 (owner), of the short side: the disc's diameter,
     and a sprite (halo included) no wider than 1.45 times it."""
     ov = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), size, "Trip")
     assert ov.marker_d == d
     sprite = overlay_module._marker("ride", ov.marker_d)
     assert sprite.width == sprite.height <= round(d * 1.45) + 1
+
+
+# ── portrait frames (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U2: D3, D4) ─────
+
+_TWINS = [((720, 1280), (1280, 720)), ((1080, 1920), (1920, 1080))]
+_PORTRAIT = [p for p, _ in _TWINS]
+
+
+def _widest_state(ov: Overlay) -> FrameState:
+    """A clip frame with the widest realistic HUD: a three-digit day, the
+    widest month name, a four-digit speed, every mode's counter at five
+    digits."""
+    stack = ov.hud
+    month = max(range(12), key=lambda i: overlay_module._text_width(f"28 {overlay_module._MONTHS[i]}", stack))
+    return FrameState(
+        kind="clip", t=1.0, clip_index=0, sub_index=0, leg_index=0, lon=0.0, lat=0.0,
+        heading=0.0, mode="ride", speed_kmh=1234.0,
+        km_by_mode={m: 12345.0 for m in MODE_COLORS}, date=date(2026, month + 1, 28), day=365)
+
+
+def _all_modes(size):
+    ov = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), size, "Trip")
+    ov.modes = list(MODE_COLORS)
+    return ov
+
+
+def _panel_rects(ov: Overlay, corners):
+    rows = ov._hud_rows(_widest_state(ov))
+    return {role: ov._panel_rect(corners[role], *ov._panel_size(rows[role])[:2])
+            for role in rows}
+
+
+def _overlaps(a, b) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+@pytest.mark.parametrize("portrait,wide", _TWINS)
+def test_a_portrait_frame_draws_at_the_size_of_its_wide_twin(portrait, wide):
+    p = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), portrait, "Trip")
+    w = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), wide, "Trip")
+    for name in ("faint_w", "line_w", "casing_w", "marker_d", "margin", "hud_px"):
+        assert getattr(p, name) == getattr(w, name), name
+    assert p.hud.size_px == w.hud.size_px
+    assert p.hud_small.size_px == w.hud_small.size_px
+
+
+@pytest.mark.parametrize("size", [s for pair in _TWINS for s in pair])
+@pytest.mark.parametrize("layout", ["default"] + [
+    "".join(p) for p in itertools.permutations(("tl", "bl", "br", "tr"), 3)])
+def test_the_widest_hud_keeps_inside_the_content_rectangle_and_apart(size, layout):
+    ov = _all_modes(size)
+    corners = (overlay_module._DEFAULT_HUD if layout == "default"
+               else [layout[i:i + 2] for i in (0, 2, 4)])
+    rects = _panel_rects(ov, dict(zip(overlay_module._HUD_ROLES, corners)))
+    left, top, right, bottom = ov.content_rect()
+    for role, r in rects.items():
+        assert left <= r[0] and r[2] <= right and top <= r[1] and r[3] <= bottom, role
+    for a, b in itertools.combinations(rects, 2):
+        assert not _overlaps(rects[a], rects[b]), (a, b)
+
+
+@pytest.mark.parametrize("size", _PORTRAIT)
+def test_portrait_panels_avoid_the_feed_safe_area(size):
+    w, h = size
+    ov = _all_modes(size)
+    for corners in itertools.permutations(("tl", "bl", "br", "tr"), 3):
+        rects = _panel_rects(ov, dict(zip(overlay_module._HUD_ROLES, corners)))
+        for role, r in rects.items():
+            assert r[1] >= 0.10 * h and r[3] <= 0.80 * h, (corners, role)
+            if corners[overlay_module._HUD_ROLES.index(role)] == "br":
+                assert r[2] <= 0.88 * w, (corners, role)
+
+
+@pytest.mark.parametrize("size", [(1280, 720), (1920, 1080), (320, 180)])
+def test_a_wide_frame_has_no_safe_area(size):
+    w, h = size
+    ov = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), size, "Trip")
+    m = ov.margin
+    assert ov.content_rect() == (m, m, w - m, h - m)
+    assert ov._panel_rect("tl", 50, 20) == (m, m, m + 50, m + 20)
+    assert ov._panel_rect("br", 50, 20) == (w - m - 50, h - m - 20, w - m, h - m)
+
+
+@pytest.mark.parametrize("size", [s for pair in _TWINS for s in pair])
+def test_the_widest_cards_keep_inside_the_content_rectangle(size, monkeypatch):
+    long_title = "A very long trip title of exactly sixty characters, no less!"[:60]
+    assert len(long_title) == 60
+    monkeypatch.setattr(overlay_module, "_date_range", lambda tl: long_title)
+    monkeypatch.setattr(Timeline, "km_totals", property(
+        lambda self: {m: 12345678.0 for m in MODE_COLORS}))
+    w, h = size
+    ov = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), size, long_title)
+    ov.modes = list(MODE_COLORS)
+    for card in (ov._title_card(long_title), ov._end_card(long_title)):
+        left, top, right, bottom = card.rgb.getbbox()
+        assert left >= (w - 0.85 * w) / 2 - 1 and right <= (w + 0.85 * w) / 2 + 1
+        c_left, c_top, c_right, c_bottom = ov.content_rect()
+        assert top >= c_top - 1 and bottom <= c_bottom + 1
