@@ -207,7 +207,8 @@ class _Env:
 
     def row(self, scan_id, artifact_id=1, photo_uuid=None, position=0, asset_id="asset-1", *,
             kind="memory", date=_DAY, state="proposed", confidence="high", selected=True,
-            asset_bytes=None, current_bytes=None, applied_uuid=None, alternatives=()) -> int:
+            asset_bytes=None, current_bytes=None, applied_uuid=None, alternatives=(),
+            chosen=False, selected_by_person=False) -> int:
         with Session(self.engine) as sess:
             row = DBPhotoUpgradeSuggestion(
                 scan_id=scan_id, artifact_kind=kind, artifact_id=artifact_id,
@@ -215,7 +216,8 @@ class _Env:
                 state=state, confidence=confidence, selected=selected, asset_id=asset_id,
                 score=0, asset_mime="image/jpeg", asset_bytes=asset_bytes,
                 current_bytes=current_bytes, applied_uuid=applied_uuid,
-                alternatives_json=json.dumps(list(alternatives)))
+                alternatives_json=json.dumps(list(alternatives)),
+                chosen=chosen, selected_by_person=selected_by_person)
             sess.add(row)
             sess.commit()
             return row.id
@@ -727,6 +729,79 @@ def test_patch_on_an_applied_row_whose_photo_is_gone_is_409(env):
     assert env.sugg(row).state == "applied"
 
 
+# ── Who chose the asset and the tick (#657, D2) ───────────────────────────────
+
+def test_choosing_another_asset_marks_the_row_chosen(env):
+    scan = env.scan()
+    row = env.row(scan, asset_id="asset-1")
+    env.asset(scan, "asset-2")
+    assert env.sugg(row).chosen is False
+
+    assert _patch(env, scan, row, asset_id="asset-2", selected=False).status_code == 200
+    got = env.sugg(row)
+    assert (got.asset_id, got.chosen, got.selected) == ("asset-2", True, False)
+
+    # Nothing sets it back: a tick or a reject keeps the pick recorded.
+    assert _patch(env, scan, row, selected=True).status_code == 200
+    assert env.sugg(row).chosen is True
+    assert _patch(env, scan, row, rejected=True).status_code == 200
+    assert env.sugg(row).chosen is True
+
+
+def test_choosing_another_asset_for_an_applied_row_marks_it_chosen(env):
+    mid, uuids = env.memory(1)
+    scan = env.scan()
+    row = env.row(scan, mid, str(uuid_lib.uuid4()), state="applied", applied_uuid=uuids[0])
+    env.asset(scan, "asset-2")
+    assert _patch(env, scan, row, asset_id="asset-2").status_code == 200
+    got = env.sugg(row)
+    assert (got.state, got.asset_id, got.chosen) == ("proposed", "asset-2", True)
+
+
+def test_a_tick_a_reject_or_an_unreject_does_not_mark_the_row_chosen(env):
+    scan = env.scan()
+    ticked = env.row(scan, position=0, selected=False)
+    rejected = env.row(scan, position=1)
+    chosen_back = env.row(scan, position=2)
+    failed = env.row(scan, position=3, state="failed")
+
+    assert _patch(env, scan, ticked, selected=True).status_code == 200
+    assert _patch(env, scan, rejected, rejected=True).status_code == 200
+    assert env.sugg(rejected).chosen is False
+    assert _patch(env, scan, rejected, rejected=False).status_code == 200
+    # Choosing back the very asset the row turned down is an unreject, not a pick.
+    assert _patch(env, scan, chosen_back, rejected=True).status_code == 200
+    assert _patch(env, scan, chosen_back, asset_id="asset-1").status_code == 200
+    assert env.sugg(chosen_back).state == "proposed"
+    # Neither is choosing a failed row's own asset again.
+    assert _patch(env, scan, failed, asset_id="asset-1").status_code == 200
+    assert env.sugg(failed).state == "proposed"
+
+    assert [env.sugg(r).chosen for r in (ticked, rejected, chosen_back, failed)] == [
+        False, False, False, False]
+
+
+@pytest.mark.parametrize("body, start", [
+    ({"selected": True}, {"selected": False}),
+    ({"selected": False}, {"selected": True}),
+    ({"asset_id": "asset-2"}, {}),
+    ({"rejected": True}, {}),
+    ({"rejected": False}, {"state": "rejected", "selected": False}),
+    ({"asset_id": "asset-1"}, {"state": "rejected", "selected": False}),
+    ({"selected": True}, {"state": "failed"}),
+    # A tick the person restates is theirs too, though the row does not move.
+    ({"selected": True}, {"selected": True}),
+])
+def test_every_patch_records_the_tick_as_the_persons(env, body, start):
+    scan = env.scan()
+    row = env.row(scan, asset_id="asset-1", **start)
+    env.asset(scan, "asset-2")
+    assert env.sugg(row).selected_by_person is False
+
+    assert _patch(env, scan, row, **body).status_code == 200
+    assert env.sugg(row).selected_by_person is True
+
+
 # ── An applied row chosen again, applied end to end (U11-R1-4) ────────────────
 
 @pytest.fixture
@@ -986,6 +1061,74 @@ def test_select_failed_with_no_failed_rows_changes_nothing(env):
 
     assert resp.status_code == 200 and resp.json()["selected"] == 0
     assert [(env.sugg(r).state, env.sugg(r).selected) for r in rows] == before
+
+
+def _by_person(env, rows) -> list:
+    return [env.sugg(r).selected_by_person for r in rows]
+
+
+def test_select_all_proposed_records_the_ticks_as_the_persons(env):
+    scan = env.scan()
+    rows = [env.row(scan, position=0, confidence="high", selected=True),
+            env.row(scan, position=1, confidence="low", selected=False),
+            env.row(scan, position=2, state="rejected", selected=False),
+            env.row(scan, position=3, state="no_match", asset_id=None, selected=False)]
+    resp = env.client.post(f"/api/photo-upgrade/scans/{scan}/select",
+                           json={"which": "all_proposed"})
+    assert resp.status_code == 200
+    assert _by_person(env, rows) == [True, True, False, False]
+
+
+def test_select_failed_marks_retried_ticks_as_the_default(env):
+    """"Retry failed" re-ticks rows, but it is not the person's choice of
+    them: the retried ticks count as the matcher's default (#657, D2)."""
+    scan, _, rows = _retry_scene(env)
+    retried_unticked, too_large = rows[1], rows[4]
+    with Session(env.engine) as sess:
+        for r, selected in ((retried_unticked, False), (too_large, False)):
+            s = sess.get(DBPhotoUpgradeSuggestion, r)
+            s.selected = selected
+            s.selected_by_person = True
+            sess.add(s)
+        sess.commit()
+
+    resp = env.client.post(f"/api/photo-upgrade/scans/{scan}/select", json={"which": "failed"})
+
+    assert resp.status_code == 200
+    got = env.sugg(retried_unticked)
+    assert (got.state, got.selected, got.selected_by_person) == ("proposed", True, False)
+    assert [env.sugg(r).selected for r in rows[:4]] == [True] * 4
+    assert _by_person(env, rows[:4]) == [False] * 4
+    kept = env.sugg(too_large)
+    assert (kept.state, kept.selected, kept.selected_by_person) == ("failed", False, True)
+
+
+def test_select_none_records_every_proposed_rows_untick_as_the_persons(env):
+    """After "Clear selection" nothing should come back ticked by itself, so
+    the rows already unticked are the person's call too."""
+    scan = env.scan()
+    rows = [env.row(scan, position=0, confidence="high", selected=True),
+            env.row(scan, position=1, confidence="low", selected=False),
+            env.row(scan, position=2, state="rejected", selected=False),
+            env.row(scan, position=3, state="no_match", asset_id=None, selected=False)]
+    resp = env.client.post(f"/api/photo-upgrade/scans/{scan}/select", json={"which": "none"})
+    assert resp.status_code == 200 and resp.json()["selected"] == 0
+    assert [env.sugg(r).selected for r in rows] == [False] * 4
+    assert _by_person(env, rows) == [True, True, False, False]
+
+
+def test_select_confident_restates_the_default_and_leaves_hand_ticks_alone(env):
+    scan = env.scan()
+    high = env.row(scan, position=0, confidence="high", selected=False,
+                   selected_by_person=True)
+    picked_low = env.row(scan, position=1, confidence="low", selected=True,
+                         selected_by_person=True)
+    low = env.row(scan, position=2, confidence="low", selected=False)
+    resp = env.client.post(f"/api/photo-upgrade/scans/{scan}/select",
+                           json={"which": "confident"})
+    assert resp.status_code == 200
+    assert [env.sugg(r).selected for r in (high, picked_low, low)] == [True, True, False]
+    assert _by_person(env, (high, picked_low, low)) == [False, True, False]
 
 
 # ── candidates ────────────────────────────────────────────────────────────────

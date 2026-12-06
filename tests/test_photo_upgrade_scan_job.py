@@ -2053,3 +2053,515 @@ def test_a_failed_delete_of_earlier_scans_rolls_the_match_back(env, broker, monk
     (row,) = env.suggestions(third)
     assert row.state == "proposed" and row.asset_id != rejected
     assert (key, rejected) in _pairs(env, third)
+
+
+# ── The earlier review carried into a new scan (#657) ─────────────────────────
+
+def _row(env, scan_id, photo_uuid) -> DBPhotoUpgradeSuggestion:
+    with Session(env.engine) as sess:
+        return sess.exec(select(DBPhotoUpgradeSuggestion).where(
+            DBPhotoUpgradeSuggestion.scan_id == scan_id,
+            DBPhotoUpgradeSuggestion.photo_uuid == photo_uuid)).one()
+
+
+def _patch(env, scan_id, photo_uuid, **body) -> None:
+    """What the review's PATCH does to the row, through the API's own code."""
+    from api.photo_upgrade import SuggestionPatch, update_photo_upgrade_suggestion
+    update_photo_upgrade_suggestion(scan_id, _row(env, scan_id, photo_uuid).id,
+                                    SuggestionPatch(**body), {"sub": str(env.owner)})
+
+
+def _bulk(env, scan_id, which) -> None:
+    """What the review's bulk select does, through the API's own code."""
+    from api.photo_upgrade import SelectRequest, select_photo_upgrade_suggestions
+    select_photo_upgrade_suggestions(scan_id, SelectRequest(which=which),
+                                     {"sub": str(env.owner)})
+
+
+def _keep(env, scan_id) -> None:
+    """An apply running on the scan: the next ready scan keeps it (D8)."""
+    with Session(env.engine) as sess:
+        row = sess.get(DBPhotoUpgradeScan, scan_id)
+        row.apply_status = "running"
+        sess.add(row)
+        sess.commit()
+
+
+def _tick(row) -> tuple:
+    return (row.state, row.asset_id, row.confidence, row.selected, row.selected_by_person)
+
+
+def _twins(env, seed, *, twin_read: bool) -> str:
+    """A trip photo and two album frames of it, "a<seed>" and its burst twin
+    "b<seed>"; the match proposes "a<seed>", ``low`` while the twin is read
+    and ``high`` while it is not. The photo's uuid."""
+    _, (uuid,) = env.memory([seed])
+    env.immich.add(f"a{seed}", _album_thumb(seed))
+    env.immich.add(f"b{seed}", _album_thumb(seed))
+    _twin_read(env, seed, twin_read)
+    return uuid
+
+
+def _twin_read(env, seed, read: bool) -> None:
+    env.immich.thumbs[f"b{seed}"] = _album_thumb(seed) if read else ImmichRejected(404)
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_a_pick_survives_a_rescan(env, broker, caplog, ticked):
+    """C1: the person's "Choose another" stays, ticked or not as it was, over
+    what the match proposes; the match's proposal stays on offer."""
+    caplog.set_level(logging.INFO, logger=scan_job._log.name)
+    _, (uuid,) = env.memory([150])
+    env.immich.add("a150", _album_thumb(150))
+    env.immich.add("other", _album_thumb(50), file_size=7_000_000, width=4000, height=3000)
+    first = _scan_once(env, broker)
+    assert _row(env, first, uuid).asset_id == "a150"
+    _patch(env, first, uuid, asset_id="other", selected=ticked)
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "other", "high", ticked, True)
+    assert row.chosen
+    assert (row.asset_bytes, row.asset_width, row.asset_height, row.asset_mime) == (
+        7_000_000, 4000, 3000, "image/jpeg")
+    assert "a150" in [a["asset_id"] for a in json.loads(row.alternatives_json)]
+    assert (f"Photo scan {second} carried the earlier review: 1 picks (C1), "
+            f"0 unread matches (C2), 0 ticks on the same match (C3)") in [
+        r.getMessage() for r in caplog.records]
+
+
+def test_a_pick_of_a_photo_gone_from_the_album_is_not_carried(env, broker):
+    _, (uuid,) = env.memory([151])
+    env.immich.add("a151", _album_thumb(151))
+    env.immich.add("other", _album_thumb(51))
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, asset_id="other", selected=False)
+    env.immich.assets = [a for a in env.immich.assets if a.id != "other"]
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "a151", "high", True, False)
+    assert not row.chosen
+
+
+def test_a_pick_rejected_on_a_later_scan_is_not_carried(env, broker):
+    """The scan holding the pick is kept (its apply runs); the next scan
+    carries the pick, the person turns it down there, and the scan after
+    neither carries the older pick nor proposes it."""
+    mid, (uuid,) = env.memory([152])
+    env.immich.add("a152", _album_thumb(152))
+    env.immich.add("other", _album_thumb(52))
+    key = scan_job.photo_key("memory", mid, uuid)
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, asset_id="other")
+    _keep(env, first)
+    second = _scan_once(env, broker)
+    assert (_row(env, second, uuid).asset_id, _row(env, second, uuid).chosen) == ("other", True)
+    _patch(env, second, uuid, rejected=True)
+
+    third = _scan_once(env, broker)
+
+    assert env.get(first) is not None
+    row = _row(env, third, uuid)
+    assert (row.state, row.asset_id, row.chosen) == ("proposed", "a152", False)
+    assert (key, "other") in _pairs(env, third)
+
+
+@pytest.mark.parametrize("untick, expected",
+                         [(False, ("low", False, False)), (True, ("low", False, True))],
+                         ids=["untouched", "unticked"])
+def test_a_match_the_rescan_could_not_read_is_carried(env, broker, untick, expected):
+    """C2, the #657 scenario: Immich fails on the matched album photo during
+    the rescan. The row keeps the earlier match instead of reading "No match";
+    it is always ``low`` (I3-1, I4-1); the person's own untick stays theirs,
+    a default tick does not survive."""
+    _, (uuid,) = env.memory([160])
+    env.immich.add("a160", _album_thumb(160))
+    env.immich.add("ok", _album_thumb(99))
+    first = _scan_once(env, broker)
+    first_row = _row(env, first, uuid)
+    assert _tick(first_row) == ("proposed", "a160", "high", True, False)
+    if untick:
+        _patch(env, first, uuid, selected=False)
+    env.immich.thumbs["a160"] = ImmichRejected(500)
+
+    second = _scan_once(env, broker)
+
+    assert _unreadable_photos(env, second) == 1
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "a160") + expected
+    assert not row.chosen
+    assert (row.score, row.asset_bytes, row.asset_mime) == (
+        first_row.score, 5_000_000, "image/jpeg")
+    assert env.get(first) is None
+
+
+def test_a_pick_after_a_rejection_survives_a_rescan(env, broker):
+    """R1-1: the person turns down A', picks B on that row, and rescans; the
+    match finds nothing but A'. The row is B, not "You turned this one down"."""
+    mid, (uuid,) = env.memory([170])
+    env.immich.add("a170", _album_thumb(170))
+    env.immich.add("b170", _album_thumb(53))
+    key = scan_job.photo_key("memory", mid, uuid)
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, rejected=True)
+    _patch(env, first, uuid, asset_id="b170")
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "b170", "high", True, True)
+    assert row.chosen
+    assert (key, "a170") in _pairs(env, second)
+
+
+def _alternatives(row) -> list:
+    return [a["asset_id"] for a in json.loads(row.alternatives_json)]
+
+
+def test_an_unread_untouched_match_gives_way_to_a_rival_the_rescan_read(env, broker):
+    """I1-1: A was ``high`` and ticked by default; the rescan cannot read A but
+    reads B and proposes it. A is carried ``low`` and unticked, B on offer first."""
+    uuid = _twins(env, 200, twin_read=False)
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a200", "high", True, False)
+    env.immich.thumbs["a200"] = ImmichRejected(500)
+    _twin_read(env, 200, True)
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "a200", "low", False, False)
+    assert _alternatives(row)[0] == "b200"
+    assert not row.chosen
+
+
+def test_an_unread_ticked_match_keeps_the_persons_tick_against_a_rival(env, broker):
+    """I1-1, I4-1: the person ticked A themselves, so the rival does not change
+    the tick; the confidence is ``low`` all the same."""
+    uuid = _twins(env, 201, twin_read=False)
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, selected=True)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a201", "high", True, True)
+    env.immich.thumbs["a201"] = ImmichRejected(500)
+    _twin_read(env, 201, True)
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "a201", "low", True, True)
+    assert _alternatives(row)[0] == "b201"
+
+
+def test_an_unticked_unread_match_is_not_reticked_by_select_all_confident(env, broker):
+    """I4-1: the person unticks a ``high`` A; the rescan cannot read A. The row
+    is ``low`` and stays unticked, so "Select all confident" leaves it alone."""
+    uuid = _twins(env, 205, twin_read=False)
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, selected=False)
+    env.immich.thumbs["a205"] = ImmichRejected(500)
+    _twin_read(env, 205, True)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a205", "low", False, True)
+    _bulk(env, second, "confident")
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a205", "low", False, True)
+
+
+def test_an_unread_pick_still_wins_over_a_rival_the_rescan_read(env, broker):
+    """I1-1 sanity: C1 is unchanged, the pick stays ``high`` and as ticked."""
+    _, (uuid,) = env.memory([202])
+    env.immich.add("a202", _album_thumb(202))
+    env.immich.add("other", _album_thumb(52))
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, asset_id="other", selected=True)
+    env.immich.thumbs["other"] = ImmichRejected(500)
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "other", "high", True, True)
+    assert row.chosen
+    assert _alternatives(row)[0] == "a202"
+
+
+def test_an_unread_match_gives_way_to_a_rival_the_person_rejected_earlier(env, broker):
+    """I2-1: scan 1 proposes B and the person turns it down; scan 2 cannot read
+    B and proposes A ``high``; scan 3 cannot read A and reads B, which is
+    rejected so the match is "no match". A is ``low`` and unticked, B not offered."""
+    uuid = _twins(env, 203, twin_read=True)
+    env.immich.thumbs["a203"] = ImmichRejected(404)
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "b203", "high", True, False)
+    _patch(env, first, uuid, rejected=True)
+    _twin_read(env, 203, False)
+    env.immich.thumbs["a203"] = _album_thumb(203)
+    second = _scan_once(env, broker)
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a203", "high", True, False)
+    env.immich.thumbs["a203"] = ImmichRejected(404)
+    _twin_read(env, 203, True)
+
+    third = _scan_once(env, broker)
+
+    row = _row(env, third, uuid)
+    assert _tick(row) == ("proposed", "a203", "low", False, False)
+    assert "b203" not in _alternatives(row)
+
+
+def test_an_unread_match_gives_way_to_a_rival_rated_already_original(env, broker):
+    """I2-1: the rival the rescan read has no more pixels than the trip photo."""
+    _, (uuid,) = env.memory([204])      # stored at 400x300
+    env.immich.add("a204", _album_thumb(204))
+    env.immich.add("b204", _album_thumb(204), width=400, height=300)
+    env.immich.thumbs["b204"] = ImmichRejected(404)
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a204", "high", True, False)
+    env.immich.thumbs["a204"] = ImmichRejected(404)
+    env.immich.thumbs["b204"] = _album_thumb(204)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a204", "low", False, False)
+
+
+def test_an_unread_match_gives_way_to_a_rival_rejected_during_the_match(
+        env, broker, monkeypatch):
+    """I2-1: the rival is proposed by the match and rejected while it runs."""
+    uuid = _twins(env, 205, twin_read=False)
+    first = _scan_once(env, broker)
+    row = _row(env, first, uuid)
+    assert _tick(row) == ("proposed", "a205", "high", True, False)
+    key = scan_job.photo_key("memory", row.artifact_id, uuid)
+    env.immich.thumbs["a205"] = ImmichRejected(404)
+    _twin_read(env, 205, True)
+    real_match = scan_job.match
+
+    def match_then_the_user_rejects(*args, **kwargs):
+        result = real_match(*args, **kwargs)
+        scan_job.record_rejection(first, key, "b205")
+        return result
+
+    monkeypatch.setattr(scan_job, "match", match_then_the_user_rejects)
+    second = _scan_once(env, broker)
+
+    assert (key, "b205") in _pairs(env, second)
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a205", "low", False, False)
+
+
+def test_an_unread_match_after_a_rejection_is_carried(env, broker):
+    """R1-1: A' rejected on scan 1, scan 2 proposes its twin A, scan 3 cannot
+    read A. The row keeps A, not the rejection of A'."""
+    uuid = _twins(env, 175, twin_read=True)
+    first = _scan_once(env, broker)
+    assert _row(env, first, uuid).asset_id == "a175"
+    _patch(env, first, uuid, rejected=True)
+    second = _scan_once(env, broker)
+    assert _tick(_row(env, second, uuid)) == ("proposed", "b175", "low", False, False)
+    env.immich.thumbs["b175"] = ImmichRejected(404)
+
+    third = _scan_once(env, broker)
+
+    assert _tick(_row(env, third, uuid)) == ("proposed", "b175", "low", False, False)
+
+
+def _near_thumb(seed: int, changed: int, size=(332, 249)) -> bytes:
+    """The album frame of ``_pattern(seed)`` with *changed* of its 48 blocks
+    redrawn: a near-twin whose score against the trip photo is over MAX_SCORE
+    (8 blocks give about 17) yet within AMBIGUITY_MARGIN of a proposal."""
+    rnd = random.Random(seed)
+    cells = [tuple(rnd.randrange(256) for _ in range(3)) for _ in range(48)]
+    redraw = random.Random(seed + 1000)
+    for i in redraw.sample(range(48), changed):
+        cells[i] = tuple(redraw.randrange(256) for _ in range(3))
+    small = Image.new("RGB", (8, 6))
+    small.putdata(cells)
+    return _encode(small.resize(size, Image.NEAREST), "WEBP")
+
+
+def test_an_unread_untouched_match_is_low_whatever_the_rescan_read(env, broker):
+    """I3-1: the rescan reads a near-twin scoring just over MAX_SCORE, which
+    the match names nowhere (no match, no asset). A is still carried ``low``
+    and unticked, never ``high`` on a default tick."""
+    _, (uuid,) = env.memory([300])
+    env.immich.add("a300", _album_thumb(300))
+    env.immich.add("b300", _near_thumb(300, 8))
+    env.immich.thumbs["b300"] = ImmichRejected(404)
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a300", "high", True, False)
+    env.immich.thumbs["a300"] = ImmichRejected(404)
+    env.immich.thumbs["b300"] = _near_thumb(300, 8)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a300", "low", False, False)
+
+
+def test_an_untick_survives_a_rescan_of_the_same_match(env, broker):
+    """C3: the person unticks a confident match; the rescan proposes it again."""
+    _, (uuid,) = env.memory([180])
+    env.immich.add("a180", _album_thumb(180))
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, selected=False)
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "a180", "high", False, True)
+    assert not row.chosen
+
+
+def test_a_tick_of_a_row_to_check_survives_a_rescan_of_the_same_match(env, broker):
+    """C3: the person ticks a ``low`` match; the rescan proposes it again."""
+    uuid = _twins(env, 181, twin_read=True)
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a181", "low", False, False)
+    _patch(env, first, uuid, selected=True)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a181", "low", True, True)
+
+
+@pytest.mark.parametrize("before, after", [("high", "low"), ("low", "high")])
+def test_an_untouched_tick_follows_the_new_confidence(env, broker, before, after):
+    """R1-2: a tick the matcher gave and the person never touched is the
+    default again on the rescan: a high row rated low arrives unticked, a
+    low row rated high arrives ticked."""
+    uuid = _twins(env, 185, twin_read=before == "low")
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == (
+        "proposed", "a185", before, before == "high", False)
+    _twin_read(env, 185, after == "low")
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == (
+        "proposed", "a185", after, after == "high", False)
+
+
+def test_select_all_confident_leaves_the_tick_to_the_matcher(env, broker):
+    """R3-1: after "Select all confident", a row the rescan rates low
+    arrives unticked."""
+    uuid = _twins(env, 190, twin_read=False)
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, selected=False)
+    _bulk(env, first, "confident")
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a190", "high", True, False)
+    _twin_read(env, 190, True)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a190", "low", False, False)
+
+
+def test_clear_selection_keeps_rows_unticked_across_a_rescan(env, broker):
+    """After "Clear selection", a row the rescan rates high arrives unticked."""
+    uuid = _twins(env, 191, twin_read=True)
+    first = _scan_once(env, broker)
+    _bulk(env, first, "none")
+    _twin_read(env, 191, False)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a191", "high", False, True)
+
+
+def test_an_unreject_keeps_the_row_unticked_across_a_rescan(env, broker):
+    """R3-2: the person turns down a confident match, then takes it back
+    without ticking it; the rescan proposes it as high again."""
+    _, (uuid,) = env.memory([200])
+    env.immich.add("a200", _album_thumb(200))
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, rejected=True)
+    _patch(env, first, uuid, rejected=False)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a200", "high", False, True)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a200", "high", False, True)
+
+
+def test_an_untick_survives_three_scans_whatever_the_confidence(env, broker):
+    """R2-1: the person unticks a high row; scan 2 rates it low, scan 3
+    high. It stays unticked, and stays the person's."""
+    uuid = _twins(env, 205, twin_read=False)
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, selected=False)
+
+    _twin_read(env, 205, True)
+    second = _scan_once(env, broker)
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a205", "low", False, True)
+
+    _twin_read(env, 205, False)
+    third = _scan_once(env, broker)
+    assert _tick(_row(env, third, uuid)) == ("proposed", "a205", "high", False, True)
+
+
+def test_an_earlier_proposal_read_and_not_proposed_again_gives_way(env, broker):
+    """No carry: the earlier row's album photo was read and the match prefers
+    another. The new match stands, with its own default tick."""
+    _, (uuid,) = env.memory([210])
+    env.immich.add("a210", _album_thumb(210))
+    env.immich.add("old", _album_thumb(54))
+    first = _scan_once(env, broker)
+    _set_row(env, first, uuid, asset_id="old", selected=False, selected_by_person=True)
+
+    second = _scan_once(env, broker)
+
+    row = _row(env, second, uuid)
+    assert _tick(row) == ("proposed", "a210", "high", True, False)
+    assert not row.chosen
+
+
+@pytest.mark.parametrize("newer_state, carried", [
+    ("proposed", True), ("failed", True), ("rejected", False), ("applying", False),
+    ("applied", False), ("stale", False),
+])
+def test_the_newest_earlier_review_decides(env, newer_state, carried):
+    """Two earlier scans kept (their applies are running) both have a row for
+    the photo: the newer one's row decides, and an older row is never taken
+    in its place."""
+    key = "memory:1:00000000-0000-4000-8000-000000000001"
+    older = env.scan(status="ready", created_at=time.time() - 200, apply_status="running")
+    newer = env.scan(status="ready", created_at=time.time() - 100, apply_status="running")
+    with Session(env.engine) as sess:
+        for scan_id, values in (
+                (older, dict(state="proposed", asset_id="A", confidence="high",
+                             selected=True, chosen=True, selected_by_person=True)),
+                (newer, dict(state=newer_state, asset_id="B", confidence="low", score=7,
+                             selected=False, selected_by_person=True))):
+            sess.add(DBPhotoUpgradeSuggestion(
+                scan_id=scan_id, artifact_kind="memory", artifact_id=1,
+                photo_uuid=key.split(":")[2], position=0, date=_DAY, **values))
+        sess.commit()
+    current = env.scan(created_at=time.time())
+
+    with Session(env.engine) as sess:
+        found = scan_job._earlier_review(sess, sess.get(DBPhotoUpgradeScan, current))
+
+    assert found == ({key: scan_job._Earlier("B", False, "low", 7, False, True)}
+                     if carried else {})
+
+
+@pytest.mark.parametrize("act", ["untick", "pick"])
+def test_a_tick_or_pick_made_during_the_match_is_carried(env, broker, monkeypatch, act):
+    """D5: the earlier review is read in the ready transaction, so a change
+    made on it while the new scan matches is carried."""
+    _, (uuid,) = env.memory([220])
+    env.immich.add("a220", _album_thumb(220))
+    env.immich.add("other", _album_thumb(55))
+    first = _scan_once(env, broker)
+    body = {"selected": False} if act == "untick" else {"asset_id": "other"}
+    _during_match(monkeypatch, lambda: _patch(env, first, uuid, **body))
+
+    second = _scan_once(env, broker)
+
+    assert env.get(first) is None
+    row = _row(env, second, uuid)
+    if act == "untick":
+        assert _tick(row) == ("proposed", "a220", "high", False, True)
+    else:
+        assert _tick(row) == ("proposed", "other", "high", True, True) and row.chosen

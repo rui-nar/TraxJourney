@@ -14,7 +14,7 @@ import uuid
 from typing import Optional
 
 import sqlmodel
-from sqlalchemy import BigInteger, Index, UniqueConstraint, delete, text
+from sqlalchemy import BigInteger, Index, UniqueConstraint, delete, false, text
 
 
 class DBProject(sqlmodel.SQLModel, table=True):
@@ -864,6 +864,13 @@ class DBPhotoUpgradeSuggestion(sqlmodel.SQLModel, table=True):
     selected: bool = sqlmodel.Field(default=False)
     asset_id: Optional[str] = sqlmodel.Field(default=None)
     score: Optional[int] = sqlmodel.Field(default=None)
+    # The person chose ``asset_id`` ("Choose another") rather than the matcher
+    # proposing it; never set back (#657, D2).
+    chosen: bool = sqlmodel.Field(
+        default=False, sa_column_kwargs={"server_default": false()})
+    # ``selected`` is the person's own call, not the matcher's default (#657, D2).
+    selected_by_person: bool = sqlmodel.Field(
+        default=False, sa_column_kwargs={"server_default": false()})
     alternatives_json: str = sqlmodel.Field(default="[]")
     asset_bytes: Optional[int] = sqlmodel.Field(default=None)
     asset_width: Optional[int] = sqlmodel.Field(default=None)
