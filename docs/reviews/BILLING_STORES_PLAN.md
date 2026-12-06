@@ -448,6 +448,19 @@ User, 2026-10-29: approved as triaged. Fix unit F6 (client, Sonnet; continues F4
 
 I2-1 confirmed closed: the "Current plan" tile follows the device store's own live subscription and falls back to `status.plan`, the value the header shows; a held row still blocks buying. No findings. Round cap reached with a clean round.
 
+## Integrated review, round 4 (asked for by the user) — 2026-12-06, reviewed at feat/billing-stores 6abee177 (merges d8f90ef7, 0c530e37, 6abee177)
+
+Scope: the merges with main (335 commits) and #681, their hand edits, and how the billing code sits beside what main gained. Not the billing design.
+
+### I4-1 — Re-parented migration 9be3e89ea3b6 keeps its id, so a database that already ran it skips main's migrations
+- Trigger: the owner starts the merged build on a local database that a local checkout of the pre-merge branch already upgraded → `alembic upgrade head` finds it at head and applies nothing → `project.public_id` and the photo-upgrade tables are missing → trip routes answer 500
+- Scores: trigger=theoretical (triager, from plausible), impact=wrong-visible, detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D1) — the branch was never pushed and deploy images are built from pushed refs, so no validation or production database can be at 9be3e89ea3b6; a developer's local database is outside E1. Such a database is repaired by resetting it, or: stamp e5c3a7b91d24, upgrade to f4c8a2e6d1b9, stamp 9be3e89ea3b6
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
 ## Delivery
 
 | Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
