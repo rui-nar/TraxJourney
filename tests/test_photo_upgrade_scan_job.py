@@ -2169,12 +2169,14 @@ def test_a_pick_rejected_on_a_later_scan_is_not_carried(env, broker):
     assert (key, "other") in _pairs(env, third)
 
 
-@pytest.mark.parametrize("untick, expected", [(False, (True, False)), (True, (False, True))],
+@pytest.mark.parametrize("untick, expected",
+                         [(False, ("low", False, False)), (True, ("high", False, True))],
                          ids=["untouched", "unticked"])
 def test_a_match_the_rescan_could_not_read_is_carried(env, broker, untick, expected):
     """C2, the #657 scenario: Immich fails on the matched album photo during
-    the rescan. The row keeps the earlier match and its tick instead of
-    reading "No match"."""
+    the rescan. The row keeps the earlier match instead of reading "No match";
+    the person's own untick stays, while a default tick (I3-1) does not
+    survive: the row arrives ``low`` and unticked."""
     _, (uuid,) = env.memory([160])
     env.immich.add("a160", _album_thumb(160))
     env.immich.add("ok", _album_thumb(99))
@@ -2189,7 +2191,7 @@ def test_a_match_the_rescan_could_not_read_is_carried(env, broker, untick, expec
 
     assert _unreadable_photos(env, second) == 1
     row = _row(env, second, uuid)
-    assert _tick(row) == ("proposed", "a160", "high") + expected
+    assert _tick(row) == ("proposed", "a160") + expected
     assert not row.chosen
     assert (row.score, row.asset_bytes, row.asset_mime) == (
         first_row.score, 5_000_000, "image/jpeg")
@@ -2346,6 +2348,38 @@ def test_an_unread_match_after_a_rejection_is_carried(env, broker):
     third = _scan_once(env, broker)
 
     assert _tick(_row(env, third, uuid)) == ("proposed", "b175", "low", False, False)
+
+
+def _near_thumb(seed: int, changed: int, size=(332, 249)) -> bytes:
+    """The album frame of ``_pattern(seed)`` with *changed* of its 48 blocks
+    redrawn: a near-twin whose score against the trip photo is over MAX_SCORE
+    (8 blocks give about 17) yet within AMBIGUITY_MARGIN of a proposal."""
+    rnd = random.Random(seed)
+    cells = [tuple(rnd.randrange(256) for _ in range(3)) for _ in range(48)]
+    redraw = random.Random(seed + 1000)
+    for i in redraw.sample(range(48), changed):
+        cells[i] = tuple(redraw.randrange(256) for _ in range(3))
+    small = Image.new("RGB", (8, 6))
+    small.putdata(cells)
+    return _encode(small.resize(size, Image.NEAREST), "WEBP")
+
+
+def test_an_unread_untouched_match_is_low_whatever_the_rescan_read(env, broker):
+    """I3-1: the rescan reads a near-twin scoring just over MAX_SCORE, which
+    the match names nowhere (no match, no asset). A is still carried ``low``
+    and unticked, never ``high`` on a default tick."""
+    _, (uuid,) = env.memory([300])
+    env.immich.add("a300", _album_thumb(300))
+    env.immich.add("b300", _near_thumb(300, 8))
+    env.immich.thumbs["b300"] = ImmichRejected(404)
+    first = _scan_once(env, broker)
+    assert _tick(_row(env, first, uuid)) == ("proposed", "a300", "high", True, False)
+    env.immich.thumbs["a300"] = ImmichRejected(404)
+    env.immich.thumbs["b300"] = _near_thumb(300, 8)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a300", "low", False, False)
 
 
 def test_an_untick_survives_a_rescan_of_the_same_match(env, broker):

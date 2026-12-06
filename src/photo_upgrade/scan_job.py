@@ -80,7 +80,6 @@ from src.immich.client import (
 from src.jobs.queue import QUEUE_PHOTOS, enqueue, queue_available
 from src.photo_upgrade.hashing import Fingerprint, fingerprint, from_hex, to_hex
 from src.photo_upgrade.matching import (
-    ALREADY_ORIGINAL,
     HIGH,
     LOW,
     MAX_ALTERNATIVES,
@@ -968,9 +967,6 @@ def _match(scan_id: int) -> Optional[Step]:
         sess.execute(update(DBPhotoUpgradeScan).where(DBPhotoUpgradeScan.id == scan_id)
                      .values(rejected_pairs_json=_dump_pairs(list(still_pairs) + own)))
         barred = still_pairs | set(own)
-        barred_for: Dict[str, List[str]] = {}
-        for k, a in barred:
-            barred_for.setdefault(k, []).append(a)
         earlier = _earlier_review(sess, scan)
         listed = {row.asset_id: row for row in sess.exec(
             select(DBPhotoUpgradeAsset).where(DBPhotoUpgradeAsset.scan_id == scan_id)).all()}
@@ -1002,16 +998,11 @@ def _match(scan_id: int) -> Optional[Step]:
                                  s.score if s.asset_id == e.asset_id else None)
                 elif listed[e.asset_id].fetch_failed:
                     rule, confidence, score = "C2", e.confidence, e.score
-                    # The earlier confidence was judged without a rival the
-                    # rescan read, so unless the person ticked it, it gives way
-                    # (review I1-1), whether that rival is proposed, rated
-                    # already_original or rejected (review I2-1).
-                    if not e.selected_by_person and (
-                            (s.asset_id not in (None, e.asset_id)
-                             and s.state in (PROPOSED, ALREADY_ORIGINAL))
-                            or any(b != e.asset_id and b in listed
-                                   and not listed[b].fetch_failed
-                                   for b in barred_for.get(s.key, ()))):
+                    # The earlier confidence was judged without what the rescan
+                    # read, and no match result names every rival it might
+                    # have had (review I1-1, I2-1, I3-1): unless the person
+                    # ticked it, it is always low and unticked.
+                    if not e.selected_by_person:
                         confidence = LOW
                 elif state == PROPOSED and asset_id == e.asset_id:
                     rule = "C3"
