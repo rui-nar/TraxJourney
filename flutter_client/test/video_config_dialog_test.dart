@@ -11,7 +11,9 @@
 // Selection only, Real-time with its length line and why it is off, the 90 s
 // preview caption, a declined scope switch, a declined or undecryptable full
 // trip that still offers the selection (review I1-1), an older server, and the
-// whole dialog on a 360 dp phone.
+// whole dialog on a 360 dp phone; and the format
+// (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4): Wide / Mobile only when the plan
+// lists Mobile, what is sent, and the preview box's shape and size.
 //
 // The dialog shows a CircularProgressIndicator while busy, so pumpAndSettle
 // would never return then: fixed frames are pumped instead.
@@ -65,13 +67,15 @@ Map<String, double?> _realTimeLengths(int days) => {
 
 /// A current server's plan of a 4-day trip. [olderServer]: a server older
 /// than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days` or
-/// `real_time_lengths`.
+/// `real_time_lengths`. [formats]: the `formats` it lists, none when null.
 Map<String, dynamic> _plan(
         {bool available = true,
         List<int> res = const [720],
         Map<String, dynamic> quota = _quotaOne,
-        bool olderServer = false}) =>
+        bool olderServer = false,
+        List<String>? formats}) =>
     {
+      'formats': ?formats,
       'available': available,
       'length_s': 60,
       'legs': 4,
@@ -1663,6 +1667,180 @@ void main() {
           final paragraph =
               tester.renderObject<RenderParagraph>(find.text(label));
           expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+          final singleLine = TextPainter(
+            text: TextSpan(text: label, style: paragraph.text.style),
+            textDirection: TextDirection.ltr,
+            textScaler: paragraph.textScaler,
+          )..layout();
+          expect(paragraph.size.height,
+              moreOrLessEquals(singleLine.height, epsilon: 0.5),
+              reason: '"$label" wrapped onto more than one line');
+        }
+      });
+    });
+  });
+
+  group('format (MOBILE_VIDEO_FORMAT_PLAN U4)', () {
+    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0l'
+        'EQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    const stale = 'Preview is for the previous settings';
+
+    Map<String, dynamic> body(http.Request r) =>
+        jsonDecode(r.body) as Map<String, dynamic>;
+
+    bool isCreate(http.Request r) => r.url.path == '/api/projects/Trip/video';
+    bool isPreviewCreate(http.Request r) =>
+        r.url.path == '/api/projects/Trip/video/preview';
+
+    /// A plan listing both formats, or none when [older]; preview 9 done at
+    /// once, video 60.
+    Future<http.Response> Function(http.Request) server({bool older = false}) =>
+        (req) async {
+          final path = req.url.path;
+          if (path.endsWith('/plan')) {
+            return _json(200,
+                _plan(formats: older ? null : const ['wide', 'mobile']));
+          }
+          if (path.endsWith('/video/preview')) return _json(201, {'job_id': 9});
+          if (path.endsWith('/video/preview/9/bytes')) {
+            return http.Response.bytes(png, 200,
+                headers: {'content-type': 'image/webp'});
+          }
+          if (path.endsWith('/video/preview/9')) {
+            return _json(200, {'status': 'done'});
+          }
+          return _json(201, {'job_id': 60});
+        };
+
+    Future<void> openFormat(WidgetTester tester, {bool older = false}) =>
+        open(tester, server(older: older),
+            wait: (_) => Future<void>.delayed(const Duration(milliseconds: 50)));
+
+    Future<void> tapText(WidgetTester tester, String text) async {
+      await tester.ensureVisible(find.text(text));
+      await tester.tap(find.text(text));
+      await _frames(tester);
+    }
+
+    Future<void> create(WidgetTester tester) async {
+      final f = find.widgetWithText(FilledButton, 'Create video');
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await _frames(tester);
+    }
+
+    Rect previewBox(WidgetTester tester) => tester.getRect(find.ancestor(
+        of: find.byType(VideoPreviewImage),
+        matching: find.byType(AspectRatio)));
+
+    SegmentedButton<String> formatControl(WidgetTester tester) =>
+        tester.widget<SegmentedButton<String>>(
+            find.byType(SegmentedButton<String>));
+
+    testWidgets('Wide by default, and sent', (tester) async {
+      await openFormat(tester);
+      expect(find.text('Format'), findsOneWidget);
+      expect(formatControl(tester).selected, {'wide'});
+      await create(tester);
+      expect(startedJob, 60);
+      expect(body(sent.singleWhere(isCreate))['format'], 'wide');
+    });
+
+    testWidgets('choosing Mobile sends mobile', (tester) async {
+      await openFormat(tester);
+      await tapText(tester, 'Mobile');
+      expect(formatControl(tester).selected, {'mobile'});
+      await create(tester);
+      expect(body(sent.singleWhere(isCreate))['format'], 'mobile');
+      expect(body(sent.singleWhere(isCreate))['height'], 720);
+    });
+
+    testWidgets('a plan without formats shows no Format and sends none',
+        (tester) async {
+      await openFormat(tester, older: true);
+      expect(find.text('Format'), findsNothing);
+      expect(find.text('Mobile'), findsNothing);
+      expect(find.byType(SegmentedButton<String>), findsNothing);
+      await tapText(tester, 'Preview');
+      await create(tester);
+      expect(startedJob, 60);
+      for (final r in sent.where((r) => r.method == 'POST')) {
+        expect(body(r).containsKey('format'), isFalse, reason: '${r.url}');
+      }
+    });
+
+    testWidgets('a Wide preview keeps its 16:9 box while dimmed after '
+        'switching to Mobile; changing back makes it current', (tester) async {
+      await openFormat(tester);
+      await tapText(tester, 'Preview');
+      expect(body(sent.singleWhere(isPreviewCreate))['format'], 'wide');
+      final wide = previewBox(tester);
+      expect(wide.height, moreOrLessEquals(wide.width * 9 / 16, epsilon: 0.5));
+
+      await tapText(tester, 'Mobile');
+      expect(find.text(stale), findsOneWidget);
+      expect(
+          tester
+              .widget<VideoPreviewImage>(find.byType(VideoPreviewImage))
+              .dimmed,
+          isTrue);
+      expect(previewBox(tester).size, wide.size);
+
+      await tapText(tester, 'Wide');
+      expect(find.text(stale), findsNothing);
+    });
+
+    testWidgets('a Mobile preview is in a centred 9:16 box at most 360 px '
+        'tall', (tester) async {
+      await openFormat(tester);
+      await tapText(tester, 'Mobile');
+      await tapText(tester, 'Preview');
+      expect(body(sent.singleWhere(isPreviewCreate))['format'], 'mobile');
+      expect(find.text('Low-resolution preview'), findsOneWidget);
+
+      final box = previewBox(tester);
+      expect(box.height, lessThanOrEqualTo(360));
+      expect(box.height, greaterThan(300));
+      expect(box.width, moreOrLessEquals(box.height * 9 / 16, epsilon: 0.5));
+      final column = tester.getRect(find.ancestor(
+          of: find.text('Low-resolution preview'),
+          matching: find.byType(Column)).first);
+      expect(box.center.dx, moreOrLessEquals(column.center.dx, epsilon: 0.5));
+    });
+
+    group('on a 360 dp phone', () {
+      setUpAll(loadRealFonts);
+
+      testWidgets('the control fits; the choices stay on one line',
+          (tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await open(tester, server(),
+            theme: ThemeData(fontFamily: kFontFamily),
+            wait: (_) =>
+                Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tapText(tester, 'Mobile');
+        await tapText(tester, 'Preview');
+        expect(tester.takeException(), isNull);
+
+        final dialog = tester.getRect(find.byType(AlertDialog));
+        for (final f in [
+          find.byType(SegmentedButton<String>),
+          find.byType(VideoPreviewImage),
+        ]) {
+          await tester.ensureVisible(f);
+          await _frames(tester);
+          final r = tester.getRect(f);
+          expect(r.left, greaterThanOrEqualTo(dialog.left), reason: '$f');
+          expect(r.right, lessThanOrEqualTo(dialog.right), reason: '$f');
+        }
+        expect(previewBox(tester).height, lessThanOrEqualTo(360));
+        for (final label in ['Wide', 'Mobile']) {
+          final paragraph =
+              tester.renderObject<RenderParagraph>(find.text(label));
           final singleLine = TextPainter(
             text: TextSpan(text: label, style: paragraph.text.style),
             textDirection: TextDirection.ltr,

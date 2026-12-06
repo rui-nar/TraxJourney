@@ -25,6 +25,9 @@
 /// encrypted trip sends only a box of the activities outside the selection
 /// ([tripBoundsOf], D5): the lines decrypted to make it are dropped at once
 /// and never join the consented tracks (D10, review R1-1).
+///
+/// The format, Wide or Mobile (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4), can
+/// be chosen and is sent only when the server's plan lists Mobile (D1).
 library;
 
 import 'dart:convert';
@@ -195,7 +198,8 @@ const kPreviewRunningDeadline = Duration(minutes: 6);
 
 /// The settings a preview was made for; any change makes it out of date.
 /// [lengthS] is the fit length (null in real-time), [secondsPerDay] the
-/// real-time pace (null in fit).
+/// real-time pace (null in fit). [format] is the one the preview renders in,
+/// which also gives its shape (MOBILE_VIDEO_FORMAT_PLAN D5).
 typedef VideoPreviewSettings = ({
   int? lengthS,
   double? secondsPerDay,
@@ -204,6 +208,7 @@ typedef VideoPreviewSettings = ({
   bool framingTrip,
   bool faded,
   int height,
+  String format,
 });
 
 /// What the consent step interrupted, to resume once accepted. [scope] is
@@ -382,6 +387,17 @@ class VideoRequestNotifier extends ChangeNotifier {
 
   /// Whether requests carry the box of the trip's encrypted activities.
   bool get sendsTripBounds => _tripBoundsOut != null;
+
+  /// The dialog's format choice: `wide` (16:9) or `mobile` (9:16). Wide each
+  /// time the dialog opens (MOBILE_VIDEO_FORMAT_PLAN D7).
+  String format = kVideoFormatDefault;
+
+  /// The format can be chosen: the server's plan lists Mobile (D1). An older
+  /// server would ignore it and make a Wide video.
+  bool get canChooseFormat => plan?.mobileFormat == true;
+
+  /// The `format` sent: only to a server that lists it.
+  String? get _formatOut => canChooseFormat ? format : null;
   QuotaError? quotaError;
   String? errorMessage;
   int? jobId;
@@ -468,11 +484,12 @@ class VideoRequestNotifier extends ChangeNotifier {
             framingTrip: _framingOut != null,
             faded: _contextOut != null,
             height: h,
+            format: _formatOut ?? kVideoFormatDefault,
           );
   }
 
   /// A preview is shown but the length, pacing, scope, camera, overview
-  /// options or resolution changed since.
+  /// options, resolution or format changed since.
   bool get previewOutOfDate =>
       previewBytes != null && previewSettings != _settings;
 
@@ -629,6 +646,15 @@ class VideoRequestNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// `wide` or `mobile`; anything else, or any choice on a server that
+  /// doesn't list Mobile, is ignored. The plan doesn't depend on the format,
+  /// so nothing is asked again.
+  void setFormat(String f) {
+    if (!canChooseFormat || !plan!.formats.contains(f)) return;
+    format = f;
+    notifyListeners();
+  }
+
   /// Fetches the plan for the current settings and any consented geometry,
   /// keeps it and a resolution it allows. Throws what the request throws.
   Future<VideoPlan> _fetchPlan() async {
@@ -641,6 +667,7 @@ class VideoRequestNotifier extends ChangeNotifier {
         overviewFraming: _framingOut,
         overviewContext: _contextOut,
         tripBounds: _tripBoundsOut,
+        format: _formatOut,
         geometry: _scopedGeometry,
         client: client);
     plan = p;
@@ -704,6 +731,7 @@ class VideoRequestNotifier extends ChangeNotifier {
           overviewFraming: _framingOut,
           overviewContext: _contextOut,
           tripBounds: _tripBoundsOut,
+          format: _formatOut,
           geometry: _scopedGeometry,
           client: client);
       _geometry = null;
@@ -860,6 +888,7 @@ class VideoRequestNotifier extends ChangeNotifier {
           overviewFraming: _framingOut,
           overviewContext: _contextOut,
           tripBounds: _tripBoundsOut,
+          format: _formatOut,
           geometry: _scopedGeometry,
           client: client);
     } catch (e) {

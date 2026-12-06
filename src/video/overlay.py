@@ -3,7 +3,8 @@ the faint whole route, the travelled route in each mode's colour, the marker
 (mode icon in a halo), the speed badge, per-mode distance counters, the date
 ticker, and the title and end cards.
 
-Sizes scale with the frame height, so 720p and 1080p look the same. Colours
+Sizes scale with the frame's short side, so 720p and 1080p, wide and
+portrait, look the same. Colours
 are the client's (flutter_client design_tokens.dart), so a ride is the same
 blue in the app, on the poster and in the video.
 """
@@ -14,6 +15,7 @@ import colorsys
 import functools
 import itertools
 import math
+import time
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +24,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImagePath
 
 from src.poster.typography import FontStack, load_emoji_face, load_face, split_runs
+from src.utils.logging import get_logger
 from src.video.camera import (
     TILE_SIZE,
     Shot,
@@ -31,6 +34,11 @@ from src.video.camera import (
     world_to_lonlat,
 )
 from src.video.timeline import FrameState, Timeline
+
+_log = get_logger(__name__)
+
+# Passes of _ellipsize beyond which the cut is logged (an oversized name).
+_ELLIPSIZE_SLOW_PASSES = 64
 
 Size = Tuple[int, int]
 RGB = Tuple[int, int, int]
@@ -84,6 +92,13 @@ _BLOCK = 64
 # Only the runs of each leg that can touch the frame are converted and drawn
 # (#523, D2). Pixel-neutral: the tests switch it off to show no frame changes.
 _CLIP = True
+
+# A portrait frame (width < height) keeps the HUD and the cards out of the
+# vertical feeds' own UI (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, D4): the top
+# and bottom of the height, and the right of the width at the bottom right.
+_SAFE_TOP = 0.10
+_SAFE_BOTTOM = 0.20
+_SAFE_RIGHT = 0.12
 
 # A card fades over this long: the title out as it ends, the end card in.
 CARD_FADE_S = 0.5
@@ -367,6 +382,32 @@ def _fit_stack(text: str, weight: str, px: int, max_width: float) -> FontStack:
         px = int(px * 0.9)
 
 
+def _ellipsize(text: str, stack: FontStack, max_width: float) -> str:
+    """*text* cut short with a trailing "…" until it fits *max_width* in
+    *stack*; unchanged when it already fits."""
+    original = len(text)
+    n = original
+    passes = 0
+    started = time.monotonic()
+    while n > 1 and _text_width(text, stack) > max_width:
+        passes += 1
+        n -= 1
+        text = text[:n].rstrip() + "…"
+        n = len(text) - 1
+    if passes > _ELLIPSIZE_SLOW_PASSES:
+        _log.warning("card text of %d characters needed %d shortening passes: "
+                     "cut to %d characters in %.0f ms",
+                     original, passes, len(text), (time.monotonic() - started) * 1000)
+    return text
+
+
+def _fit_text(text: str, weight: str, px: int, max_width: float) -> Tuple[FontStack, str]:
+    """``_fit_stack``, then, if *text* still overflows at the 8 px floor,
+    the text shortened with "…" so it never runs past *max_width*."""
+    stack = _fit_stack(text, weight, px, max_width)
+    return stack, _ellipsize(text, stack, max_width)
+
+
 def _date_range(timeline: Timeline) -> str:
     dates = [leg.date for leg in timeline.legs if leg.date is not None]
     if not dates:
@@ -436,20 +477,21 @@ class Overlay:
         self.timeline = timeline
         self.size = size
         w, h = size
+        s = min(w, h)
         self.route = _Route(timeline.legs)
         self.context = _Route(timeline.context) if timeline.context else None
         # The faded layer for the last shot drawn: (lon, lat, zoom) and layer.
         self._context_key: Optional[Tuple[float, float, float]] = None
         self._context_layer: Optional[Image.Image] = None
         self.modes = _modes_in_order(timeline)
-        self.faint_w = max(1, round(h / 270))
-        self.line_w = max(2, round(h / 160))
-        self.casing_w = max(1, round(h / 540))
-        self.marker_d = max(5, round(h * 0.0375))
-        self.margin = max(4, round(h * 0.03))
-        self.hud_px = max(8, round(h * 0.032))
+        self.faint_w = max(1, round(s / 270))
+        self.line_w = max(2, round(s / 160))
+        self.casing_w = max(1, round(s / 540))
+        self.marker_d = max(5, round(s * 0.0375))
+        self.margin = max(4, round(s * 0.03))
+        self.hud_px = max(8, round(s * 0.032))
         self.hud = _stack("bold", self.hud_px)
-        self.hud_small = _stack("regular", max(7, round(h * 0.027)))
+        self.hud_small = _stack("regular", max(7, round(s * 0.027)))
         # Each panel's corner, and whether the route and marker are drawn over
         # the panels (overview mode, when no layout keeps clear of them).
         self.hud_corners: Dict[str, str] = dict(zip(_HUD_ROLES, _DEFAULT_HUD))
@@ -710,12 +752,25 @@ class Overlay:
         ph = sum(heights) + gap * (len(rows) - 1) + 2 * pad
         return pw, ph, pad, gap, heights
 
-    def _panel_rect(self, corner: str, pw: int, ph: int) -> Tuple[int, int, int, int]:
-        """(left, top, right, bottom) of a *pw* × *ph* panel in *corner*."""
+    def content_rect(self) -> Tuple[int, int, int, int]:
+        """(left, top, right, bottom) of where the HUD and the cards go: the
+        frame inside the margin, and in a portrait frame also inside the
+        feed's safe area at the top and bottom (D4)."""
         w, h = self.size
         m = self.margin
-        px = m if corner[1] == "l" else w - m - pw
-        py = m if corner[0] == "t" else h - m - ph
+        if w >= h:
+            return m, m, w - m, h - m
+        return m, max(m, math.ceil(h * _SAFE_TOP)), w - m, h - max(m, math.ceil(h * _SAFE_BOTTOM))
+
+    def _panel_rect(self, corner: str, pw: int, ph: int) -> Tuple[int, int, int, int]:
+        """(left, top, right, bottom) of a *pw* × *ph* panel in *corner*,
+        inside :meth:`content_rect`."""
+        w, h = self.size
+        left, top, right, bottom = self.content_rect()
+        if corner == "br" and w < h:
+            right = min(right, w - math.ceil(w * _SAFE_RIGHT))
+        px = left if corner[1] == "l" else right - pw
+        py = top if corner[0] == "t" else bottom - ph
         return px, py, px + pw, py + ph
 
     def _panel(self, frame: Image.Image, rows: Sequence[Tuple[Optional[str], str, FontStack]],
@@ -857,31 +912,42 @@ class Overlay:
 
     def _title_card(self, title: str) -> _Card:
         w, h = self.size
+        s = min(w, h)
         card = self._card_base()
-        big = _fit_stack(title, "bold", round(h * 0.085), w * 0.85)
+        big, title = _fit_text(title, "bold", round(s * 0.085), w * 0.85)
         sub_text = " · ".join(t for t in (
             _date_range(self.timeline),
             format_km(sum(self.timeline.km_totals.values()))) if t)
-        sub = _stack("regular", round(h * 0.04))
+        sub, sub_text = _fit_text(sub_text, "regular", round(s * 0.04), w * 0.85)
         block = big.size_px * 1.3 + sub.size_px * 1.2
-        y = (h - block) / 2
+        _, top, _, bottom = self.content_rect()
+        y = (top + bottom - block) / 2
         self._centered(card, y, title, big, _TEXT)
         self._centered(card, y + big.size_px * 1.3, sub_text, sub, _MUTED)
         return _Card(card.convert("RGB"), card.getchannel("A"))
 
     def _end_card(self, title: str) -> _Card:
         w, h = self.size
+        s = min(w, h)
         card = self._card_base()
-        head = _fit_stack(title, "bold", round(h * 0.06), w * 0.85)
-        row_px = round(h * 0.045)
-        row = _stack("regular", row_px)
+        head, title = _fit_text(title, "bold", round(s * 0.06), w * 0.85)
+        row_px = round(s * 0.045)
         totals = self.timeline.km_totals
         rows = [(m, f"{MODE_LABELS.get(m, m.title())}  {format_km(totals[m])}")
                 for m in self.modes if totals.get(m, 0.0) >= 0.05]
+        # One size for every row: the largest not above row_px at which the
+        # icon and the widest row fit 0.85 w.
+        row = _stack("regular", row_px)
+        for _, text in rows:
+            fitted = _fit_stack(text, "regular", row.size_px, w * 0.85 - row_px * 1.4)
+            if fitted.size_px < row.size_px:
+                row = fitted
+        rows = [(m, _ellipsize(text, row, w * 0.85 - row_px * 1.4)) for m, text in rows]
         line = round(row_px * 1.5)
-        foot = _stack("regular", round(h * 0.03))
+        foot, foot_text = _fit_text("TraxJourney", "regular", round(s * 0.03), w * 0.85)
         block = head.size_px * 1.6 + line * len(rows) + foot.size_px * 2
-        y = (h - block) / 2
+        _, top, _, bottom = self.content_rect()
+        y = (top + bottom - block) / 2
         self._centered(card, y, title, head, _TEXT)
         y += head.size_px * 1.6
         for mode, text in rows:
@@ -891,7 +957,7 @@ class Overlay:
             card.alpha_composite(ic, (round(x), round(y)))
             _draw_text(card, (x + row_px * 1.4, y - row_px * 0.1), text, row, _TEXT)
             y += line
-        self._centered(card, y + foot.size_px, "TraxJourney", foot, _MUTED)
+        self._centered(card, y + foot.size_px, foot_text, foot, _MUTED)
         return _Card(card.convert("RGB"), card.getchannel("A"))
 
     def _card_alpha(self, state: FrameState) -> Tuple[Optional[_Card], float]:

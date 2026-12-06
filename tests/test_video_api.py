@@ -526,6 +526,75 @@ def test_1080p_on_free_is_402(env, monkeypatch):
     assert plan["resolutions"] == [720]
 
 
+# ── format (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1, D2) ───────────────────
+
+def test_format_list_matches_the_request_type():
+    from typing import get_args
+    assert get_args(video_api.VideoFormat) == video_api.FORMATS == ("wide", "mobile")
+
+
+@pytest.mark.parametrize("height, wide, mobile", [
+    (720, (1280, 720), (720, 1280)), (1080, (1920, 1080), (1080, 1920))])
+def test_the_tier_is_the_short_side_of_the_frame(height, wide, mobile):
+    assert video_api.frame_size(height, "wide") == wide
+    assert video_api.frame_size(height, "mobile") == mobile
+
+
+def test_an_explicit_wide_format_stores_todays_request(env, monkeypatch):
+    seen = _fake_renderer(monkeypatch)
+    _run_inline(env, monkeypatch)
+    r = env.client.post("/api/projects/Trip/video", json={"length_s": 30, "format": "wide"})
+    assert r.status_code == 201, r.text
+    assert json.loads(_jobs(env)[0].request_json) == seen[0]["request"] == {
+        "length_s": 30, "height": 720, "width": 1280, "camera": "variable", "pacing": "fit"}
+
+
+@pytest.mark.parametrize("height, width, frame_height", [(720, 720, 1280), (1080, 1080, 1920)])
+def test_a_mobile_video_stores_a_portrait_frame_and_its_format(
+        env, monkeypatch, height, width, frame_height):
+    seen = _fake_renderer(monkeypatch)
+    _run_inline(env, monkeypatch)
+    body = {"length_s": 30, "height": height, "format": "mobile"}
+    assert env.client.post("/api/projects/Trip/video/plan", json=body).status_code == 200
+    r = env.client.post("/api/projects/Trip/video", json=body)
+    assert r.status_code == 201, r.text
+    expected = {"length_s": 30, "pacing": "fit", "camera": "variable",
+                "width": width, "height": frame_height, "format": "mobile"}
+    assert json.loads(_jobs(env)[0].request_json) == seen[0]["request"] == expected
+
+
+def test_mobile_1080p_on_free_is_402_and_mobile_720p_is_not(env, monkeypatch):
+    """The paywall speaks about the tier: a 720×1280 video is a 720p one."""
+    _free_plan_enforced(monkeypatch)
+    for url in ("/api/projects/Trip/video", "/api/projects/Trip/video/plan"):
+        r = env.client.post(url, json={"length_s": 30, "height": 1080, "format": "mobile"})
+        assert r.status_code == 402, r.text
+        assert r.json()["resource"] == "video_height"
+    assert _jobs(env) == []
+    body = {"length_s": 30, "height": 720, "format": "mobile"}
+    plan = env.client.post("/api/projects/Trip/video/plan", json=body)
+    assert plan.status_code == 200 and plan.json()["resolutions"] == [720]
+    assert env.client.post("/api/projects/Trip/video", json=body).status_code == 201
+    assert json.loads(_jobs(env)[0].request_json)["width"] == 720
+
+
+@pytest.mark.parametrize("fmt", ["", "Mobile", "portrait", "square", 1, None])
+def test_an_unknown_format_is_422(env, fmt):
+    for url in ("/api/projects/Trip/video", "/api/projects/Trip/video/plan"):
+        r = env.client.post(url, json={"length_s": 30, "format": fmt})
+        assert r.status_code == 422, r.text
+    assert _jobs(env) == []
+
+
+def test_the_plan_lists_both_formats(env, monkeypatch):
+    plan = env.client.post("/api/projects/Trip/video/plan", json={"length_s": 30}).json()
+    assert plan["formats"] == ["wide", "mobile"]
+    # The early answer of an unavailable server lists them too.
+    monkeypatch.setattr(video_api, "queue_has_workers", lambda name: False)
+    plan = env.client.post("/api/projects/Secret/video/plan", json={"length_s": 30}).json()
+    assert plan["legs"] == 0 and plan["formats"] == ["wide", "mobile"]
+
+
 def test_a_companions_render_is_charged_to_the_companion(env, monkeypatch):
     _free_plan_enforced(monkeypatch)
     env.who["uid"] = env.friend

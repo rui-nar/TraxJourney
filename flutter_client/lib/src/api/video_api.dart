@@ -22,6 +22,10 @@
 /// (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, U4) go with the length
 /// options; [tripBoundsOf] builds the box an encrypted trip's whole-trip
 /// framing sends instead of tracks (D5).
+///
+/// The format, Wide or Mobile (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4),
+/// goes with the plan, create and preview, and only to a server whose plan
+/// lists it in [VideoPlan.formats] (D1).
 library;
 
 import 'dart:convert';
@@ -60,6 +64,10 @@ String realTimeKey(double secondsPerDay) => secondsPerDay.toStringAsFixed(1);
 /// The server's camera modes (docs/plans/VIDEO_CAMERA_QUALITY_PLAN.md, D1):
 /// `variable` (default), `overview`, `fixed` and `fixed_strict`.
 const kVideoCameraDefault = 'variable';
+
+/// The default `format` (MOBILE_VIDEO_FORMAT_PLAN D1, D7): 16:9 landscape.
+/// `mobile` is 9:16 portrait at the same resolution tier.
+const kVideoFormatDefault = 'wide';
 
 /// Planning and creating run the server's timeline over the whole trip, which
 /// for a long trip takes longer than a plain JSON call.
@@ -121,6 +129,11 @@ class VideoPlan {
   /// frame the selection alone without saying so.
   final bool overviewOptions;
 
+  /// The `format` values the server makes (MOBILE_VIDEO_FORMAT_PLAN D1).
+  /// Only `wide` when its plan has no `formats`: an older server, which
+  /// would ignore the field and make (and charge) a Wide video.
+  final List<String> formats;
+
   /// Trip items that can't be animated (no line, no date…).
   final int skipped;
   final VideoQuota quota;
@@ -136,6 +149,7 @@ class VideoPlan {
     this.realTimeLengths = const {},
     this.lengthOptions = true,
     this.overviewOptions = true,
+    this.formats = const ['wide', 'mobile'],
     required this.skipped,
     required this.quota,
     required this.resolutions,
@@ -158,6 +172,9 @@ class VideoPlan {
         lengthOptions:
             json.containsKey('days') && json.containsKey('real_time_lengths'),
         overviewOptions: json['overview_options'] == true,
+        formats: json['formats'] is List
+            ? [for (final f in json['formats'] as List) f.toString()]
+            : const [kVideoFormatDefault],
         skipped: (json['skipped'] as List?)?.length ?? 0,
         quota: VideoQuota.fromJson(
             ((json['quota'] as Map?) ?? const {}).cast<String, dynamic>()),
@@ -170,6 +187,9 @@ class VideoPlan {
   /// The lengths this server takes: [kVideoLengths], without 10 s on an
   /// older server.
   List<int> get lengths => lengthOptions ? kVideoLengths : _kOlderServerLengths;
+
+  /// The server makes Mobile videos, so the format can be chosen.
+  bool get mobileFormat => formats.contains('mobile');
 }
 
 /// A 409 `consent_required`: the trip has encrypted activities the server
@@ -367,7 +387,8 @@ Map<String, Object> _optionsJson(
 /// (YYYY-MM-DD) the plan is for those days only. [secondsPerDay] asks for
 /// real-time pacing; the plan answers for both pacings either way.
 /// [overviewFraming] (`trip`), [overviewContext] (`faded`) and [tripBounds]
-/// are a selection's overview options, sent only when set.
+/// are a selection's overview options, sent only when set. [format] is sent
+/// only when set: to a server that lists it (MOBILE_VIDEO_FORMAT_PLAN D1).
 Future<VideoPlan> fetchVideoPlan({
   required ProjectRef ref,
   int lengthS = 60,
@@ -377,6 +398,7 @@ Future<VideoPlan> fetchVideoPlan({
   String? overviewFraming,
   String? overviewContext,
   TripBounds? tripBounds,
+  String? format,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -385,6 +407,7 @@ Future<VideoPlan> fetchVideoPlan({
     {
       'length_s': lengthS,
       'camera': camera,
+      'format': ?format,
       ..._optionsJson(secondsPerDay, days,
           overviewFraming: overviewFraming,
           overviewContext: overviewContext,
@@ -398,7 +421,8 @@ Future<VideoPlan> fetchVideoPlan({
 
 /// Starts a render and returns its job id. With [secondsPerDay] the video is
 /// real-time and the server computes its length ([lengthS] is then
-/// ignored); with [days] it shows those days only.
+/// ignored); with [days] it shows those days only. [height] is the
+/// resolution tier, the frame's short side; [format] as for [fetchVideoPlan].
 Future<int> createVideoJob({
   required ProjectRef ref,
   required int lengthS,
@@ -409,6 +433,7 @@ Future<int> createVideoJob({
   String? overviewFraming,
   String? overviewContext,
   TripBounds? tripBounds,
+  String? format,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -418,6 +443,7 @@ Future<int> createVideoJob({
       'length_s': lengthS,
       'height': height,
       'camera': camera,
+      'format': ?format,
       ..._optionsJson(secondsPerDay, days,
           overviewFraming: overviewFraming,
           overviewContext: overviewContext,
@@ -432,7 +458,7 @@ Future<int> createVideoJob({
 /// Starts a low-resolution preview of the video these settings would make
 /// (docs/plans/VIDEO_PREVIEW_PLAN.md) and returns its job id. [height] is the
 /// resolution of that video, which the preview frames like. [secondsPerDay]
-/// and [days] as for [createVideoJob].
+/// [days] and [format] as for [createVideoJob].
 Future<int> createVideoPreview({
   required ProjectRef ref,
   required int lengthS,
@@ -443,6 +469,7 @@ Future<int> createVideoPreview({
   String? overviewFraming,
   String? overviewContext,
   TripBounds? tripBounds,
+  String? format,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -452,6 +479,7 @@ Future<int> createVideoPreview({
       'length_s': lengthS,
       'height': height,
       'camera': camera,
+      'format': ?format,
       ..._optionsJson(secondsPerDay, days,
           overviewFraming: overviewFraming,
           overviewContext: overviewContext,

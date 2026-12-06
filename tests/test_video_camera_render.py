@@ -14,7 +14,6 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
-import time
 
 import pytest
 from PIL import ImageDraw
@@ -23,14 +22,10 @@ import src.video.basemap_bands as basemap_bands
 import src.video.renderer as renderer
 from src.video.basemap_bands import Basemaps, plan_bands
 from src.video.camera import CAMERA_MODES, camera_path
-from src.video.legs import build_legs
 from src.video.renderer import FrameRenderer, render_timeline, render_video
-from src.video.timeline import build_timeline
 from tests.test_video_renderer import (  # noqa: F401
     SMALL,
-    _benchmark_trip,
-    _peak_rss_mb,
-    _retina_tile,
+    _bench_in_fresh_process,
     db,
     fake_tile,
     follow_window,
@@ -219,19 +214,11 @@ def test_ffmpeg_gets_crf_20_and_no_tune_by_default(tmp_path, monkeypatch):
 def test_benchmark_1080p_60s_overview(tmp_path):
     """tests/test_video_renderer.py's 1080p benchmark in overview mode (D8:
     compared with the variable-mode figure from before #518)."""
-    tl = build_timeline(build_legs(_benchmark_trip()), 60.0)
-    start = time.perf_counter()
-    out = render_timeline(tl, (1920, 1080), tmp_path / "video.mp4",
-                          title="Two weeks in France & Italy", tile_fetcher=_retina_tile,
-                          camera="overview")
-    elapsed = time.perf_counter() - start
-    shots = camera_path(tl, 30, (1920, 1080), "overview")
-    ms = elapsed / len(shots) * 1000
-    own, child = _peak_rss_mb()
-    plan = plan_bands(shots, (1920, 1080))
-    print(f"\nBENCH 1080p 60 s overview: {len(shots)} frames, {ms:.1f} ms/frame, "
-          f"{len(plan.sheets)} sheets, {plan.tiles} tiles, "
+    r = _bench_in_fresh_process((1920, 1080), tmp_path / "video.mp4", camera="overview")
+    ms, own, child = r["ms"], r["own"], r["child"]
+    print(f"\nBENCH 1080p 60 s overview: {r['frames']} frames, {ms:.1f} ms/frame, "
+          f"{r['sheets']} sheets, {r['tiles']} tiles, "
           f"peak RSS renderer {own:.0f} MB, ffmpeg {child:.0f} MB, "
-          f"MP4 {out.stat().st_size / 1e6:.1f} MB")
+          f"MP4 {r['mp4_mb']:.1f} MB")
     assert ms <= 150
     assert own + child <= 896
