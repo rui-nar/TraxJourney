@@ -65,7 +65,7 @@ All metric objects live in one module, `src/utils/metrics.py`.
 `traxjourney_http_request_duration_highr_seconds` has no labels and many
 buckets, for accurate overall percentiles; the labelled histogram keeps few.
 
-`handler` is the **route template** (`/api/projects/{name}`), never the
+`handler` is the **route template** (`/api/projects/{trip_id}`), never the
 concrete path. Status codes are deliberately not grouped into `2xx`/`4xx`:
 409 (optimistic-lock conflict) and 401-vs-404 are individually actionable.
 The in-progress gauge is what tells a slow request apart from a stuck one

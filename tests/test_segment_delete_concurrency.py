@@ -42,6 +42,18 @@ from src.project.project_repo import ProjectRepo
 _repo = ProjectRepo()
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _trip_pk(sess, owner: int, name: str) -> int:
     """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
     return sess.exec(select(DBProject.id).where(
@@ -89,7 +101,7 @@ def env(monkeypatch):
 
 
 def _create_segment(client, label: str) -> str:
-    resp = client.post("/api/projects/My Trip/segments", json=_segment_body(label=label))
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body(label=label))
     assert resp.status_code == 201, resp.text
     return resp.json()["id"]
 
@@ -149,7 +161,7 @@ class TestConcurrentDeletes:
 
         monkeypatch.setattr(ProjectRepo, "get_project", _sibling_deletes_first)
 
-        resp = client.delete(f"/api/projects/My Trip/segments/{target_id}")
+        resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/{target_id}")
 
         assert resp.status_code == 204, resp.text
         monkeypatch.undo()
@@ -170,7 +182,7 @@ class TestConcurrentDeletes:
             return real_get_project(self, sess, user_id, name, **kw)
 
         monkeypatch.setattr(ProjectRepo, "get_project", _counting)
-        assert client.delete(f"/api/projects/My Trip/segments/{seg_id}").status_code == 204
+        assert client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}").status_code == 204
         assert loads == []
 
     def test_delete_still_advances_the_lock_version(self, env):
@@ -180,7 +192,7 @@ class TestConcurrentDeletes:
         with Session(engine) as sess:
             before = sess.get(DBProject, pid).lock_version
 
-        assert client.delete(f"/api/projects/My Trip/segments/{seg_id}").status_code == 204
+        assert client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}").status_code == 204
 
         with Session(engine) as sess:
             assert sess.get(DBProject, pid).lock_version == before + 1
@@ -189,7 +201,7 @@ class TestConcurrentDeletes:
         client, engine, _uid, pid, _person_id = env
         _create_segment(client, "kept")
 
-        assert client.delete("/api/projects/My Trip/segments/nope").status_code == 404
+        assert client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/nope").status_code == 404
 
         with Session(engine) as sess:
             # A 404 must not have advanced the lock or touched a row.
@@ -205,7 +217,7 @@ class TestPositionGap:
         ids = [_create_segment(client, f"s{i}") for i in range(4)]
         assert _positions(engine, pid) == [0, 1, 2, 3]
 
-        assert client.delete(f"/api/projects/My Trip/segments/{ids[1]}").status_code == 204
+        assert client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/{ids[1]}").status_code == 204
 
         assert _positions(engine, pid) == [0, 2, 3]
 
@@ -213,7 +225,7 @@ class TestPositionGap:
         client, engine, uid, _pid, _person_id = env
         ids = [_create_segment(client, f"s{i}") for i in range(4)]
 
-        assert client.delete(f"/api/projects/My Trip/segments/{ids[1]}").status_code == 204
+        assert client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/{ids[1]}").status_code == 204
 
         assert _segment_ids(engine, uid) == [ids[0], ids[2], ids[3]]
 
@@ -221,7 +233,7 @@ class TestPositionGap:
         """``create_segment`` goes through ``save_project``, which renumbers."""
         client, engine, _uid, pid, _person_id = env
         ids = [_create_segment(client, f"s{i}") for i in range(3)]
-        client.delete(f"/api/projects/My Trip/segments/{ids[0]}")
+        client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/{ids[0]}")
         assert _positions(engine, pid) == [1, 2]
 
         _create_segment(client, "fresh")
@@ -238,12 +250,12 @@ class TestPositionGap:
         """
         client, engine, uid, _pid, person_id = env
         ids = [_create_segment(client, f"s{i}") for i in range(4)]
-        assert client.delete(f"/api/projects/My Trip/segments/{ids[1]}").status_code == 204
+        assert client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/{ids[1]}").status_code == 204
 
         # (insert_after_index, list index it must land at) — the second runs
         # against the list the first one left, hence index 4.
         for insert_after_index, expected_at in ((1, 2), (None, 4)):
-            body = {"project_name": "My Trip", "person_id": person_id,
+            body = {"trip_id": _trip_id("My Trip"), "person_id": person_id,
                     "date": "2024-06-01"}
             if insert_after_index is not None:
                 body["insert_after_index"] = insert_after_index

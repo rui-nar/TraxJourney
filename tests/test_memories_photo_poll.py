@@ -1,8 +1,8 @@
-"""``GET /api/projects/{name}/memory-photos`` — the post-import photo poll (issue #308).
+"""``GET /api/projects/{trip_id}/memory-photos`` — the post-import photo poll (issue #308).
 
 For three minutes after a Polarsteps import the client polls, every 3 s, for one
 piece of news: has a background photo download landed on any memory yet? It used
-to ask that by re-fetching ``GET /{name}`` with the cache bypassed — 36 MB on a
+to ask that by re-fetching ``GET /{trip_id}`` with the cache bypassed — 36 MB on a
 180-day trip, up to sixty times, while the server was busy fetching those very
 photos.
 
@@ -36,6 +36,18 @@ from api.geo import _geo_cache, _geo_gen
 from api.projects import router as projects_router
 from models.project_db import DBActivity, DBMemory, DBProject, DBProjectItem, DBProjectMember
 from models.user import UserInfo
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -98,7 +110,7 @@ def env(monkeypatch):
 
 
 def _photos(client, *, owner: int | None = None):
-    url = "/api/projects/Trip/memory-photos" + (f"?owner={owner}" if owner else "")
+    url = f"/api/projects/{_trip_id('Trip', owner)}/memory-photos"
     resp = client.get(url)
     assert resp.status_code == 200, resp.text
     return resp.json()["photos"]
@@ -140,7 +152,7 @@ def test_a_landing_photo_takes_a_memory_from_zero_to_one(env):
 
 def test_the_body_carries_nothing_but_the_photo_map(env):
     client, *_ = env
-    body = client.get("/api/projects/Trip/memory-photos").json()
+    body = client.get(f"/api/projects/{_trip_id('Trip')}/memory-photos").json()
     # No items, no activities, no elevation_profile: the size of this response
     # is a function of the memory count, never of trip length (issue #308).
     assert list(body) == ["photos"]
@@ -150,8 +162,8 @@ def test_its_size_does_not_grow_with_the_trip(env):
     client, _mem_ids, owner_id, *_rest = env
     engine = env[-1]
 
-    poll_before = len(client.get("/api/projects/Trip/memory-photos").content)
-    details_before = len(client.get("/api/projects/Trip").content)
+    poll_before = len(client.get(f"/api/projects/{_trip_id('Trip')}/memory-photos").content)
+    details_before = len(client.get(f"/api/projects/{_trip_id('Trip')}").content)
 
     with Session(engine) as sess:
         pid = sess.exec(select(DBProject).where(DBProject.name == "Trip")).one().id
@@ -172,8 +184,8 @@ def test_its_size_does_not_grow_with_the_trip(env):
     _geo_cache.clear()
     _geo_gen.clear()
 
-    poll_after = len(client.get("/api/projects/Trip/memory-photos").content)
-    details_after = len(client.get("/api/projects/Trip").content)
+    poll_after = len(client.get(f"/api/projects/{_trip_id('Trip')}/memory-photos").content)
+    details_after = len(client.get(f"/api/projects/{_trip_id('Trip')}").content)
 
     # This is the whole point of the endpoint: the details payload the poll used
     # to fetch grows without bound with trip length, and the poll payload does
@@ -192,5 +204,5 @@ def test_a_member_reads_it_through_the_owner_param(env):
 def test_a_non_member_cannot_read_it(env):
     client, _mem_ids, owner_id, _mate_id, stranger_id, as_user, _engine = env
     as_user(stranger_id)
-    resp = client.get(f"/api/projects/Trip/memory-photos?owner={owner_id}")
+    resp = client.get(f"/api/projects/{_trip_id('Trip')}/memory-photos")
     assert resp.status_code == 404, resp.text

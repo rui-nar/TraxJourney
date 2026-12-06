@@ -23,6 +23,18 @@ _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02), (48.0, 2.03), (48.0, 2.04)]
 _ELEV = [100.0, 120.0, 110.0, 140.0, 130.0]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _seed(engine):
     with Session(engine) as sess:
         u = UserInfo(display_name="A", email="a@e.com")
@@ -76,7 +88,7 @@ def env(monkeypatch):
 
 def test_split_yields_two_activities(env):
     client, engine = env
-    resp = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     assert resp.status_code == 200, resp.text
     body = resp.json()
 
@@ -108,7 +120,7 @@ def test_split_reload_defers_full_elevation_profile(env, monkeypatch):
         return orig(sess, project_id, **kwargs)
 
     monkeypatch.setattr(activities_mod._repo, "get_project", _spy)
-    resp = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     assert resp.status_code == 200, resp.text
     # The final reload (after the containment-check load) must defer elevation.
     assert seen[-1].get("include_elevation") is False
@@ -116,7 +128,7 @@ def test_split_reload_defers_full_elevation_profile(env, monkeypatch):
 
 def test_split_distances_sum_to_original(env):
     client, _ = env
-    resp = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     acts = {a["id"]: a for a in resp.json()["activities"]}
     tail = next(a for i, a in acts.items() if i < 0)
     full = recompute_track_metrics(align_points(polyline_lib.encode(_TRACK), None)).distance
@@ -132,7 +144,7 @@ def test_split_elevation_gain_sums_to_original(env):
     with Session(engine) as sess:
         before = sess.get(DBActivity, 111).total_elevation_gain
 
-    resp = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     acts = {a["id"]: a for a in resp.json()["activities"]}
     tail = next(a for i, a in acts.items() if i < 0)
 
@@ -141,7 +153,7 @@ def test_split_elevation_gain_sums_to_original(env):
 
 def test_split_tail_starts_after_head(env):
     client, _ = env
-    resp = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     acts = {a["id"]: a for a in resp.json()["activities"]}
     head = acts[111]
     tail = next(a for i, a in acts.items() if i < 0)
@@ -154,8 +166,8 @@ def test_split_tail_starts_after_head(env):
 
 def test_split_item_ordering(env):
     client, engine = env
-    client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
-    resp = client.get("/api/projects/My Trip")
+    client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
+    resp = client.get(f"/api/projects/{_trip_id('My Trip')}")
     items = resp.json()["items"]
     types = [it["item_type"] for it in items]
     assert types == ["segment", "activity", "activity", "segment"]
@@ -166,9 +178,9 @@ def test_split_item_ordering(env):
 
 def test_split_index_out_of_range(env):
     client, _ = env
-    resp = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 0})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 0})
     assert resp.status_code == 422
-    resp = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 99})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 99})
     assert resp.status_code == 422
 
 
@@ -178,7 +190,7 @@ def test_split_drop_boundary_excludes_point_from_tail(env):
     """
     client, _ = env
     resp = client.post(
-        "/api/projects/My Trip/activities/111/split",
+        f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
         json={"split_index": 2, "drop_boundary": True},
     )
     assert resp.status_code == 200, resp.text
@@ -196,13 +208,13 @@ def test_split_drop_boundary_requires_two_points_after_boundary(env):
     # _TRACK has 5 points (0..4); split_index=3 leaves only point 4 for the tail
     # once the boundary is dropped — too small.
     resp = client.post(
-        "/api/projects/My Trip/activities/111/split",
+        f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
         json={"split_index": 3, "drop_boundary": True},
     )
     assert resp.status_code == 422
     # split_index=2 still leaves 2 points (3, 4) for the tail — valid.
     resp = client.post(
-        "/api/projects/My Trip/activities/111/split",
+        f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
         json={"split_index": 2, "drop_boundary": True},
     )
     assert resp.status_code == 200, resp.text
@@ -232,7 +244,7 @@ def test_split_uses_supplied_edited_points(env):
     """A cut made on top of unsaved edits compounds with them (issue #127)."""
     client, engine = env
     resp = client.post(
-        "/api/projects/My Trip/activities/111/split",
+        f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
         json={"split_index": 1, "points": _points_body(_EDITED)},
     )
     assert resp.status_code == 200, resp.text
@@ -253,7 +265,7 @@ def test_split_index_validated_against_supplied_points(env):
     # The stored track has 5 points, so split_index=3 is fine there; the edited
     # list has 4, leaving only one point for the tail.
     resp = client.post(
-        "/api/projects/My Trip/activities/111/split",
+        f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
         json={"split_index": 3, "points": _points_body(_EDITED)},
     )
     assert resp.status_code == 422
@@ -262,7 +274,7 @@ def test_split_index_validated_against_supplied_points(env):
 def test_split_rejects_a_degenerate_supplied_track(env):
     client, _ = env
     resp = client.post(
-        "/api/projects/My Trip/activities/111/split",
+        f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
         json={"split_index": 1, "points": _points_body(_TRACK[:1])},
     )
     assert resp.status_code == 422
@@ -273,7 +285,7 @@ def test_split_without_points_uses_stored_track(env):
     the stored geometry."""
     client, engine = env
     resp = client.post(
-        "/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+        f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     assert resp.status_code == 200, resp.text
     tail_id = next(i for i in (a["id"] for a in resp.json()["activities"]) if i < 0)
     assert _decoded(engine, 111) == _TRACK[:3]
@@ -294,7 +306,7 @@ def test_split_with_edited_points_apportions_times_against_the_stored_track(env)
     client, _ = env
     trimmed = _TRACK[:4]
     resp = client.post(
-        "/api/projects/My Trip/activities/111/split",
+        f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
         json={"split_index": 1, "points": _points_body(trimmed)},
     )
     assert resp.status_code == 200, resp.text
@@ -312,16 +324,16 @@ def test_split_with_edited_points_apportions_times_against_the_stored_track(env)
 
 def test_delete_local_removes_row_and_item(env):
     client, engine = env
-    resp = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     tail_id = next(i for i in (a["id"] for a in resp.json()["activities"]) if i < 0)
 
-    resp = client.delete(f"/api/projects/My Trip/activities/{tail_id}/local")
+    resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/activities/{tail_id}/local")
     assert resp.status_code == 204
 
     with Session(engine) as sess:
         assert sess.get(DBActivity, tail_id) is None
     # Head remains, tail item gone.
-    body = client.get("/api/projects/My Trip").json()
+    body = client.get(f"/api/projects/{_trip_id('My Trip')}").json()
     ids = [it.get("activity_id") for it in body["items"] if it["item_type"] == "activity"]
     assert ids == [111]
 
@@ -330,7 +342,7 @@ def test_delete_local_rejects_strava_id(env):
     client, _ = env
     # 111 comes from Strava (it has a strava_id) — not deletable through this
     # endpoint, which deletes only what the app made.
-    resp = client.delete("/api/projects/My Trip/activities/111/local")
+    resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/activities/111/local")
     assert resp.status_code == 404
 
 
@@ -373,12 +385,12 @@ def test_split_across_projects_allocates_distinct_ids(env):
         uid = sess.exec(select(UserInfo)).first().id   # user seeded by the fixture
     _seed_second_project(engine, uid)
 
-    r1 = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    r1 = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     assert r1.status_code == 200, r1.text
     tail1 = next(i for i in (a["id"] for a in r1.json()["activities"]) if i < 0)
     assert tail1 < 0
 
-    r2 = client.post("/api/projects/Trip Two/activities/222/split", json={"split_index": 2})
+    r2 = client.post(f"/api/projects/{_trip_id('Trip Two')}/activities/222/split", json={"split_index": 2})
     assert r2.status_code == 200, r2.text
     tail2 = next(i for i in (a["id"] for a in r2.json()["activities"]) if i < 0)
     assert tail2 < 0
@@ -390,11 +402,11 @@ def test_resplit_renumbers_whole_family(env):
     members to reflect the new size (issue #45 follow-up) - not append another
     "(2)" suffix onto whatever name the piece already carries."""
     client, _ = env
-    r1 = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    r1 = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     tail1_id = next(i for i in (a["id"] for a in r1.json()["activities"]) if i < 0)
 
     # Split the tail again (it has points[2:5] = 3 points, so index 1 is valid).
-    r2 = client.post(f"/api/projects/My Trip/activities/{tail1_id}/split", json={"split_index": 1})
+    r2 = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/{tail1_id}/split", json={"split_index": 1})
     assert r2.status_code == 200, r2.text
     acts = {a["id"]: a for a in r2.json()["activities"]}
     assert len(acts) == 3
@@ -409,17 +421,17 @@ def test_delete_local_renumbers_survivors(env):
     """Deleting one piece of a 3-way split family must renumber the remaining
     two back down to (1/2)/(2/2), not leave stale (i/3) numbering."""
     client, _ = env
-    r1 = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    r1 = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     tail1_id = next(i for i in (a["id"] for a in r1.json()["activities"]) if i < 0)
-    r2 = client.post(f"/api/projects/My Trip/activities/{tail1_id}/split", json={"split_index": 1})
+    r2 = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/{tail1_id}/split", json={"split_index": 1})
     acts = {a["id"]: a for a in r2.json()["activities"]}
     tail_ids = sorted(i for i in acts if i < 0)
     assert len(tail_ids) == 2
 
-    resp = client.delete(f"/api/projects/My Trip/activities/{tail_ids[0]}/local")
+    resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/activities/{tail_ids[0]}/local")
     assert resp.status_code == 204
 
-    body = client.get("/api/projects/My Trip").json()
+    body = client.get(f"/api/projects/{_trip_id('My Trip')}").json()
     names = sorted(a["name"] for a in body["activities"])
     assert names == ["Ride (1/2)", "Ride (2/2)"]
 
@@ -428,13 +440,13 @@ def test_delete_local_restores_plain_name_when_family_reduced_to_one(env):
     """Deleting the only split tail leaves a single piece - it should get its
     plain base name back, not a stale "(1/1)"."""
     client, _ = env
-    r1 = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    r1 = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     tail_id = next(i for i in (a["id"] for a in r1.json()["activities"]) if i < 0)
 
-    resp = client.delete(f"/api/projects/My Trip/activities/{tail_id}/local")
+    resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/activities/{tail_id}/local")
     assert resp.status_code == 204
 
-    body = client.get("/api/projects/My Trip").json()
+    body = client.get(f"/api/projects/{_trip_id('My Trip')}").json()
     assert [a["name"] for a in body["activities"]] == ["Ride"]
 
 
@@ -448,7 +460,7 @@ def test_split_skips_renumbering_for_encrypted_name(env, monkeypatch):
         sess.add(act)
         sess.commit()
 
-    resp = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     assert resp.status_code == 200, resp.text
     acts = {a["id"]: a for a in resp.json()["activities"]}
     assert acts[111]["name"] == "v1.abc.def"  # untouched
@@ -463,14 +475,14 @@ def test_delete_split_item_removes_local_row_and_allows_resplit(env):
     must now also delete the local row, so re-splitting succeeds.
     """
     client, engine = env
-    r1 = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 2})
+    r1 = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 2})
     tail_id = next(i for i in (a["id"] for a in r1.json()["activities"]) if i < 0)
 
-    items = client.get("/api/projects/My Trip").json()["items"]
+    items = client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
     tail_index = next(i for i, it in enumerate(items)
                       if it["item_type"] == "activity" and (it.get("activity_id") or 0) < 0)
 
-    assert client.delete(f"/api/projects/My Trip/items/{tail_index}").status_code == 204
+    assert client.delete(f"/api/projects/{_trip_id('My Trip')}/items/{tail_index}").status_code == 204
 
     # The local row is gone — not merely unlinked.
     with Session(engine) as sess:
@@ -479,7 +491,7 @@ def test_delete_split_item_removes_local_row_and_allows_resplit(env):
     # Re-splitting the same head must succeed (previously collided on the orphan).
     # The head kept points[:3] from the first split, so split_index=1 is the only
     # in-range boundary now.
-    r2 = client.post("/api/projects/My Trip/activities/111/split", json={"split_index": 1})
+    r2 = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split", json={"split_index": 1})
     assert r2.status_code == 200, r2.text
 
 
@@ -493,7 +505,7 @@ def test_delete_split_item_removes_local_row_and_allows_resplit(env):
 
 
 def _split_and_get_tail(client):
-    resp = client.post("/api/projects/My Trip/activities/111/split",
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
                        json={"split_index": 2})
     assert resp.status_code == 200, resp.text
     return next(i for i in (a["id"] for a in resp.json()["activities"]) if i < 0)
@@ -526,7 +538,7 @@ def test_reset_on_a_fresh_tail_is_a_noop(env):
         poly, dist = before.summary_polyline, before.distance
         moving, elapsed = before.moving_time, before.elapsed_time
 
-    resp = client.post(f"/api/projects/My Trip/activities/{tail_id}/reset")
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/{tail_id}/reset")
     assert resp.status_code == 200, resp.text
 
     with Session(engine) as sess:
@@ -550,14 +562,14 @@ def test_reset_on_an_edited_tail_restores_the_post_split_track(env):
     tail_id = _split_and_get_tail(client)
 
     # Trim the tail to its first two points.
-    resp = client.put(f"/api/projects/My Trip/activities/{tail_id}/track",
+    resp = client.put(f"/api/projects/{_trip_id('My Trip')}/activities/{tail_id}/track",
                       json={"points": _points_body(_TRACK[2:4])})
     assert resp.status_code == 200, resp.text
     with Session(engine) as sess:
         assert polyline_lib.decode(
             sess.get(DBActivity, tail_id).summary_polyline) == _TRACK[2:4]
 
-    resp = client.post(f"/api/projects/My Trip/activities/{tail_id}/reset")
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/{tail_id}/reset")
     assert resp.status_code == 200, resp.text
 
     with Session(engine) as sess:
@@ -576,14 +588,14 @@ def test_reset_on_an_edited_tail_restores_the_post_split_track(env):
 
 
 def _items(client):
-    return client.get("/api/projects/My Trip").json()["items"]
+    return client.get(f"/api/projects/{_trip_id('My Trip')}").json()["items"]
 
 
 def test_reset_on_a_split_root_removes_the_pieces(env):
     client, engine = env
     tail_id = _split_and_get_tail(client)
 
-    resp = client.post("/api/projects/My Trip/activities/111/reset")
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset")
     assert resp.status_code == 200, resp.text
 
     with Session(engine) as sess:
@@ -609,7 +621,7 @@ def test_reset_on_a_split_root_restores_the_plain_name(env):
     with Session(engine) as sess:
         assert sess.get(DBActivity, 111).name == "Ride (1/2)"
 
-    assert client.post("/api/projects/My Trip/activities/111/reset").status_code == 200
+    assert client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset").status_code == 200
 
     with Session(engine) as sess:
         # "(1/2)" is meaningless once it is no longer one of two.
@@ -619,7 +631,7 @@ def test_reset_on_a_split_root_restores_the_plain_name(env):
 def _split_twice(client, engine):
     """111 → [111, first] → [111, first, second], second cut out of first."""
     first = _split_and_get_tail(client)
-    resp = client.post(f"/api/projects/My Trip/activities/{first}/split",
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/{first}/split",
                        json={"split_index": 1})
     assert resp.status_code == 200, resp.text
     second = next(i for i in (a["id"] for a in resp.json()["activities"])
@@ -638,7 +650,7 @@ def test_reset_on_a_split_root_removes_pieces_split_out_of_pieces(env):
     client, engine = env
     first_tail, second_tail = _split_twice(client, engine)
 
-    assert client.post("/api/projects/My Trip/activities/111/reset").status_code == 200
+    assert client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset").status_code == 200
 
     with Session(engine) as sess:
         assert sess.get(DBActivity, first_tail) is None
@@ -657,7 +669,7 @@ def test_reset_on_a_resplit_piece_removes_its_own_children_only(env):
             sess.get(DBActivity, first_tail).summary_polyline) == _TRACK[2:4]
 
     assert client.post(
-        f"/api/projects/My Trip/activities/{first_tail}/reset").status_code == 200
+        f"/api/projects/{_trip_id('My Trip')}/activities/{first_tail}/reset").status_code == 200
 
     with Session(engine) as sess:
         # The middle piece grew back over its child's span...
@@ -682,14 +694,14 @@ def test_deleting_a_middle_piece_reparents_its_children(env):
     items = _items(client)
     idx = next(i for i, it in enumerate(items)
                if it.get("activity_id") == first_tail)
-    assert client.delete(f"/api/projects/My Trip/items/{idx}").status_code == 204
+    assert client.delete(f"/api/projects/{_trip_id('My Trip')}/items/{idx}").status_code == 204
 
     with Session(engine) as sess:
         # The grandchild now hangs off the root directly.
         assert sess.get(DBActivity, second_tail).split_parent_id == 111
 
     # ...so resetting the root still reaches it.
-    assert client.post("/api/projects/My Trip/activities/111/reset").status_code == 200
+    assert client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset").status_code == 200
     with Session(engine) as sess:
         assert sess.get(DBActivity, second_tail) is None
 
@@ -701,7 +713,7 @@ def test_reset_on_a_tail_leaves_its_siblings_alone(env):
     tail_id = _split_and_get_tail(client)
 
     assert client.post(
-        f"/api/projects/My Trip/activities/{tail_id}/reset").status_code == 200
+        f"/api/projects/{_trip_id('My Trip')}/activities/{tail_id}/reset").status_code == 200
 
     with Session(engine) as sess:
         # Both pieces still there, still named as a family of two.
@@ -716,11 +728,11 @@ def test_reset_on_an_unsplit_activity_touches_no_items(env):
     family, so reset is still just a geometry restore."""
     client, engine = env
     before = len(_items(client))
-    resp = client.put("/api/projects/My Trip/activities/111/track",
+    resp = client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
                       json={"points": _points_body(_TRACK[:3])})
     assert resp.status_code == 200, resp.text
 
-    assert client.post("/api/projects/My Trip/activities/111/reset").status_code == 200
+    assert client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset").status_code == 200
 
     assert len(_items(client)) == before
     with Session(engine) as sess:
@@ -733,7 +745,7 @@ def test_split_parent_id_reaches_the_client(env):
     """The editor walks this field to decide whether to warn, so it has to
     survive serialisation — a piece carries its parent's id, the root None."""
     client, _ = env
-    resp = client.post("/api/projects/My Trip/activities/111/split",
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/split",
                        json={"split_index": 2})
     acts = {a["id"]: a for a in resp.json()["activities"]}
     tail = next(a for i, a in acts.items() if i < 0)

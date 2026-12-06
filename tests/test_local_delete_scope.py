@@ -1,4 +1,4 @@
-"""DELETE /{name}/activities/{id}/local must be scoped to the project (#405).
+"""DELETE /{trip_id}/activities/{id}/local must be scoped to the project (#405).
 
 ``ActivityMixin.delete_local_activity`` validated that the row was local and
 existed, but never that the row belonged to the project the call named. The route's permission check proves you may edit *that* project — so an
@@ -47,6 +47,18 @@ _GPX = (
     '<trkpt lat="45.002" lon="6.002"><ele>515.0</ele></trkpt>'
     '</trkseg></trk></gpx>'
 ).encode("utf-8")
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 def _strava_activity(activity_id: int, user_info_id: int) -> DBActivity:
@@ -111,7 +123,7 @@ def _lock_version(engine, name):
 def _split_tail(client, project="Trip A", activity_id=111):
     """Split `activity_id` in `project` and return the new local tail's id."""
     resp = client.post(
-        f"/api/projects/{project}/activities/{activity_id}/split",
+        f"/api/projects/{_trip_id(project)}/activities/{activity_id}/split",
         json={"split_index": 2})
     assert resp.status_code == 200, resp.text
     return next(i for i in (a["id"] for a in resp.json()["activities"]) if i < 0)
@@ -119,7 +131,7 @@ def _split_tail(client, project="Trip A", activity_id=111):
 
 def _import_gpx(client, project="Trip A"):
     resp = client.post(
-        f"/api/projects/{project}/activities/import-gpx",
+        f"/api/projects/{_trip_id(project)}/activities/import-gpx",
         files={"file": ("track.gpx", _GPX, "application/gpx+xml")},
         data={"date": "2024-06-01", "start_time": "09:00",
               "end_time": "10:00", "activity_type": "Hike"},
@@ -129,7 +141,7 @@ def _import_gpx(client, project="Trip A"):
 
 
 def _activity_ids(client, project):
-    body = client.get(f"/api/projects/{project}").json()
+    body = client.get(f"/api/projects/{_trip_id(project)}").json()
     return [it.get("activity_id") for it in body["items"]
             if it["item_type"] == "activity"]
 
@@ -140,7 +152,7 @@ def test_cross_trip_delete_of_split_tail_is_404_and_deletes_nothing(env):
     client, engine = env
     tail_id = _split_tail(client)
 
-    resp = client.delete(f"/api/projects/Trip B/activities/{tail_id}/local")
+    resp = client.delete(f"/api/projects/{_trip_id('Trip B')}/activities/{tail_id}/local")
     assert resp.status_code == 404, resp.text
 
     with Session(engine) as sess:
@@ -155,7 +167,7 @@ def test_cross_trip_delete_of_gpx_import_is_404_and_deletes_nothing(env):
     imported = _import_gpx(client)
     assert imported < 0                                    # a local row
 
-    resp = client.delete(f"/api/projects/Trip B/activities/{imported}/local")
+    resp = client.delete(f"/api/projects/{_trip_id('Trip B')}/activities/{imported}/local")
     assert resp.status_code == 404, resp.text
 
     with Session(engine) as sess:
@@ -171,7 +183,7 @@ def test_cross_trip_delete_does_not_bump_the_wrong_lock_version(env):
     before = _lock_version(engine, "Trip B")
 
     assert client.delete(
-        f"/api/projects/Trip B/activities/{tail_id}/local").status_code == 404
+        f"/api/projects/{_trip_id('Trip B')}/activities/{tail_id}/local").status_code == 404
     assert _lock_version(engine, "Trip B") == before
 
 
@@ -181,7 +193,7 @@ def test_split_tail_is_deletable_from_its_own_trip(env):
     client, engine = env
     tail_id = _split_tail(client)
 
-    resp = client.delete(f"/api/projects/Trip A/activities/{tail_id}/local")
+    resp = client.delete(f"/api/projects/{_trip_id('Trip A')}/activities/{tail_id}/local")
     assert resp.status_code == 204, resp.text
     with Session(engine) as sess:
         assert sess.get(DBActivity, tail_id) is None
@@ -192,7 +204,7 @@ def test_gpx_import_is_deletable_from_its_own_trip(env):
     client, engine = env
     imported = _import_gpx(client)
 
-    resp = client.delete(f"/api/projects/Trip A/activities/{imported}/local")
+    resp = client.delete(f"/api/projects/{_trip_id('Trip A')}/activities/{imported}/local")
     assert resp.status_code == 204, resp.text
     with Session(engine) as sess:
         assert sess.get(DBActivity, imported) is None
@@ -207,7 +219,7 @@ def test_a_trips_own_delete_survives_a_second_trip_holding_a_local_row(env):
     tail_b = _split_tail(client, "Trip B", 222)
 
     assert client.delete(
-        f"/api/projects/Trip A/activities/{tail_a}/local").status_code == 204
+        f"/api/projects/{_trip_id('Trip A')}/activities/{tail_a}/local").status_code == 204
     with Session(engine) as sess:
         assert sess.get(DBActivity, tail_a) is None
         assert sess.get(DBActivity, tail_b) is not None
@@ -232,7 +244,7 @@ def test_orphaned_local_row_is_deletable(env):
         sess.add(_strava_activity(-99, owner_id))
         sess.commit()
 
-    resp = client.delete("/api/projects/Trip B/activities/-99/local")
+    resp = client.delete(f"/api/projects/{_trip_id('Trip B')}/activities/-99/local")
     assert resp.status_code == 204, resp.text
     with Session(engine) as sess:
         assert sess.get(DBActivity, -99) is None
@@ -247,12 +259,12 @@ def test_deleting_the_timeline_item_still_removes_the_local_row(env):
     client, engine = env
     tail_id = _split_tail(client)
 
-    items = client.get("/api/projects/Trip A").json()["items"]
+    items = client.get(f"/api/projects/{_trip_id('Trip A')}").json()["items"]
     tail_index = next(i for i, it in enumerate(items)
                       if it["item_type"] == "activity"
                       and (it.get("activity_id") or 0) < 0)
     assert client.delete(
-        f"/api/projects/Trip A/items/{tail_index}").status_code == 204
+        f"/api/projects/{_trip_id('Trip A')}/items/{tail_index}").status_code == 204
 
     with Session(engine) as sess:
         assert sess.get(DBActivity, tail_id) is None       # not merely unlinked
@@ -274,7 +286,7 @@ def test_row_referenced_by_two_projects_is_refused_not_destroyed(env):
 
     for project in ("Trip A", "Trip B"):
         resp = client.delete(
-            f"/api/projects/{project}/activities/{tail_id}/local")
+            f"/api/projects/{_trip_id(project)}/activities/{tail_id}/local")
         assert resp.status_code == 404, f"{project}: {resp.text}"
     with Session(engine) as sess:
         assert sess.get(DBActivity, tail_id) is not None
@@ -338,7 +350,7 @@ def test_the_owner_deletes_a_departed_companions_encrypted_local_row(team):
     from models.project_db import DBActivityGeoPrepared
     client, engine = team
 
-    resp = client.delete("/api/projects/Trip/activities/-40/local")
+    resp = client.delete(f"/api/projects/{_trip_id('Trip')}/activities/-40/local")
 
     assert resp.status_code == 204, resp.text
     with Session(engine) as sess:
@@ -352,7 +364,7 @@ def test_a_row_another_trip_holds_is_still_refused(team):
     from models.project_db import DBActivityGeoPrepared
     client, engine = team
 
-    resp = client.delete("/api/projects/Trip/activities/-41/local")
+    resp = client.delete(f"/api/projects/{_trip_id('Trip')}/activities/-41/local")
 
     assert resp.status_code == 404, resp.text
     with Session(engine) as sess:

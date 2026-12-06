@@ -124,6 +124,7 @@ class _Env:
             sess.add(project)
             sess.commit()
             self.project = project.id
+            self.trip_id = project.public_id
             sess.add(DBProjectMember(project_id=self.project, user_info_id=self.mate,
                                      role="editor", invited_by=self.owner))
             sess.add(DBProjectMember(project_id=self.project, user_info_id=self.viewer,
@@ -141,8 +142,7 @@ class _Env:
         return self
 
     def url(self, path: str = "") -> str:
-        q = "" if self.who == self.owner else f"?owner={self.owner}"
-        return f"/api/projects/Trip/photo-upgrade/scans{path}{q}"
+        return f"/api/projects/{self.trip_id}/photo-upgrade/scans{path}"
 
     # Trip photos
 
@@ -324,6 +324,18 @@ def test_a_viewer_is_refused_and_a_stranger_finds_nothing(env):
     env.as_(env.stranger)
     assert env.client.post(env.url(), json=_scan_body()).status_code == 404
     assert env.all_scans() == []
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    with Session(env.engine) as sess:
+        row = sess.get(DBProject, env.project)
+        row.name = "Renamed"
+        sess.add(row)
+        sess.commit()
+    assert env.client.post(env.url(), json=_scan_body()).status_code == 202
+    env.as_(env.stranger)
+    assert env.client.post(env.url(), json=_scan_body()).status_code == 404
 
 
 def test_a_scan_with_nothing_to_check_is_refused(env):

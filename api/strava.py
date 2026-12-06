@@ -9,7 +9,7 @@ Routes:
     DELETE /api/strava/disconnect           — revokes at Strava, removes token + cached activity list
     GET    /api/strava/activities           — browse user's Strava activities (with filters)
     GET    /api/strava/cache/status         — cache age + activity count
-    POST   /api/projects/{name}/strava/sync — syncs Strava activities into a project
+    POST   /api/projects/{trip_id}/strava/sync — syncs Strava activities into a project
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from models.db import get_session
 
 from api.deps import get_current_user
 from api.geo import bust_geo_cache
-from api.project_access import OwnerParam, resolve_project
+from api.project_access import resolve_trip
 from models.project_db import DBStravaCache
 from models.user import StravaOAuthCode, StravaToken, UserInfo
 from src.api.strava_client import StravaAPI
@@ -648,11 +648,10 @@ def strava_activities(
     start_date: Optional[str] = None,   # YYYY-MM-DD
     end_date: Optional[str] = None,     # YYYY-MM-DD
     types: Optional[str] = None,        # comma-separated, e.g. "Run,Ride"
-    project: Optional[str] = None,      # project name to compute in_project
+    trip_id: Optional[str] = None,      # trip to compute in_project for
     refresh: bool = False,              # bypass cache and re-fetch from Strava
     page: int = 1,                      # 1-based page number
     per_page: int = 50,                 # items per page (max 200)
-    owner: OwnerParam = None,           # project's owner, if not the caller
 ):
     """Browse the current user's Strava activities with optional filters.
 
@@ -660,7 +659,7 @@ def strava_activities(
     Filters (date, type) are applied in-memory so filter changes are instant.
     Results are paginated: use `page` / `per_page` to walk through them.
     Pass `refresh=true` to force a full re-fetch and rebuild the cache.
-    Each activity includes an `in_project` flag when `project` is specified.
+    Each activity includes an `in_project` flag when `trip_id` is specified.
     """
     user_info_id = int(current_user["sub"])
 
@@ -718,10 +717,10 @@ def strava_activities(
     activities.sort(key=lambda a: a.start_date, reverse=True)
 
     in_project_strava_ids: set = set()
-    if project:
+    if trip_id:
         with get_session() as sess:
             try:
-                proj_row = resolve_project(sess, user_info_id, project, owner)
+                proj_row = resolve_trip(sess, user_info_id, trip_id)
             except HTTPException:
                 proj_row = None
             if proj_row:
@@ -770,12 +769,11 @@ def strava_cache_status(current_user: Annotated[dict, Depends(get_current_user)]
         return {"cached": False, "count": 0, "age_seconds": None}
 
 
-@router.post("/api/projects/{name}/strava/sync", response_model=SyncResultOut,
+@router.post("/api/projects/{trip_id}/strava/sync", response_model=SyncResultOut,
              summary="Sync Strava activities into project")
 def strava_sync(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Fetch all Strava activities and add new ones to the project.
 
@@ -788,7 +786,7 @@ def strava_sync(
     user_id = current_user["sub"]
 
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
 
         token_row = sess.exec(

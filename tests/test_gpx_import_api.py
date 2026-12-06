@@ -1,4 +1,4 @@
-"""API tests for GPX activity import (POST /{name}/activities/import-gpx)."""
+"""API tests for GPX activity import (POST /{trip_id}/activities/import-gpx)."""
 from __future__ import annotations
 
 import time
@@ -14,6 +14,18 @@ from api.deps import get_current_user
 from api.activities import router as activities_router
 from models.project_db import DBActivity, DBProject, DBProjectMember
 from models.user import UserInfo
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 def _gpx_xml(tracks):
@@ -87,10 +99,8 @@ def _post_import(client, *, filename="track.gpx", content=_SINGLE_TRACK_GPX,
         "date": date, "start_time": start_time, "end_time": end_time,
         "activity_type": activity_type,
     }
-    params = {"owner": owner} if owner is not None else {}
     return client.post(
-        f"/api/projects/{project}/activities/import-gpx",
-        params=params,
+        f"/api/projects/{_trip_id(project, owner)}/activities/import-gpx",
         files={"file": (filename, content, "application/gpx+xml")},
         data=data,
     )
@@ -112,7 +122,7 @@ def test_happy_path_imports_gpx_activity(env, monkeypatch):
     activity_id = body["activity_id"]
     assert body["total"] == 1
 
-    track_resp = client.get(f"/api/projects/Trip/activities/{activity_id}/track")
+    track_resp = client.get(f"/api/projects/{_trip_id('Trip')}/activities/{activity_id}/track")
     assert track_resp.status_code == 200, track_resp.text
     act = track_resp.json()
     assert act["source"] == "gpx"

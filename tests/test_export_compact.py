@@ -52,6 +52,18 @@ from src.project.project_io import ProjectIO
 _BYTES_PER_POINT = {"strava": 25, "gpx": 32, "gpx-unrounded": 45}
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     import api.router as router
@@ -175,7 +187,7 @@ def _import(client, name: str, content: bytes, on_conflict: str | None = None):
 
 
 def _export(client, name: str) -> bytes:
-    r = client.get(f"/api/projects/{name}/export-traxj")
+    r = client.get(f"/api/projects/{_trip_id(name)}/export-traxj")
     assert r.status_code == 200, r.text
     return r.content
 
@@ -233,7 +245,7 @@ def test_the_trip_export_is_compact(client):
 def test_the_trip_file_inside_the_zip_export_is_compact(client):
     assert _import(client, "Alps", _trip(2, 50)).status_code == 201
 
-    r = client.get("/api/projects/Alps/export-zip")
+    r = client.get(f"/api/projects/{_trip_id('Alps')}/export-zip")
 
     assert r.status_code == 200, r.text
     zf = zipfile.ZipFile(io.BytesIO(r.content))

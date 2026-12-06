@@ -3,7 +3,7 @@
 Covers the column (random 32-hex, distinct, kept by a rename), the migration
 that backfills trips created before it, ``resolve_trip``'s access semantics,
 and the responses that hand out a trip: the list, create, rename, import and
-invite accept carry ``trip_id``; ``/meta`` and ``GET /{name}`` carry the
+invite accept carry ``trip_id``; ``/meta`` and ``GET /{trip_id}`` carry the
 owner's ``owner_id``.
 """
 from __future__ import annotations
@@ -131,13 +131,28 @@ def test_two_trips_get_different_ids(env):
 def test_a_rename_keeps_the_id(env):
     client, engine, ids, _ = env
     trip_id = _create(client, "Alps")["trip_id"]
-    r = client.put("/api/projects/Alps", json={"new_name": "Pyrenees"})
+    r = client.put(f"/api/projects/{trip_id}", json={"new_name": "Pyrenees"})
     assert r.status_code == 200, r.text
     assert r.json() == {"trip_id": trip_id, "name": "Pyrenees", "trip_start": None}
     assert _row(engine, ids["owner"], "Pyrenees").public_id == trip_id
 
 
-# ── The migration ─────────────────────────────────────────────────────────────
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The project routes reach a renamed trip by the same id (U6); a
+    stranger gets 404."""
+    client, _, _, act_as = env
+    trip_id = _create(client, "Alps")["trip_id"]
+    assert client.put(f"/api/projects/{trip_id}",
+                      json={"new_name": "Pyrenees"}).status_code == 200
+
+    r = client.get(f"/api/projects/{trip_id}/meta")
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "Pyrenees"
+    act_as("stranger")
+    assert client.get(f"/api/projects/{trip_id}/meta").status_code == 404
+
+
+# ── The migration─────────────────────────────────────────────────────────────
 
 @pytest.fixture
 def migration_db(tmp_path, monkeypatch):
@@ -297,19 +312,19 @@ def test_import_answers_with_trip_id(env, do_import):
 def test_invite_accept_answers_with_trip_id(env):
     client, _, ids, act_as = env
     trip_id = _create(client, "Alps")["trip_id"]
-    token = client.post("/api/projects/Alps/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{trip_id}/members/invite").json()["token"]
     act_as("editor")
     r = client.post(f"/api/invites/{token}/accept")
     assert r.status_code == 200, r.text
     assert r.json() == {"trip_id": trip_id, "name": "Alps", "owner_id": ids["owner"]}
 
 
-@pytest.mark.parametrize("path", ["/api/projects/Alps/meta", "/api/projects/Alps"])
+@pytest.mark.parametrize("path", ["/api/projects/{}/meta", "/api/projects/{}"])
 @pytest.mark.parametrize("who", ["owner", "editor"])
 def test_meta_and_details_carry_the_owners_id(shared_trip, path, who):
-    (client, _, ids, act_as), _, _ = shared_trip
+    (client, _, ids, act_as), trip_id, _ = shared_trip
     act_as(who)
-    r = client.get(path, params={"owner": ids["owner"]})
+    r = client.get(path.format(trip_id))
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["owner_id"] == ids["owner"]

@@ -28,6 +28,18 @@ _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02), (48.0, 2.03), (48.0, 2.04)]
 _ELEV = [100.0, 120.0, 110.0, 140.0, 130.0]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _seed(engine):
     with Session(engine) as sess:
         u = UserInfo(display_name="A", email="a@e.com")
@@ -75,7 +87,7 @@ def _find_act(body, aid=111):
 
 def test_get_activity_track_returns_editor_payload(env):
     client, _ = env
-    resp = client.get("/api/projects/My Trip/activities/111/track")
+    resp = client.get(f"/api/projects/{_trip_id('My Trip')}/activities/111/track")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["id"] == 111
@@ -90,13 +102,13 @@ def test_get_activity_track_returns_editor_payload(env):
 
 def test_get_activity_track_unknown_activity_is_404(env):
     client, _ = env
-    resp = client.get("/api/projects/My Trip/activities/999/track")
+    resp = client.get(f"/api/projects/{_trip_id('My Trip')}/activities/999/track")
     assert resp.status_code == 404
 
 
 def test_get_activity_track_unknown_project_is_404(env):
     client, _ = env
-    resp = client.get("/api/projects/No Such Trip/activities/111/track")
+    resp = client.get("/api/projects/no-such-trip/activities/111/track")
     assert resp.status_code == 404
 
 
@@ -105,7 +117,7 @@ def test_trim_reduces_distance_and_sets_edited(env):
     # Trim to the first three points.
     points = [{"lat": lat, "lng": lng, "elev": e}
               for (lat, lng), e in zip(_TRACK[:3], _ELEV[:3])]
-    resp = client.put("/api/projects/My Trip/activities/111/track", json={"points": points})
+    resp = client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track", json={"points": points})
     assert resp.status_code == 200, resp.text
     act = _find_act(resp.json())
     assert act["is_edited"] is True
@@ -138,14 +150,14 @@ def test_edit_track_reload_defers_full_elevation_profile(env, monkeypatch):
     monkeypatch.setattr(activities_mod._repo, "get_project", _spy)
     points = [{"lat": lat, "lng": lng, "elev": e}
               for (lat, lng), e in zip(_TRACK[:3], _ELEV[:3])]
-    resp = client.put("/api/projects/My Trip/activities/111/track", json={"points": points})
+    resp = client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track", json={"points": points})
     assert resp.status_code == 200, resp.text
     assert seen[-1].get("include_elevation") is False
 
 
 def test_track_edit_requires_two_points(env):
     client, _ = env
-    resp = client.put("/api/projects/My Trip/activities/111/track",
+    resp = client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
                       json={"points": [{"lat": 48.0, "lng": 2.0}]})
     assert resp.status_code == 422
 
@@ -154,9 +166,9 @@ def test_reset_restores_original(env):
     client, engine = env
     points = [{"lat": lat, "lng": lng, "elev": e}
               for (lat, lng), e in zip(_TRACK[:2], _ELEV[:2])]
-    client.put("/api/projects/My Trip/activities/111/track", json={"points": points})
+    client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track", json={"points": points})
 
-    resp = client.post("/api/projects/My Trip/activities/111/reset")
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset")
     assert resp.status_code == 200, resp.text
     act = _find_act(resp.json())
     assert act["is_edited"] is False
@@ -183,7 +195,7 @@ def test_reset_restores_the_original_elevation_gain(env):
     with Session(engine) as sess:
         before = sess.get(DBActivity, 111).total_elevation_gain
 
-    client.put("/api/projects/My Trip/activities/111/track",
+    client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track",
                json={"points": [{"lat": 48.0, "lng": 2.0, "elev": 100.0},
                                 {"lat": 48.0, "lng": 2.01, "elev": 120.0},
                                 {"lat": 48.0, "lng": 2.02, "elev": 110.0}]})
@@ -192,7 +204,7 @@ def test_reset_restores_the_original_elevation_gain(env):
         assert edited.total_elevation_gain != pytest.approx(before)
         assert edited.original_total_elevation_gain == pytest.approx(before)
 
-    client.post("/api/projects/My Trip/activities/111/reset")
+    client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset")
     with Session(engine) as sess:
         row = sess.get(DBActivity, 111)
         assert row.total_elevation_gain == pytest.approx(before)
@@ -201,7 +213,7 @@ def test_reset_restores_the_original_elevation_gain(env):
 
 def test_reset_without_edit_is_conflict(env):
     client, _ = env
-    resp = client.post("/api/projects/My Trip/activities/111/reset")
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset")
     assert resp.status_code == 409
 
 
@@ -211,7 +223,7 @@ def test_reset_reload_defers_full_elevation_profile(env, monkeypatch):
     client, _ = env
     points = [{"lat": lat, "lng": lng, "elev": e}
               for (lat, lng), e in zip(_TRACK[:2], _ELEV[:2])]
-    client.put("/api/projects/My Trip/activities/111/track", json={"points": points})
+    client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track", json={"points": points})
 
     import api.activities as activities_mod
     seen = []
@@ -222,7 +234,7 @@ def test_reset_reload_defers_full_elevation_profile(env, monkeypatch):
         return orig(sess, project_id, **kwargs)
 
     monkeypatch.setattr(activities_mod._repo, "get_project", _spy)
-    resp = client.post("/api/projects/My Trip/activities/111/reset")
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset")
     assert resp.status_code == 200, resp.text
     assert seen[-1].get("include_elevation") is False
 
@@ -231,8 +243,8 @@ def test_reset_recovers_original_times(env):
     client, engine = env
     points = [{"lat": lat, "lng": lng, "elev": e}
               for (lat, lng), e in zip(_TRACK[:3], _ELEV[:3])]
-    client.put("/api/projects/My Trip/activities/111/track", json={"points": points})
-    client.post("/api/projects/My Trip/activities/111/reset")
+    client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track", json={"points": points})
+    client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/reset")
     with Session(engine) as sess:
         row = sess.get(DBActivity, 111)
         # Times scale down on edit then back up on reset — recovered within rounding.
@@ -247,7 +259,7 @@ class TestSyncSkip:
         assert repo.activity_is_edited(111) is False
         points = [{"lat": lat, "lng": lng, "elev": e}
                   for (lat, lng), e in zip(_TRACK[:3], _ELEV[:3])]
-        client.put("/api/projects/My Trip/activities/111/track", json={"points": points})
+        client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track", json={"points": points})
         assert repo.activity_is_edited(111) is True
 
     def test_enrich_activities_skips_edited(self, env):
@@ -277,6 +289,6 @@ class TestSyncSkip:
         client, _ = env
         points = [{"lat": lat, "lng": lng, "elev": e}
                   for (lat, lng), e in zip(_TRACK[:3], _ELEV[:3])]
-        client.put("/api/projects/My Trip/activities/111/track", json={"points": points})
-        resp = client.post("/api/projects/My Trip/activities/111/refresh")
+        client.put(f"/api/projects/{_trip_id('My Trip')}/activities/111/track", json={"points": points})
+        resp = client.post(f"/api/projects/{_trip_id('My Trip')}/activities/111/refresh")
         assert resp.status_code == 409

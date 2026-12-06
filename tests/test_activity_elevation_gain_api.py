@@ -29,6 +29,18 @@ from models.user import UserInfo
 _URL = "/api/activities/{aid}/elevation-gain"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _env(seed: int) -> str:
     """An envelope as ``EncryptedField.encode`` writes one (see
     test_activity_encrypted_edit.py)."""
@@ -134,14 +146,14 @@ def test_a_flat_activity_may_be_written_zero(env):
 
 
 def test_compare_and_swap_with_the_current_version(env):
-    resp = _put(env, total_elevation_gain=50.0, project="Trip", lock_version=7)
+    resp = _put(env, total_elevation_gain=50.0, trip_id=_trip_id("Trip"), lock_version=7)
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"id": 111, "lock_version": 8}
     assert _locks(env["engine"]) == {"Trip": 8, "Other": 3, "Theirs": 5}
 
 
 def test_stale_version_is_refused_and_writes_nothing(env):
-    resp = _put(env, total_elevation_gain=50.0, project="Trip", lock_version=6)
+    resp = _put(env, total_elevation_gain=50.0, trip_id=_trip_id("Trip"), lock_version=6)
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["code"] == "stale_write"
     assert _gain(env["engine"]) == 10.0
@@ -150,12 +162,12 @@ def test_stale_version_is_refused_and_writes_nothing(env):
 
 def test_project_and_lock_version_go_together(env):
     assert _put(env, total_elevation_gain=50.0, lock_version=7).status_code == 422
-    assert _put(env, total_elevation_gain=50.0, project="Trip").status_code == 422
+    assert _put(env, total_elevation_gain=50.0, trip_id=_trip_id("Trip")).status_code == 422
     assert _gain(env["engine"]) == 10.0
 
 
 def test_a_trip_not_holding_the_row_is_404(env):
-    resp = _put(env, total_elevation_gain=50.0, project="Nope", lock_version=7)
+    resp = _put(env, total_elevation_gain=50.0, trip_id="nope", lock_version=7)
     assert resp.status_code == 404
     assert _gain(env["engine"]) == 10.0
 

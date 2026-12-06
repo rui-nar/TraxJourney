@@ -1,6 +1,6 @@
 """The /meta payload cache (issue #178).
 
-``GET /api/projects/{name}/meta`` is what the activity panel blocks on at load
+``GET /api/projects/{trip_id}/meta`` is what the activity panel blocks on at load
 and what the client polls every few seconds while a re-fetch or a route resolve
 is pending; on a large project a cold load measured 11-13 s, most of the
 client's 30 s budget. It now rides the same per-project byte cache as the
@@ -36,6 +36,18 @@ from models.project_db import (
     DBProjectMember,
 )
 from models.user import UserInfo
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -92,7 +104,7 @@ def env(monkeypatch):
 
 
 def _meta(client, *, owner: int | None = None):
-    url = "/api/projects/Trip/meta" + (f"?owner={owner}" if owner else "")
+    url = f"/api/projects/{_trip_id('Trip', owner)}/meta"
     resp = client.get(url)
     assert resp.status_code == 200, resp.text
     return resp
@@ -122,7 +134,7 @@ def test_a_write_invalidates_the_cached_payload(env):
     assert _meta(client).headers["x-cache"] == "MISS"
     assert _meta(client).headers["x-cache"] == "HIT"
 
-    resp = client.patch("/api/projects/Trip/day-meta",
+    resp = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta",
                         json={"days": {"2026-06-01": {"sleeping": "Hotel"}}})
     assert resp.status_code == 200, resp.text
 
@@ -139,7 +151,7 @@ def test_a_content_write_invalidates_it_too(env):
     assert _meta(client).headers["x-cache"] == "HIT"
 
     resp = client.post("/api/journal/", json={
-        "project_name": "Trip",
+        "trip_id": _trip_id("Trip"),
         "date": "2026-06-02",
         "geo_mode": "custom",
         "description": "a new page",
@@ -161,7 +173,7 @@ def test_lock_version_is_exposed_and_bumps_on_content_write(env):
     assert isinstance(before["lock_version"], int)
 
     resp = client.post("/api/journal/", json={
-        "project_name": "Trip",
+        "trip_id": _trip_id("Trip"),
         "date": "2026-06-02",
         "geo_mode": "custom",
         "description": "a new page",
@@ -204,12 +216,12 @@ def test_losing_membership_invalidates_the_cached_role(env):
     assert _meta(client, owner=owner_id).headers["x-cache"] == "HIT"
 
     as_user(owner_id)
-    assert client.delete(f"/api/projects/Trip/members/{mate_id}").status_code == 204
+    assert client.delete(f"/api/projects/{_trip_id('Trip')}/members/{mate_id}").status_code == 204
 
     as_user(mate_id)
     # Access is gone entirely now — the point is that the cached body cannot be
     # what answers, since it was computed while Bob still had a role.
-    assert client.get(f"/api/projects/Trip/meta?owner={owner_id}").status_code in (403, 404)
+    assert client.get(f"/api/projects/{_trip_id('Trip')}/meta").status_code in (403, 404)
 
 
 def test_warming_makes_the_owners_next_load_a_hit(env):

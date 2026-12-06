@@ -1,10 +1,10 @@
 """REST poster endpoints — async server-side A0 poster generation (issue #14).
 
 Routes:
-    POST /api/projects/{name}/poster                    — start a poster job
-    GET  /api/projects/{name}/poster/{job_id}            — poll job status
-    GET  /api/projects/{name}/poster/{job_id}/download   — download the rendered file
-    POST /api/projects/{name}/poster/preview             — fast low-res layout preview
+    POST /api/projects/{trip_id}/poster                 — start a poster job
+    GET  /api/projects/{trip_id}/poster/{job_id}         — poll job status
+    GET  /api/projects/{trip_id}/poster/{job_id}/download   — download the rendered file
+    POST /api/projects/{trip_id}/poster/preview          — fast low-res layout preview
 
     GET  /api/poster/{token}                             — poll job status (unauthenticated)
     GET  /api/poster/{token}/download                     — download the rendered file (unauthenticated)
@@ -19,7 +19,7 @@ notification): the client no longer polls for completion, instead the
 finished job's owner gets an email with a download link, and that link is
 opened from an inbox — possibly on a different device/browser with no active
 session. They live on a separate router (``poster_public_router``, mounted at
-``/api/poster`` rather than under ``/api/projects/{name}``) precisely so they
+``/api/poster`` rather than under ``/api/projects/{trip_id}``) precisely so they
 can skip ``Depends(get_current_user)``; the token itself (a UUID stored on
 the job row, see ``DBPosterJob.download_token``) is the only credential,
 mirroring the existing share-link pattern in ``api/project_shares.py``.
@@ -40,7 +40,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlmodel import select
 
 from api.deps import get_current_user
-from api.project_access import OwnerParam, resolve_project
+from api.project_access import resolve_trip
 from models.project_db import DBPosterJob
 from models.user import UserInfo
 from src.poster.poster_job_runner import run_poster_job
@@ -207,19 +207,18 @@ def _require_consent(sess, owner_id: int, body: PosterRequest) -> None:
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
-@router.post("/{name}/poster", status_code=status.HTTP_201_CREATED,
+@router.post("/{trip_id}/poster", status_code=status.HTTP_201_CREATED,
              response_model=JobIdOut, summary="Start a poster generation job")
 def create_poster_job(
-    name: str,
+    trip_id: str,
     body: PosterRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """Create a pending poster job for a project and render it in the background."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        project = resolve_project(sess, user_info_id, name, owner)
+        project = resolve_trip(sess, user_info_id, trip_id)
         _require_consent(sess, project.user_info_id, body)
         job = DBPosterJob(
             project_id=project.id,
@@ -237,18 +236,17 @@ def create_poster_job(
     return {"job_id": job_id}
 
 
-@router.get("/{name}/poster/{job_id}", response_model=JobStatusOut,
+@router.get("/{trip_id}/poster/{job_id}", response_model=JobStatusOut,
             summary="Get poster job status")
 def get_poster_job_status(
-    name: str,
+    trip_id: str,
     job_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Poll the status of a poster job."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        resolve_project(sess, user_info_id, name, owner)
+        resolve_trip(sess, user_info_id, trip_id)
         job = _get_owned_job(sess, job_id, user_info_id)
         return {
             "status": job.status,
@@ -257,13 +255,12 @@ def get_poster_job_status(
         }
 
 
-@router.get("/{name}/poster/{job_id}/download", summary="Download the rendered poster")
+@router.get("/{trip_id}/poster/{job_id}/download", summary="Download the rendered poster")
 def download_poster(
-    name: str,
+    trip_id: str,
     job_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
     format: str = Query("png", pattern="^(png|pdf)$"),
-    owner: OwnerParam = None,
 ):
     """Return the rendered poster file once the job is done.
 
@@ -273,7 +270,7 @@ def download_poster(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        resolve_project(sess, user_info_id, name, owner)
+        resolve_trip(sess, user_info_id, trip_id)
         job = _get_owned_job(sess, job_id, user_info_id)
         if job.status != "done":
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Poster not ready")
@@ -328,12 +325,11 @@ def download_poster_by_token(token: str, format: str = Query("png", pattern="^(p
     return FileResponse(path_str, media_type=media_type)
 
 
-@router.post("/{name}/poster/preview", summary="Fast low-res poster layout preview")
+@router.post("/{trip_id}/poster/preview", summary="Fast low-res poster layout preview")
 def preview_poster(
-    name: str,
+    trip_id: str,
     body: PosterRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Return a small PNG preview of the real poster for the given request,
     synchronously — no job row, no background task.
@@ -347,7 +343,7 @@ def preview_poster(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project_id = row.id
         owner_id = row.user_info_id
 
@@ -358,7 +354,7 @@ def preview_poster(
         # preview failure would otherwise surface as a bare 500 with no
         # detail — issue #14 feedback point 9 ("preview was not available")
         # was undiagnosable for exactly that reason.
-        _log.exception("Poster preview render failed for project %s", name)
+        _log.exception("Poster preview render failed for trip_id %s", trip_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Preview render failed: {exc}",

@@ -192,15 +192,17 @@ def _source(client, act_as):
     and its ZIP export. Returns (zip bytes, memory id, journal id, memory
     photos, journal photos)."""
     act_as("owner")
-    assert _import_traxj(client, "Alps", _trip()).status_code == 201
-    r = client.get("/api/projects/Alps")
+    r = _import_traxj(client, "Alps", _trip())
+    assert r.status_code == 201
+    trip_id = r.json()["trip_id"]
+    r = client.get(f"/api/projects/{trip_id}")
     items = r.json()["items"]
     (mid,) = [i["memory"]["id"] for i in items if i["item_type"] == "memory"]
     (jid,) = [i["journal"]["id"] for i in items if i["item_type"] == "journal"]
     mem = [_upload(client, "memories", mid, (200, 30, 30)),
            _upload(client, "memories", mid, (30, 200, 30))]
     jnl = [_upload(client, "journal", jid, (30, 30, 200))]
-    r = client.get("/api/projects/Alps/export-zip")
+    r = client.get(f"/api/projects/{trip_id}/export-zip")
     assert r.status_code == 200, r.text
     return r.content, mid, jid, mem, jnl
 
@@ -368,12 +370,14 @@ def test_replace_with_a_copy_s_zip_gives_new_ids_and_keeps_its_photos(env):
     and counts storage exactly under the fresh ids."""
     client, engine, ids, act_as, data = env
     archive, mid, jid, mem, jnl = _source(client, act_as)
-    assert _import_zip(client, "Alps.zip", archive, on_conflict="copy").status_code == 201
-    r = client.get("/api/projects/Alps (2)/export-zip")
+    r = _import_zip(client, "Alps.zip", archive, on_conflict="copy")
+    assert r.status_code == 201
+    copy_id = r.json()["trip_id"]
+    r = client.get(f"/api/projects/{copy_id}/export-zip")
     assert r.status_code == 200, r.text
     copy_archive = r.content
     # The copy goes again, so X's rows hold the highest ids once more.
-    assert client.delete("/api/projects/Alps (2)").status_code == 204
+    assert client.delete(f"/api/projects/{copy_id}").status_code == 204
 
     r = _import_zip(client, "Alps.zip", copy_archive, on_conflict="replace")
 

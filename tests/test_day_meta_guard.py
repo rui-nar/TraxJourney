@@ -33,6 +33,18 @@ from models.project_db import (
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture()
 def env(monkeypatch, tmp_path):
     engine = create_engine(
@@ -79,7 +91,7 @@ def env(monkeypatch, tmp_path):
 
 
 def _patch(client, days: dict | None = None, delete: list | None = None):
-    r = client.patch("/api/projects/Trip/day-meta",
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta",
                      json={"days": days or {}, "delete": delete or []})
     assert r.status_code == 200, r.text
 
@@ -95,8 +107,8 @@ def _stored(engine):
 
 def _companion_journal(client, act_as, ids, date: str):
     act_as("editor")
-    r = client.post(f"/api/journal/?owner={ids['owner']}", json={
-        "project_name": "Trip", "date": date,
+    r = client.post("/api/journal/", json={
+        "trip_id": _trip_id("Trip"), "date": date,
         "geo_mode": "custom", "lat": 1.0, "lon": 2.0,
         "description": "editor's private note",
     })
@@ -143,7 +155,7 @@ def test_clearing_a_day_the_caller_can_see_via_their_own_journal_still_works(env
     dropping — nothing to protect them from."""
     client, engine, ids, act_as = env
     r = client.post("/api/journal/", json={
-        "project_name": "Trip", "date": "2026-07-04",
+        "trip_id": _trip_id("Trip"), "date": "2026-07-04",
         "geo_mode": "custom", "lat": 1.0, "lon": 2.0,
         "description": "my own note",
     })
@@ -186,7 +198,7 @@ def test_the_journals_author_can_still_drop_their_own_day(env):
     _companion_journal(client, act_as, ids, "2026-07-04")
 
     act_as("editor")
-    r = client.patch(f"/api/projects/Trip/day-meta?owner={ids['owner']}",
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta",
                      json={"delete": ["2026-07-04"]})
     assert r.status_code == 200, r.text
 
@@ -248,11 +260,11 @@ def test_a_day_pinned_by_another_members_memory_is_still_droppable(env):
 
 def test_a_legacy_null_author_journal_is_the_owners_on_the_shared_path(env):
     """A NULL author is a pre-#106 row belonging to the project owner. The
-    owner may drop that day; an editor coming through ?owner= may not."""
+    owner may drop that day; an editor of the shared trip may not."""
     client, engine, ids, act_as = env
     _patch(client, {"2026-07-04": {"note": "shared notes"}})
     r = client.post("/api/journal/", json={
-        "project_name": "Trip", "date": "2026-07-04",
+        "trip_id": _trip_id("Trip"), "date": "2026-07-04",
         "geo_mode": "custom", "lat": 1.0, "lon": 2.0,
         "description": "legacy",
     })
@@ -266,7 +278,7 @@ def test_a_legacy_null_author_journal_is_the_owners_on_the_shared_path(env):
         sess.commit()
 
     act_as("editor")
-    r = client.patch(f"/api/projects/Trip/day-meta?owner={ids['owner']}",
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta",
                      json={"delete": ["2026-07-04"]})
     assert r.status_code == 200, r.text
     assert _stored(engine) == {"2026-07-04": {"note": "shared notes"}}
@@ -338,7 +350,7 @@ def test_a_malformed_day_meta_row_does_not_break_loading_the_project(env, blob):
         sess.add(row)
         sess.commit()
 
-    r = client.get("/api/projects/Trip")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert r.status_code == 200, r.text
 
 
@@ -351,7 +363,7 @@ def test_a_malformed_day_meta_row_does_not_break_the_stats_endpoint(env, blob):
     Scope, stated precisely because an earlier version of this docstring
     overstated it: the only caller is ProjectStatsScreen._load, reached from
     the Statistics button, plus the public /share/{token}/stats route. Opening
-    a project is GET /{name}, which has been tolerant since the loader fix, so
+    a project is GET /{trip_id}, which has been tolerant since the loader fix, so
     a bad row never blocked opening or repairing the trip — it broke the
     Statistics screen and the public share stats."""
     client, engine, _, _ = env
@@ -361,5 +373,5 @@ def test_a_malformed_day_meta_row_does_not_break_the_stats_endpoint(env, blob):
         sess.add(row)
         sess.commit()
 
-    r = client.get("/api/projects/Trip/stats")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/stats")
     assert r.status_code == 200, r.text

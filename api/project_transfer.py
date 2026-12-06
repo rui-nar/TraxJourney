@@ -3,9 +3,9 @@
 Routes:
     POST   /api/projects/import              — upload a .traxj file
     POST   /api/projects/import-zip          — upload a ZIP (.traxj + photos)
-    GET    /api/projects/{name}/export       — download project as GPX file
-    GET    /api/projects/{name}/export-traxj — download project as .traxj JSON
-    GET    /api/projects/{name}/export-zip   — download ZIP (.traxj + photos)
+    GET    /api/projects/{trip_id}/export    — download project as GPX file
+    GET    /api/projects/{trip_id}/export-traxj — download project as .traxj JSON
+    GET    /api/projects/{trip_id}/export-zip   — download ZIP (.traxj + photos)
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ from api.geo import bust_geo_cache
 from api.photo_locks import photo_lock
 from api.photo_order import remove as remove_from_order
 from api.photo_write import PhotoWriteConflict, mutate_photos
-from api.project_access import OwnerParam, resolve_project
+from api.project_access import resolve_trip
 import api.project_shared as project_shared
 from api.project_shared import (
     _DATA_DIR, _repo, bust_project_payloads, queue_share_tiles_refresh, queue_stats_refresh,
@@ -723,16 +723,15 @@ _SEGMENT_GPX_POINTS = 50
 _SAFE_NAME = re.compile(r"[^\w\-. ]")
 
 
-@router.get("/{name}/export", summary="Export project as GPX")
+@router.get("/{trip_id}/export", summary="Export project as GPX")
 def export_project_gpx(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Build and send the project as a GPX file."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project = _repo.get_project(
             sess, row.id,
         )
@@ -903,16 +902,15 @@ def _traxj_document(project) -> Dict[str, Any]:
     return data
 
 
-@router.get("/{name}/export-traxj", summary="Export project as .traxj file")
+@router.get("/{trip_id}/export-traxj", summary="Export project as .traxj file")
 def export_project_traxj(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Download the project as a .traxj JSON file (no embedded photos)."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project = _repo.get_project(
             sess, row.id,
             journal_user_id=user_info_id,
@@ -952,17 +950,16 @@ def _iter_chunks(spool: IO[bytes]) -> Iterator[bytes]:
         spool.close()
 
 
-@router.get("/{name}/export-zip", summary="Export project as ZIP (with photos)")
+@router.get("/{trip_id}/export-zip", summary="Export project as ZIP (with photos)")
 def export_project_zip(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Download a ZIP containing the .traxj file, the memory photos and the
     caller's own journal photos (#469)."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         # Memory photos live under the project OWNER's data dir (issue #106) —
         # not the caller's, who may be a companion.
         owner_dir_id = str(row.user_info_id)

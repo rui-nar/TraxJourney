@@ -1,11 +1,11 @@
 """REST transport-segment endpoints — create/update/delete + async route resolution.
 
 Routes:
-    POST   /api/projects/{name}/segments                       — create a connecting segment
-    PUT    /api/projects/{name}/segments/{id}                   — update a segment
-    PUT    /api/projects/{name}/segments/{id}/track             — replace route with a manual edit
-    DELETE /api/projects/{name}/segments/{id}                   — delete a segment
-    POST   /api/projects/{name}/segments/{id}/resolve-route     — trigger async route resolution
+    POST   /api/projects/{trip_id}/segments                    — create a connecting segment
+    PUT    /api/projects/{trip_id}/segments/{id}                — update a segment
+    PUT    /api/projects/{trip_id}/segments/{id}/track          — replace route with a manual edit
+    DELETE /api/projects/{trip_id}/segments/{id}                — delete a segment
+    POST   /api/projects/{trip_id}/segments/{id}/resolve-route  — trigger async route resolution
 """
 from __future__ import annotations
 
@@ -22,9 +22,8 @@ from pydantic import BaseModel, Field
 from api.deps import get_current_user
 from api.geo import bust_geo_cache, warm_geo_cache
 from api.project_access import (
-    OwnerParam,
     journal_visible_positions,
-    resolve_project,
+    resolve_trip,
     translate_insert_after,
 )
 from api.project_shared import _refresh_share_tiles, _refresh_stats_background, _repo, queue_share_tiles_refresh, queue_stats_refresh, warm_meta_cache
@@ -371,14 +370,13 @@ class SegmentBody(BaseModel):
     route_mode: Optional[str] = None  # "great_circle" | "rail"; None = preserve
 
 
-@router.post("/{name}/segments", status_code=status.HTTP_201_CREATED,
+@router.post("/{trip_id}/segments", status_code=status.HTTP_201_CREATED,
              response_model=SegmentIDOut, summary="Add a transport segment")
 def create_segment(
-    name: str,
+    trip_id: str,
     body: SegmentBody,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     user_info_id = int(current_user["sub"])
     seg = ConnectingSegment(
@@ -394,7 +392,7 @@ def create_segment(
     item = ProjectItem(item_type="segment", segment=seg)
 
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_row_id = row.id
 
@@ -427,19 +425,18 @@ def create_segment(
     return {"id": seg.id}
 
 
-@router.put("/{name}/segments/{seg_id}", status_code=status.HTTP_204_NO_CONTENT,
+@router.put("/{trip_id}/segments/{seg_id}", status_code=status.HTTP_204_NO_CONTENT,
             summary="Update a transport segment")
 def update_segment(
-    name: str,
+    trip_id: str,
     seg_id: str,
     body: SegmentBody,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_row_id = row.id
 
@@ -535,15 +532,14 @@ class SegmentTrackOut(BaseModel):
                      "a later auto-resolve (see ResolveRouteRequest.force)")
 
 
-@router.put("/{name}/segments/{seg_id}/track", response_model=SegmentTrackOut,
+@router.put("/{trip_id}/segments/{seg_id}/track", response_model=SegmentTrackOut,
             summary="Replace a segment's route with a manually edited track")
 def edit_segment_track(
-    name: str,
+    trip_id: str,
     seg_id: str,
     body: SegmentTrackEditRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """Overwrite a segment's route geometry with a hand-edited point list (issue #150).
 
@@ -577,7 +573,7 @@ def edit_segment_track(
         )
     mode_for_type = {"train": "rail", "boat": "ferry", "bus": "bus"}
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         project_id = row.id
         # include_heavy=False: this load is only used to find the segment and
         # check its type below — see edit_activity_track for why.
@@ -630,14 +626,13 @@ def edit_segment_track(
     }
 
 
-@router.delete("/{name}/segments/{seg_id}", status_code=status.HTTP_204_NO_CONTENT,
+@router.delete("/{trip_id}/segments/{seg_id}", status_code=status.HTTP_204_NO_CONTENT,
                summary="Delete a transport segment")
 def delete_segment(
-    name: str,
+    trip_id: str,
     seg_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """Delete one transport segment.
 
@@ -653,7 +648,7 @@ def delete_segment(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         project_id = row.id
         if not _repo.delete_segment_row(sess, project_id, seg_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Segment not found")
@@ -679,16 +674,15 @@ class ResolveRouteRequest(BaseModel):
     )
 
 
-@router.post("/{name}/segments/{seg_id}/resolve-route", response_model=RouteResolveTriggered,
+@router.post("/{trip_id}/segments/{seg_id}/resolve-route", response_model=RouteResolveTriggered,
              status_code=status.HTTP_202_ACCEPTED,
              summary="Trigger async route resolution for a train, ferry, or bus segment")
 def resolve_segment_route(
-    name: str,
+    trip_id: str,
     seg_id: str,
     body: ResolveRouteRequest,
     background_tasks: BackgroundTasks,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """
     Schedule OSM-based route resolution for a train, boat, or bus segment.
@@ -715,7 +709,7 @@ def resolve_segment_route(
     user_info_id = int(current_user["sub"])
     started_at = datetime.now(timezone.utc).isoformat()
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_id = row.id
         project = _repo.get_project(

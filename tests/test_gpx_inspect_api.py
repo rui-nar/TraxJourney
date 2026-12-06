@@ -30,6 +30,18 @@ _HEADER = ('<?xml version="1.0"?>'
 _START = datetime(2024, 8, 12, 7, 33, 0, tzinfo=timezone.utc)
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _timed_track(count=40, name="Morning ride", activity_type="cycling",
                  step_m=14.0, seconds=1, start=None, offset="Z"):
     """A recorded track that knows its own name, type and clock."""
@@ -97,15 +109,14 @@ def env(monkeypatch):
 
 def _inspect(client, content=None, filename="track.gpx", owner=None):
     return client.post(
-        "/api/projects/Trip/activities/gpx/inspect",
-        params={"owner": owner} if owner is not None else {},
+        f"/api/projects/{_trip_id('Trip', owner)}/activities/gpx/inspect",
         files={"file": (filename, content or _timed_track(),
                         "application/gpx+xml")})
 
 
 def _import(client, content=None, filename="track.gpx", **fields):
     return client.post(
-        "/api/projects/Trip/activities/import-gpx",
+        f"/api/projects/{_trip_id('Trip')}/activities/import-gpx",
         files={"file": (filename, content or _timed_track(),
                         "application/gpx+xml")},
         data={k: v for k, v in fields.items() if v is not None})
@@ -347,10 +358,9 @@ class TestTheDryRunStaysOffTheEventLoop:
             await asyncio.sleep(0.02)
             started = asyncio.get_event_loop().time()
             await activities_mod.inspect_gpx_file(
-                name="Trip",
+                trip_id=_trip_id("Trip"),
                 current_user={"sub": str(self._owner)},
                 file=_Upload(),
-                owner=None,
             )
             elapsed.append(asyncio.get_event_loop().time() - started)
             # The ticker has to be given a turn AFTER the call to record the gap

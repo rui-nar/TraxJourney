@@ -37,6 +37,18 @@ WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + bytes(range(24))
 GEOMETRY = {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _fake_preview_renderer(monkeypatch, *, raises=None):
     seen = []
 
@@ -86,7 +98,7 @@ def _previews(env):
 
 
 def _post(env, trip="Trip", **body):
-    return env.client.post(f"/api/projects/{trip}/video/preview",
+    return env.client.post(f"/api/projects/{_trip_id(trip)}/video/preview",
                            json={"length_s": 30, **body})
 
 
@@ -112,11 +124,11 @@ def test_happy_path_queues_on_default_renders_and_serves_the_webp(env, monkeypat
     assert job.kind == "preview" and job.download_token is None
     assert json.loads(job.request_json) == seen[0]["request"]
 
-    status = env.client.get(f"/api/projects/Trip/video/preview/{job_id}").json()
+    status = env.client.get(f"/api/projects/{_trip_id('Trip')}/video/preview/{job_id}").json()
     assert status["status"] == "done" and status["progress"] == 1.0
     assert status["expires_at"] == pytest.approx(job.completed_at + 3600)
 
-    r = env.client.get(f"/api/projects/Trip/video/preview/{job_id}/bytes")
+    r = env.client.get(f"/api/projects/{_trip_id('Trip')}/video/preview/{job_id}/bytes")
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "image/webp"
     assert r.content == WEBP
@@ -126,15 +138,15 @@ def test_happy_path_queues_on_default_renders_and_serves_the_webp(env, monkeypat
 def test_status_and_bytes_before_done(env):
     job_id = _post(env).json()["job_id"]
     assert env.client.get(
-        f"/api/projects/Trip/video/preview/{job_id}").json()["status"] == "pending"
+        f"/api/projects/{_trip_id('Trip')}/video/preview/{job_id}").json()["status"] == "pending"
     assert env.client.get(
-        f"/api/projects/Trip/video/preview/{job_id}/bytes").status_code == 404
+        f"/api/projects/{_trip_id('Trip')}/video/preview/{job_id}/bytes").status_code == 404
 
 
 @pytest.mark.parametrize("body", [{"length_s": 45}, {"length_s": 30, "camera": "zoom"},
                                   {"length_s": 30, "height": 480}])
 def test_an_invalid_body_is_422_with_nothing_written(env, body):
-    r = env.client.post("/api/projects/Trip/video/preview", json=body)
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/preview", json=body)
     assert r.status_code == 422, r.text
     assert _jobs(env) == [] and env.enqueued == []
 
@@ -166,8 +178,8 @@ def test_a_real_time_selection_preview_is_stored_like_its_video(env, monkeypatch
         proj.trip_end = "2026-06-13"
         sess.add(proj); sess.commit()
     body = {"pacing": "per_day", "seconds_per_day": 2.5, "days": ["2026-06-10", "2026-06-13"]}
-    assert env.client.post("/api/projects/Trip/video", json=body).status_code == 201
-    r = env.client.post("/api/projects/Trip/video/preview", json=body)
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json=body).status_code == 201
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/preview", json=body)
     assert r.status_code == 201, r.text
     video, preview = _jobs(env)
     expected = {"length_s": real_time_length(2, 2.5), "pacing": "per_day",
@@ -180,7 +192,7 @@ def test_a_real_time_selection_preview_is_stored_like_its_video(env, monkeypatch
 def test_a_selection_preview_asks_and_keeps_only_its_days_geometry(env, monkeypatch):
     from tests.test_video_api import _secret_week
     _secret_week(env)
-    r = env.client.post("/api/projects/SecretWeek/video/preview",
+    r = env.client.post(f"/api/projects/{_trip_id('SecretWeek')}/video/preview",
                         json={"length_s": 30, "days": ["2026-06-11"]})
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["consent_required"] == [502]
@@ -188,7 +200,7 @@ def test_a_selection_preview_asks_and_keeps_only_its_days_geometry(env, monkeypa
 
     seen = _fake_preview_renderer(monkeypatch)
     _run_previews_inline(env, monkeypatch)
-    r = env.client.post("/api/projects/SecretWeek/video/preview", json={
+    r = env.client.post(f"/api/projects/{_trip_id('SecretWeek')}/video/preview", json={
         "length_s": 30, "days": ["2026-06-11"],
         "decrypted_geometry": {"501": SECRET_TRACK, "502": SECRET_ENDPOINTS}})
     assert r.status_code == 201, r.text
@@ -206,11 +218,11 @@ def test_a_preview_is_free_on_free_and_not_limited_by_the_plans_height(env, monk
     assert _post(env).status_code == 201
     assert [j.status for j in _previews(env)] == ["done", "done"]
 
-    plan = env.client.post("/api/projects/Trip/video/plan", json={}).json()
+    plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={}).json()
     assert plan["quota"] == {"limit": 1, "used": 0, "remaining": 1}
     # The one free video is still there, and it is the only one.
-    assert env.client.post("/api/projects/Trip/video", json={"length_s": 30}).status_code == 201
-    assert env.client.post("/api/projects/Trip/video", json={"length_s": 30}).status_code == 402
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).status_code == 201
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).status_code == 402
     assert env.mail == []
 
 
@@ -256,7 +268,7 @@ def test_consent_geometry_is_used_then_deleted_when_done(env, monkeypatch):
     assert seen[0]["geometry"] == {201: SECRET_TRACK, 202: SECRET_ENDPOINTS}
     assert not paths.geometry_path(env.owner, job_id).exists()
     assert env.client.get(
-        f"/api/projects/Secret/video/preview/{job_id}").json()["status"] == "done"
+        f"/api/projects/{_trip_id('Secret')}/video/preview/{job_id}").json()["status"] == "done"
 
 
 @pytest.mark.parametrize("state, age_field, age", [
@@ -417,7 +429,7 @@ def test_the_limit_is_per_requester(env, monkeypatch):
     _seed(env, [now - 60 - i for i in range(10)])
     assert _post(env).status_code == 429
     env.who["uid"] = env.friend
-    assert env.client.post(f"/api/projects/Trip/video/preview?owner={env.owner}",
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video/preview",
                            json={"length_s": 30}).status_code == 201
 
 
@@ -427,25 +439,24 @@ def test_a_companion_creates_polls_and_fetches_a_preview_of_a_shared_trip(env, m
     _fake_preview_renderer(monkeypatch)
     _run_previews_inline(env, monkeypatch)
     env.who["uid"] = env.friend
-    q = f"?owner={env.owner}"
 
-    r = env.client.post(f"/api/projects/Trip/video/preview{q}", json={"length_s": 30})
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/preview", json={"length_s": 30})
     assert r.status_code == 201, r.text
     job_id = r.json()["job_id"]
     [job] = _jobs(env)
     assert job.user_info_id == env.friend and job.project_id == env.trip_id
 
-    status = env.client.get(f"/api/projects/Trip/video/preview/{job_id}{q}")
+    status = env.client.get(f"/api/projects/{_trip_id('Trip')}/video/preview/{job_id}")
     assert status.status_code == 200 and status.json()["status"] == "done"
-    r = env.client.get(f"/api/projects/Trip/video/preview/{job_id}/bytes{q}")
+    r = env.client.get(f"/api/projects/{_trip_id('Trip')}/video/preview/{job_id}/bytes")
     assert r.status_code == 200 and r.content == WEBP
 
     # Not the owner's, and not a stranger's.
     env.who["uid"] = env.owner
-    assert env.client.get(f"/api/projects/Trip/video/preview/{job_id}").status_code == 404
+    assert env.client.get(f"/api/projects/{_trip_id('Trip')}/video/preview/{job_id}").status_code == 404
     env.who["uid"] = env.stranger
-    assert env.client.get(f"/api/projects/Trip/video/preview/{job_id}{q}").status_code == 404
-    assert env.client.post(f"/api/projects/Trip/video/preview{q}",
+    assert env.client.get(f"/api/projects/{_trip_id('Trip')}/video/preview/{job_id}").status_code == 404
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video/preview",
                            json={"length_s": 30}).status_code == 404
 
 
@@ -502,13 +513,13 @@ def test_video_routes_404_on_a_preview_and_preview_routes_on_a_video(env, monkey
     _fake_preview_renderer(monkeypatch)
     _run_previews_inline(env, monkeypatch)
     preview_id = _post(env).json()["job_id"]
-    video_id = env.client.post("/api/projects/Trip/video", json={"length_s": 30}).json()["job_id"]
+    video_id = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30}).json()["job_id"]
 
-    assert env.client.get(f"/api/projects/Trip/video/{preview_id}").status_code == 404
-    assert env.client.get(f"/api/projects/Trip/video/{preview_id}/download").status_code == 404
-    assert env.client.get(f"/api/projects/Trip/video/preview/{video_id}").status_code == 404
+    assert env.client.get(f"/api/projects/{_trip_id('Trip')}/video/{preview_id}").status_code == 404
+    assert env.client.get(f"/api/projects/{_trip_id('Trip')}/video/{preview_id}/download").status_code == 404
+    assert env.client.get(f"/api/projects/{_trip_id('Trip')}/video/preview/{video_id}").status_code == 404
     assert env.client.get(
-        f"/api/projects/Trip/video/preview/{video_id}/bytes").status_code == 404
+        f"/api/projects/{_trip_id('Trip')}/video/preview/{video_id}/bytes").status_code == 404
 
     # Even a preview row given a token is never reached by the token routes.
     with Session(env.engine) as sess:

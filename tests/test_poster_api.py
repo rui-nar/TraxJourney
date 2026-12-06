@@ -40,6 +40,18 @@ _BODY = {
 }
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _seed(engine):
     with Session(engine) as sess:
         u = UserInfo(display_name="A", email="a@e.com")
@@ -75,12 +87,12 @@ def test_create_job_returns_id_and_stays_pending_until_run(env, monkeypatch):
     client, engine, uid, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
 
-    r = client.post("/api/projects/My Trip/poster", json=_BODY)
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY)
     assert r.status_code == 201, r.text
     job_id = r.json()["job_id"]
     assert isinstance(job_id, int)
 
-    r = client.get(f"/api/projects/My Trip/poster/{job_id}")
+    r = client.get(f"/api/projects/{_trip_id('My Trip')}/poster/{job_id}")
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "pending"
@@ -99,13 +111,13 @@ def test_config_theme_defaults_to_dark_and_is_stored_on_the_job(env, monkeypatch
     client, engine, _, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
 
-    r = client.post("/api/projects/My Trip/poster", json=_BODY)  # no theme given
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY)  # no theme given
     job_id = r.json()["job_id"]
     with Session(engine) as sess:
         assert json.loads(sess.get(DBPosterJob, job_id).request_json)["config"]["theme"] == "dark"
 
     body = {**_BODY, "config": {**_BODY["config"], "theme": "light"}}
-    r = client.post("/api/projects/My Trip/poster", json=body)
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=body)
     job_id = r.json()["job_id"]
     with Session(engine) as sess:
         assert json.loads(sess.get(DBPosterJob, job_id).request_json)["config"]["theme"] == "light"
@@ -117,13 +129,13 @@ def test_config_layout_defaults_to_radial_and_is_stored_on_the_job(env, monkeypa
     client, engine, _, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
 
-    r = client.post("/api/projects/My Trip/poster", json=_BODY)  # no layout given
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY)  # no layout given
     job_id = r.json()["job_id"]
     with Session(engine) as sess:
         assert json.loads(sess.get(DBPosterJob, job_id).request_json)["config"]["layout"] == "radial"
 
     body = {**_BODY, "config": {**_BODY["config"], "layout": "perimeter"}}
-    r = client.post("/api/projects/My Trip/poster", json=body)
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=body)
     job_id = r.json()["job_id"]
     with Session(engine) as sess:
         assert json.loads(sess.get(DBPosterJob, job_id).request_json)["config"]["layout"] == "perimeter"
@@ -136,13 +148,13 @@ def test_paper_size_defaults_to_a0_and_is_stored_on_the_job(env, monkeypatch):
     client, engine, _, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
 
-    r = client.post("/api/projects/My Trip/poster", json=_BODY)  # no paper_size given
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY)  # no paper_size given
     job_id = r.json()["job_id"]
     with Session(engine) as sess:
         assert json.loads(sess.get(DBPosterJob, job_id).request_json)["paper_size"] == "A0"
 
     body = {**_BODY, "paper_size": "A3"}
-    r = client.post("/api/projects/My Trip/poster", json=body)
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=body)
     job_id = r.json()["job_id"]
     with Session(engine) as sess:
         assert json.loads(sess.get(DBPosterJob, job_id).request_json)["paper_size"] == "A3"
@@ -152,7 +164,7 @@ def test_paper_size_rejects_an_unknown_value(env, monkeypatch):
     client, _, _, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
     body = {**_BODY, "paper_size": "A5"}
-    assert client.post("/api/projects/My Trip/poster", json=body).status_code == 422
+    assert client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=body).status_code == 422
 
 
 def test_title_fields_default_to_top_left_project_name_and_unscaled(env, monkeypatch):
@@ -162,7 +174,7 @@ def test_title_fields_default_to_top_left_project_name_and_unscaled(env, monkeyp
     client, engine, _, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
 
-    job_id = client.post("/api/projects/My Trip/poster", json=_BODY).json()["job_id"]
+    job_id = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY).json()["job_id"]
     with Session(engine) as sess:
         stored = json.loads(sess.get(DBPosterJob, job_id).request_json)
     assert stored["title_position"] == {"x": 0.0, "y": 0.0}
@@ -180,7 +192,7 @@ def test_title_fields_are_stored_when_given(env, monkeypatch):
         "title_text": "A slice of the trip",
         "title_scale": 1.4,
     }
-    job_id = client.post("/api/projects/My Trip/poster", json=body).json()["job_id"]
+    job_id = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=body).json()["job_id"]
     with Session(engine) as sess:
         stored = json.loads(sess.get(DBPosterJob, job_id).request_json)
     assert stored["title_position"] == {"x": 0.3, "y": 0.7}
@@ -196,14 +208,14 @@ def test_title_scale_is_clamped_not_rejected(env, monkeypatch):
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
 
     too_big = client.post(
-        "/api/projects/My Trip/poster", json={**_BODY, "title_scale": 999.0})
+        f"/api/projects/{_trip_id('My Trip')}/poster", json={**_BODY, "title_scale": 999.0})
     assert too_big.status_code == 201, too_big.text
     with Session(engine) as sess:
         stored = json.loads(sess.get(DBPosterJob, too_big.json()["job_id"]).request_json)
     assert stored["title_scale"] == 2.0
 
     too_small = client.post(
-        "/api/projects/My Trip/poster", json={**_BODY, "title_scale": -3.0})
+        f"/api/projects/{_trip_id('My Trip')}/poster", json={**_BODY, "title_scale": -3.0})
     assert too_small.status_code == 201, too_small.text
     with Session(engine) as sess:
         stored = json.loads(sess.get(DBPosterJob, too_small.json()["job_id"]).request_json)
@@ -214,14 +226,14 @@ def test_config_layout_rejects_an_unknown_value(env, monkeypatch):
     client, _, _, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
     body = {**_BODY, "config": {**_BODY["config"], "layout": "spiral"}}
-    assert client.post("/api/projects/My Trip/poster", json=body).status_code == 422
+    assert client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=body).status_code == 422
 
 
 def test_config_theme_rejects_an_unknown_value(env, monkeypatch):
     client, _, _, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
     body = {**_BODY, "config": {**_BODY["config"], "theme": "sepia"}}
-    assert client.post("/api/projects/My Trip/poster", json=body).status_code == 422
+    assert client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=body).status_code == 422
 
 
 def test_full_run_produces_downloadable_png_and_pdf(env, monkeypatch):
@@ -235,21 +247,21 @@ def test_full_run_produces_downloadable_png_and_pdf(env, monkeypatch):
         lambda bounds, w, h, tile_fetcher=None: Image.new("RGB", (w, h), (120, 140, 160)),
     )
 
-    r = client.post("/api/projects/My Trip/poster", json=_BODY)
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY)
     assert r.status_code == 201, r.text
     job_id = r.json()["job_id"]
 
-    status_body = client.get(f"/api/projects/My Trip/poster/{job_id}").json()
+    status_body = client.get(f"/api/projects/{_trip_id('My Trip')}/poster/{job_id}").json()
     assert status_body["status"] == "done"
     assert status_body["stage"] == "complete"
     assert status_body["error_message"] is None
 
-    png = client.get(f"/api/projects/My Trip/poster/{job_id}/download", params={"format": "png"})
+    png = client.get(f"/api/projects/{_trip_id('My Trip')}/poster/{job_id}/download", params={"format": "png"})
     assert png.status_code == 200
     assert png.headers["content-type"] == "image/png"
     assert png.content[:8] == b"\x89PNG\r\n\x1a\n"
 
-    pdf = client.get(f"/api/projects/My Trip/poster/{job_id}/download", params={"format": "pdf"})
+    pdf = client.get(f"/api/projects/{_trip_id('My Trip')}/poster/{job_id}/download", params={"format": "pdf"})
     assert pdf.status_code == 200
     assert pdf.headers["content-type"] == "application/pdf"
     assert pdf.content[:5] == b"%PDF-"
@@ -268,13 +280,13 @@ def test_job_fails_with_actionable_error_when_basemap_unavailable(env, monkeypat
     client, _, _, _ = env
     monkeypatch.setattr(tile_stitcher, "_mapbox_token", lambda: "")
 
-    job_id = client.post("/api/projects/My Trip/poster", json=_BODY).json()["job_id"]
-    body = client.get(f"/api/projects/My Trip/poster/{job_id}").json()
+    job_id = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY).json()["job_id"]
+    body = client.get(f"/api/projects/{_trip_id('My Trip')}/poster/{job_id}").json()
     assert body["status"] == "failed"
     assert "MAPBOX_TOKEN" in (body["error_message"] or "")
 
     # And the unfinished job's file is not downloadable.
-    r = client.get(f"/api/projects/My Trip/poster/{job_id}/download", params={"format": "png"})
+    r = client.get(f"/api/projects/{_trip_id('My Trip')}/poster/{job_id}/download", params={"format": "png"})
     assert r.status_code == 404
 
 
@@ -282,21 +294,21 @@ def test_download_404_when_job_not_done(env, monkeypatch):
     client, _, _, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
 
-    job_id = client.post("/api/projects/My Trip/poster", json=_BODY).json()["job_id"]
-    r = client.get(f"/api/projects/My Trip/poster/{job_id}/download", params={"format": "png"})
+    job_id = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY).json()["job_id"]
+    r = client.get(f"/api/projects/{_trip_id('My Trip')}/poster/{job_id}/download", params={"format": "png"})
     assert r.status_code == 404
 
 
 def test_download_404_for_missing_job(env):
     client, _, _, _ = env
-    r = client.get("/api/projects/My Trip/poster/999999/download", params={"format": "png"})
+    r = client.get(f"/api/projects/{_trip_id('My Trip')}/poster/999999/download", params={"format": "png"})
     assert r.status_code == 404
 
 
 def test_status_and_download_404_for_other_users_job(env):
     """A job created by one user is invisible (404, not leaked) to another."""
     client, _, uid, other_uid = env
-    job_id = client.post("/api/projects/My Trip/poster", json=_BODY).json()["job_id"]
+    job_id = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY).json()["job_id"]
 
     other_app = FastAPI()
     other_app.dependency_overrides[get_current_user] = lambda: {"sub": str(other_uid), "email": "b@e.com"}
@@ -304,15 +316,15 @@ def test_status_and_download_404_for_other_users_job(env):
     other_client = TestClient(other_app)
 
     # The other user doesn't even own the project, so this 404s at project lookup.
-    r = other_client.get(f"/api/projects/My Trip/poster/{job_id}")
+    r = other_client.get(f"/api/projects/{_trip_id('My Trip')}/poster/{job_id}")
     assert r.status_code == 404
-    r = other_client.get(f"/api/projects/My Trip/poster/{job_id}/download", params={"format": "png"})
+    r = other_client.get(f"/api/projects/{_trip_id('My Trip')}/poster/{job_id}/download", params={"format": "png"})
     assert r.status_code == 404
 
 
 def test_create_job_404_for_unknown_project(env):
     client, _, _, _ = env
-    r = client.post("/api/projects/Nonexistent/poster", json=_BODY)
+    r = client.post("/api/projects/no-such-trip/poster", json=_BODY)
     assert r.status_code == 404
 
 
@@ -322,7 +334,7 @@ def test_create_job_sets_a_download_token(env, monkeypatch):
     client, engine, uid, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
 
-    job_id = client.post("/api/projects/My Trip/poster", json=_BODY).json()["job_id"]
+    job_id = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY).json()["job_id"]
     with Session(engine) as sess:
         job = sess.get(DBPosterJob, job_id)
         assert job.download_token
@@ -338,7 +350,7 @@ def _create_and_finish_job(client, engine, monkeypatch):
         renderer_module, "render_basemap",
         lambda bounds, w, h, tile_fetcher=None: Image.new("RGB", (w, h), (120, 140, 160)),
     )
-    job_id = client.post("/api/projects/My Trip/poster", json=_BODY).json()["job_id"]
+    job_id = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY).json()["job_id"]
     with Session(engine) as sess:
         token = sess.get(DBPosterJob, job_id).download_token
     return job_id, token
@@ -375,7 +387,7 @@ def test_download_by_token_404_when_job_not_done(env, monkeypatch):
     client, engine, _, _ = env
     monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
 
-    job_id = client.post("/api/projects/My Trip/poster", json=_BODY).json()["job_id"]
+    job_id = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY).json()["job_id"]
     with Session(engine) as sess:
         token = sess.get(DBPosterJob, job_id).download_token
 
@@ -416,7 +428,7 @@ def test_run_poster_job_sends_ready_email_on_success(env, monkeypatch):
     fake = _FakeEmailService()
     monkeypatch.setattr(job_runner_module, "get_email_service", lambda: fake)
 
-    job_id = client.post("/api/projects/My Trip/poster", json=_BODY).json()["job_id"]
+    job_id = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY).json()["job_id"]
 
     assert len(fake.sent) == 1
     assert fake.sent[0].to == "a@e.com"
@@ -435,7 +447,7 @@ def test_run_poster_job_sends_failed_email_on_failure(env, monkeypatch):
     fake = _FakeEmailService()
     monkeypatch.setattr(job_runner_module, "get_email_service", lambda: fake)
 
-    client.post("/api/projects/My Trip/poster", json=_BODY)
+    client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY)
 
     assert len(fake.sent) == 1
     assert fake.sent[0].to == "a@e.com"
@@ -557,7 +569,7 @@ def test_preview_returns_png_without_creating_a_job(env):
     with Session(engine) as sess:
         jobs_before = len(sess.exec(select(DBPosterJob)).all())
 
-    r = client.post("/api/projects/My Trip/poster/preview", json=_BODY)
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster/preview", json=_BODY)
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "image/png"
     assert r.content[:8] == b"\x89PNG\r\n\x1a\n"
@@ -577,14 +589,14 @@ def test_preview_render_failure_returns_500_with_detail(env, monkeypatch):
         raise RuntimeError("kaboom")
 
     monkeypatch.setattr(poster_module, "render_poster_preview", _boom)
-    r = client.post("/api/projects/My Trip/poster/preview", json=_BODY)
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster/preview", json=_BODY)
     assert r.status_code == 500
     assert "kaboom" in r.json()["detail"]
 
 
 def test_preview_404_for_unknown_project(env):
     client, _, _, _ = env
-    r = client.post("/api/projects/Nonexistent/poster/preview", json=_BODY)
+    r = client.post("/api/projects/no-such-trip/poster/preview", json=_BODY)
     assert r.status_code == 404
 
 
@@ -596,8 +608,28 @@ def test_preview_404_for_project_owned_by_another_user(env):
     other_app.include_router(poster_router)
     other_client = TestClient(other_app)
 
-    r = other_client.post("/api/projects/My Trip/poster/preview", json=_BODY)
+    r = other_client.post(f"/api/projects/{_trip_id('My Trip')}/poster/preview", json=_BODY)
     assert r.status_code == 404
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env, monkeypatch):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine, _, other_uid = env
+    monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
+    trip_id = _trip_id("My Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        sess.add(row); sess.commit()
+
+    r = client.post(f"/api/projects/{trip_id}/poster", json=_BODY)
+    assert r.status_code == 201, r.text
+
+    other_app = FastAPI()
+    other_app.dependency_overrides[get_current_user] = lambda: {"sub": str(other_uid), "email": "b@e.com"}
+    other_app.include_router(poster_router)
+    assert TestClient(other_app).post(f"/api/projects/{trip_id}/poster",
+                                      json=_BODY).status_code == 404
 
 
 # ── Migration round-trip ─────────────────────────────────────────────────────

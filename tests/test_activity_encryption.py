@@ -50,6 +50,18 @@ _ENC_END = "v1.d2VsY29tZQ==.ZW5k"
 _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 # ---------------------------------------------------------------------------
 # 1. Shared helper
 # ---------------------------------------------------------------------------
@@ -344,7 +356,7 @@ class TestLowResGeoAndFullLoadDoNotCrash(object):
                                     item_type="activity", activity_id=111))
             sess.commit()
         client = _client(engine, uid, geo_router)
-        resp = client.get("/api/geo/project/low-res?name=Trip")
+        resp = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}")
         assert resp.status_code == 200
         feats = [f for f in resp.json()["features"] if f["properties"]["type"] == "activity"]
         assert feats == []
@@ -360,7 +372,7 @@ class TestLowResGeoAndFullLoadDoNotCrash(object):
                                     item_type="activity", activity_id=111))
             sess.commit()
         client = _client(engine, uid, geo_router)
-        resp = client.get("/api/geo/project?name=Trip")
+        resp = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}")
         assert resp.status_code == 200
         feats = [f for f in resp.json()["features"] if f["properties"]["type"] == "activity"]
         assert feats == []
@@ -381,7 +393,7 @@ class TestLowResGeoAndFullLoadDoNotCrash(object):
             sess.commit()
         from api.projects import router as projects_router
         client = _client(engine, uid, projects_router)
-        resp = client.get("/api/projects/Trip")
+        resp = client.get(f"/api/projects/{_trip_id('Trip')}")
         assert resp.status_code == 200
         acts = {a["id"]: a for a in resp.json()["activities"]}
         assert acts[111]["name"] == _ENC_NAME
@@ -402,7 +414,7 @@ class TestGpxExportGuard:
                                     item_type="activity", activity_id=111))
             sess.commit()
         client = _client(engine, uid, project_transfer_router)
-        resp = client.get("/api/projects/Trip/export")
+        resp = client.get(f"/api/projects/{_trip_id('Trip')}/export")
         assert resp.status_code == 409
 
     def test_export_still_works_for_plaintext_project(self, repo_env):
@@ -422,7 +434,7 @@ class TestGpxExportGuard:
                                     item_type="activity", activity_id=222))
             sess.commit()
         client = _client(engine, uid, project_transfer_router)
-        resp = client.get("/api/projects/PlainTrip/export")
+        resp = client.get(f"/api/projects/{_trip_id('PlainTrip')}/export")
         assert resp.status_code == 200
 
 

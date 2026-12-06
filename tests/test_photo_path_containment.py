@@ -44,6 +44,18 @@ from src.project.project_io import ProjectIO
 _SECRET = b"not yours"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     import api.router as router
@@ -111,7 +123,7 @@ def _trip(client, name: str = "Mine") -> None:
 
 def _memory(client, name: str = "Mine") -> int:
     r = client.post("/api/memories/", json={
-        "project_name": name, "name": "Lake", "date": "2024-06-01",
+        "trip_id": _trip_id(name), "name": "Lake", "date": "2024-06-01",
         "geo_mode": "custom", "lat": 45.0, "lon": 6.0})
     assert r.status_code == 201, r.text
     return r.json()["id"]
@@ -119,14 +131,14 @@ def _memory(client, name: str = "Mine") -> int:
 
 def _journal(client, name: str = "Mine") -> int:
     r = client.post("/api/journal/", json={
-        "project_name": name, "date": "2024-06-01", "geo_mode": "custom",
+        "trip_id": _trip_id(name), "date": "2024-06-01", "geo_mode": "custom",
         "lat": 45.0, "lon": 6.0, "description": "note"})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
 
 def _person(client, name: str = "Mine") -> int:
-    r = client.post("/api/people/", json={"project_name": name, "name": "Ann"})
+    r = client.post("/api/people/", json={"trip_id": _trip_id(name), "name": "Ann"})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
@@ -191,7 +203,7 @@ def test_the_zip_export_never_reads_outside_a_memorys_folder(env, sep):
     mid = _memory(client)
     _set(engine, DBMemory, mid, photos_json=json.dumps([_escape(ids, "memories", sep)]))
 
-    r = client.get("/api/projects/Mine/export-zip")
+    r = client.get(f"/api/projects/{_trip_id('Mine')}/export-zip")
 
     assert r.status_code == 200, r.text
     zf = zipfile.ZipFile(io.BytesIO(r.content))
@@ -243,7 +255,7 @@ def test_serving_never_reads_outside_the_entrys_folder(env):
     _set(engine, DBMemory, mid, photos_json=json.dumps([mem_name]))
     _set(engine, DBJournalEntry, jid, photos_json=json.dumps([_escape(ids, "journal", "\\")]))
     _set(engine, DBPerson, pid, avatar_photo=_escape(ids, "people", "\\"))
-    token = client.post("/api/projects/Mine/share").json()["share_token"]
+    token = client.post(f"/api/projects/{_trip_id('Mine')}/share").json()["share_token"]
 
     urls = [f"/api/memories/{mid}/photos/{quote(mem_name, safe='')}",
             f"/api/memories/{mid}/photos/{quote(mem_name, safe='')}/thumb",
@@ -294,10 +306,10 @@ def test_an_uploaded_photo_serves_exports_shares_and_deletes(env):
 
     assert client.get(f"/api/memories/{mid}/photos/{name}").status_code == 200
     assert client.get(f"/api/memories/{mid}/photos/{name}/thumb").status_code == 200
-    token = client.post("/api/projects/Mine/share").json()["share_token"]
+    token = client.post(f"/api/projects/{_trip_id('Mine')}/share").json()["share_token"]
     assert client.get(f"/api/share/{token}/photos/{mid}/{name}").status_code == 200
     assert client.get(f"/api/share/{token}/photos/{mid}/{name}/thumb").status_code == 200
-    zf = zipfile.ZipFile(io.BytesIO(client.get("/api/projects/Mine/export-zip").content))
+    zf = zipfile.ZipFile(io.BytesIO(client.get(f"/api/projects/{_trip_id('Mine')}/export-zip").content))
     assert f"photos/{mid}/{name}.jpg" in zf.namelist()
 
     folder = data / "users" / str(ids["alice"]) / "memories" / str(mid)

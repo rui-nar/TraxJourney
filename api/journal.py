@@ -33,11 +33,10 @@ from sqlmodel import select
 from api.deps import get_current_user
 from api.memories import LockVersionOut, advance_lock_version, raise_if_encryption_mismatch
 from api.project_access import (
-    OwnerParam,
     assert_project_access,
     journal_visible_row_positions,
     row_position_for_index,
-    resolve_project,
+    resolve_trip,
     translate_insert_after,
 )
 from api.photo_locks import photo_lock
@@ -263,7 +262,7 @@ def _download_photo_from_url(
 # ── Schemas ───────────────────────────────────────────────────────────────────
 
 class JournalBody(BaseModel):
-    project_name: str = Field(description="Project the journal entry belongs to")
+    trip_id: str = Field(description="trip_id of the trip the journal entry belongs to")
     date: str = Field(description="Date of the entry (YYYY-MM-DD)")
     geo_mode: str = Field("start_of_day", description="How to resolve coordinates: 'start_of_day', 'end_of_day', or 'custom'")
     time: Optional[str] = Field(None, description="Optional time of day (HH:MM)")
@@ -306,12 +305,11 @@ class PhotoFromUrlIn(BaseModel):
 def create_journal(
     body: JournalBody,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Create a new private journal entry and insert it at the requested position."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        project_row = resolve_project(sess, user_info_id, body.project_name, owner, min_role="editor")
+        project_row = resolve_trip(sess, user_info_id, body.trip_id, min_role="editor")
         project_id = project_row.id
         owner_id = project_row.user_info_id
 

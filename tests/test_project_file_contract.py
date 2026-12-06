@@ -36,6 +36,18 @@ from src.project.project_io import ProjectIO
 _FILENAME = re.compile(r'filename="([^"]+)"')
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     """One user, in-memory DB, project files and usage walks under tmp_path."""
@@ -103,7 +115,7 @@ def test_import_names_the_project_after_the_file_minus_extension(client):
 def test_single_file_export_downloads_with_the_project_extension(client):
     _create(client, "Trip")
 
-    r = client.get("/api/projects/Trip/export-traxj")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj")
 
     assert r.status_code == 200, r.text
     match = _FILENAME.search(r.headers["content-disposition"])
@@ -116,7 +128,7 @@ def test_single_file_export_downloads_with_the_project_extension(client):
 def test_zip_export_contains_the_project_file_with_the_project_extension(client):
     _create(client, "Trip")
 
-    r = client.get("/api/projects/Trip/export-zip")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/export-zip")
 
     assert r.status_code == 200, r.text
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
@@ -135,7 +147,7 @@ def test_listing_filename_is_name_plus_extension(client):
 def test_exported_file_round_trips_through_import(client):
     """What export hands the user is exactly what import accepts."""
     _create(client, "Trip")
-    exported = client.get("/api/projects/Trip/export-traxj")
+    exported = client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj")
     download_name = _FILENAME.search(exported.headers["content-disposition"]).group(1)
     download_name = download_name.replace("Trip", "Restored", 1)
 
@@ -201,9 +213,9 @@ def test_old_export_route_is_gone_from_the_real_app(monkeypatch):
     app.dependency_overrides[get_current_user] = lambda: {"sub": str(uid)}
     try:
         client = TestClient(app)
-        assert client.get("/api/projects/Trip/export-traxj").status_code == 200
+        assert client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj").status_code == 200
 
-        r = client.get("/api/projects/Trip/export-viewtrip")
+        r = client.get(f"/api/projects/{_trip_id('Trip')}/export-viewtrip")
 
         assert r.status_code == 404
         assert r.json()["detail"] == "Not Found"

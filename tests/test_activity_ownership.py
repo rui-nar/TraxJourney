@@ -37,6 +37,18 @@ _POLYLINE = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
 _NAME = "Morning ride"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _trip_pk(sess, owner: int, name: str) -> int:
     """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
     return sess.exec(select(DBProject.id).where(
@@ -92,13 +104,13 @@ def _activity(aid: int, name: str = _NAME, polyline: str = _POLYLINE) -> dict:
     }
 
 
-def _create_trip(client, name: str, owner_q: str = "") -> None:
+def _create_trip(client, name: str) -> None:
     r = client.post("/api/projects/", json={"name": name})
     assert r.status_code == 201, r.text
 
 
-def _add(client, trip: str, activities: list, owner_q: str = ""):
-    return client.post(f"/api/projects/{trip}/activities{owner_q}",
+def _add(client, trip: str, activities: list):
+    return client.post(f"/api/projects/{_trip_id(trip)}/activities",
                        json={"activities": activities})
 
 
@@ -156,15 +168,15 @@ def _trip_activity_ids(engine, trip_owner: int, trip: str) -> set[int]:
 
 def _assert_not_exposed(client, trip: str, bobs_row: int) -> None:
     """None of the read paths of *trip* returns Bob's activity."""
-    paths = [f"/api/projects/{trip}{p}" for p in ("", "/meta", "/stats", "/export-traxj")]
-    paths += [f"/api/geo/project{p}?name={trip}" for p in ("", "/low-res")]
-    paths.append(f"/api/geo/project/simplified?name={trip}&zoom=10")
+    paths = [f"/api/projects/{_trip_id(trip)}{p}" for p in ("", "/meta", "/stats", "/export-traxj")]
+    paths += [f"/api/geo/project{p}?trip_id={_trip_id(trip)}" for p in ("", "/low-res")]
+    paths.append(f"/api/geo/project/simplified?trip_id={_trip_id(trip)}&zoom=10")
     for path in paths:
         r = client.get(path)
         assert r.status_code == 200, (path, r.text)
         assert _POLYLINE not in r.text, path
         assert _NAME not in r.text, path
-    r = client.get(f"/api/projects/{trip}/activities/{bobs_row}/track")
+    r = client.get(f"/api/projects/{_trip_id(trip)}/activities/{bobs_row}/track")
     assert r.status_code == 404, r.text
 
 
@@ -228,7 +240,7 @@ def test_an_import_of_a_local_activity_id_another_account_uses_gets_a_new_id(env
     assert new_id < 0 and new_id != -77
     assert _row(engine, new_id).name == "Alice GPX"
     assert _row(engine, -77).name == "Bob GPX"
-    r = client.get("/api/projects/Mine")
+    r = client.get(f"/api/projects/{_trip_id('Mine')}")
     assert r.status_code == 200
     assert "Bob GPX" not in r.text
 
@@ -288,7 +300,7 @@ def test_a_strava_sync_listing_another_accounts_activity_leaves_it_alone(
     ])
     monkeypatch.setattr(strava_mod, "_save_cache", lambda *_a: None)
 
-    r = client.post("/api/projects/Mine/strava/sync")
+    r = client.post(f"/api/projects/{_trip_id('Mine')}/strava/sync")
 
     assert r.status_code == 200, r.text
     _assert_bobs_row_untouched(engine, ids)
@@ -321,7 +333,7 @@ def test_a_refresh_never_moves_an_activity_to_another_account(env):
 
 def _join(client, act_as, owner: str, member: str, trip: str) -> str:
     act_as(owner)
-    token = client.post(f"/api/projects/{trip}/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{_trip_id(trip)}/members/invite").json()["token"]
     act_as(member)
     assert client.post(f"/api/invites/{token}/accept").status_code == 200
 
@@ -333,22 +345,21 @@ def test_a_companions_activity_is_visible_to_the_owner_and_the_share_link(env):
     act_as("alice")
     _create_trip(client, "Japan")
     _join(client, act_as, "alice", "carol", "Japan")
-    owner_q = f"?owner={ids['alice']}"
 
     act_as("carol")
-    r = _add(client, "Japan", [_activity(7001, name="Carol's ride")], owner_q)
+    r = _add(client, "Japan", [_activity(7001, name="Carol's ride")])
     assert r.status_code == 200, r.text
     assert r.json()["added"] == 1
     row = _trip_row(engine, ids["alice"], "Japan", 7001)
     assert (row.user_info_id, row.strava_user_id) == (ids["alice"], ids["carol"])
 
     act_as("alice")
-    assert "Carol's ride" in client.get("/api/projects/Japan").text
-    token = client.post("/api/projects/Japan/share").json()["share_token"]
+    assert "Carol's ride" in client.get(f"/api/projects/{_trip_id('Japan')}").text
+    token = client.post(f"/api/projects/{_trip_id('Japan')}/share").json()["share_token"]
     assert "Carol's ride" in client.get(f"/api/share/{token}").text
 
     # The owner re-saving the trip (a reorder here) changes nothing of the row.
-    r = client.put("/api/projects/Japan/items/sort")
+    r = client.put(f"/api/projects/{_trip_id('Japan')}/items/sort")
     assert r.status_code == 204, r.text
     after = _row(engine, row.id)
     assert (after.user_info_id, after.strava_user_id) == (ids["alice"], ids["carol"])
@@ -357,9 +368,9 @@ def test_a_companions_activity_is_visible_to_the_owner_and_the_share_link(env):
     # memories (test_companion_e2e).
     act_as("carol")
     assert client.delete(
-        f"/api/projects/Japan/members/{ids['carol']}{owner_q}").status_code == 204
+        f"/api/projects/{_trip_id('Japan')}/members/{ids['carol']}").status_code == 204
     act_as("alice")
-    assert "Carol's ride" in client.get("/api/projects/Japan").text
+    assert "Carol's ride" in client.get(f"/api/projects/{_trip_id('Japan')}").text
 
 
 def test_an_account_can_add_its_own_activity_to_several_trips(env):
@@ -388,7 +399,7 @@ def test_a_companion_re_adding_the_owners_activity_changes_nothing(env):
     before = _trip_row(engine, ids["alice"], "Japan", 5001)
 
     act_as("carol")
-    r = _add(client, "Japan", [_activity(5001, name="Renamed")], f"?owner={ids['alice']}")
+    r = _add(client, "Japan", [_activity(5001, name="Renamed")])
 
     assert r.status_code == 200, r.text
     assert _trip_activity_ids(engine, ids["alice"], "Japan") == {before.id}
@@ -643,7 +654,7 @@ def test_an_import_item_naming_an_activity_nobody_holds_is_left_out(env):
     _create_trip(client, "Bob trip")
     assert _add(client, "Bob trip", [_activity(9005)]).json()["added"] == 1
     act_as("alice")
-    r = client.get("/api/projects/Mine")
+    r = client.get(f"/api/projects/{_trip_id('Mine')}")
     assert r.status_code == 200
     assert _NAME not in r.text
     assert _trip_activity_ids(engine, ids["alice"], "Mine") == set()
@@ -676,8 +687,8 @@ def _plant(engine, owner_id: int, trip: str, activity_id: int) -> None:
         sess.commit()
 
 
-def _edit(client, trip: str, aid: int, owner_q: str = ""):
-    return client.put(f"/api/projects/{trip}/activities/{aid}/track{owner_q}", json={
+def _edit(client, trip: str, aid: int):
+    return client.put(f"/api/projects/{_trip_id(trip)}/activities/{aid}/track", json={
         "points": [{"lat": 48.0, "lng": 2.0}, {"lat": 48.2, "lng": 2.2},
                    {"lat": 48.4, "lng": 2.4}, {"lat": 48.6, "lng": 2.6}]})
 
@@ -687,7 +698,7 @@ def test_geometry_writes_refuse_an_activity_of_an_account_outside_the_trip(bobs_
     _create_trip(client, "Mine")
     bobs_row = _bobs_row(engine, ids)
     _plant(engine, ids["alice"], "Mine", bobs_row)
-    base = f"/api/projects/Mine/activities/{bobs_row}"
+    base = f"/api/projects/{_trip_id('Mine')}/activities/{bobs_row}"
 
     assert _edit(client, "Mine", bobs_row).status_code == 404
     assert client.post(f"{base}/reset").status_code == 404
@@ -711,7 +722,7 @@ def test_delete_local_deletes_the_trips_row_of_an_account_outside_the_trip(bobs_
     _create_trip(client, "Mine")
     _plant(engine, ids["alice"], "Mine", -55)
 
-    assert client.delete("/api/projects/Mine/activities/-55/local").status_code == 204
+    assert client.delete(f"/api/projects/{_trip_id('Mine')}/activities/-55/local").status_code == 204
 
     assert _row(engine, -55) is None
     with Session(engine) as sess:
@@ -726,16 +737,15 @@ def test_geometry_writes_on_a_companions_activity_are_the_trips(env):
     client, engine, ids, act_as = env
     _create_trip(client, "Japan")
     _join(client, act_as, "alice", "carol", "Japan")
-    owner_q = f"?owner={ids['alice']}"
     act_as("carol")
-    assert _add(client, "Japan", [_activity(7001)], owner_q).json()["added"] == 1
+    assert _add(client, "Japan", [_activity(7001)]).json()["added"] == 1
     row_id = _trip_row(engine, ids["alice"], "Japan", 7001).id
 
     act_as("alice")
     assert _edit(client, "Japan", row_id).status_code == 200
 
     # A split tail belongs to whoever owns what was split: the trip's owner.
-    r = client.post(f"/api/projects/Japan/activities/{row_id}/split", json={"split_index": 1})
+    r = client.post(f"/api/projects/{_trip_id('Japan')}/activities/{row_id}/split", json={"split_index": 1})
     assert r.status_code == 200, r.text
     tails = _trip_activity_ids(engine, ids["alice"], "Japan") - {row_id}
     assert len(tails) == 1
@@ -743,7 +753,7 @@ def test_geometry_writes_on_a_companions_activity_are_the_trips(env):
 
     act_as("carol")
     assert client.delete(
-        f"/api/projects/Japan/members/{ids['carol']}{owner_q}").status_code == 204
+        f"/api/projects/{_trip_id('Japan')}/members/{ids['carol']}").status_code == 204
     act_as("alice")
     assert _edit(client, "Japan", row_id).status_code == 200
 
@@ -777,7 +787,7 @@ def test_removing_an_item_deletes_a_local_activity_of_an_account_outside_the_tri
     _create_trip(client, "Mine")
     _plant(engine, ids["alice"], "Mine", -55)
 
-    r = client.delete("/api/projects/Mine/items/0")
+    r = client.delete(f"/api/projects/{_trip_id('Mine')}/items/0")
 
     assert r.status_code == 204, r.text
     assert _trip_activity_ids(engine, ids["alice"], "Mine") == set()
@@ -798,8 +808,8 @@ def test_removing_an_item_still_deletes_the_trips_own_local_activity(env):
     _plant(engine, ids["alice"], "Japan", -56)
     _plant(engine, ids["alice"], "Japan", -57)
 
-    assert client.delete("/api/projects/Japan/items/0").status_code == 204
-    assert client.delete("/api/projects/Japan/items/0").status_code == 204
+    assert client.delete(f"/api/projects/{_trip_id('Japan')}/items/0").status_code == 204
+    assert client.delete(f"/api/projects/{_trip_id('Japan')}/items/0").status_code == 204
 
     assert _row(engine, -56) is None
     assert _row(engine, -57) is None
@@ -815,7 +825,7 @@ _TOO_SMALL = -(2 ** 63) - 1
 def test_activity_routes_answer_an_out_of_range_id_without_a_server_error(env, aid):
     client, engine, ids, act_as = env
     _create_trip(client, "Mine")
-    base = f"/api/projects/Mine/activities/{aid}"
+    base = f"/api/projects/{_trip_id('Mine')}/activities/{aid}"
     calls = [
         ("get", f"{base}/track", None),
         ("put", f"{base}/track", {"points": [{"lat": 48.0, "lng": 2.0},

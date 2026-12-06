@@ -29,6 +29,18 @@ from models.user import UserInfo
 _LINE = [(60.17, 24.94), (61.50, 23.77), (65.01, 25.48)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch):
     engine = create_engine(
@@ -79,7 +91,7 @@ def _decode_geo(resp) -> dict:
 
 def test_activity_sent_as_encoded_polyline_when_opted_in(env):
     client, _pid, name, enc = env
-    resp = client.get(f"/api/geo/project?name={name}&encoded=1")
+    resp = client.get(f"/api/geo/project?trip_id={_trip_id(name)}&encoded=1")
     assert resp.status_code == 200
     geo = _decode_geo(resp)
     feats = [f for f in geo["features"] if f["properties"]["type"] == "activity"]
@@ -99,7 +111,7 @@ def test_default_expands_coordinates_for_backward_compat(env):
     coordinates so a client that doesn't decode encoded polylines still renders
     them (no vanishing tracks on version skew)."""
     client, _pid, name, _ = env
-    resp = client.get(f"/api/geo/project?name={name}")
+    resp = client.get(f"/api/geo/project?trip_id={_trip_id(name)}")
     assert resp.status_code == 200
     geo = _decode_geo(resp)
     feats = [f for f in geo["features"] if f["properties"]["type"] == "activity"]
@@ -113,16 +125,16 @@ def test_default_expands_coordinates_for_backward_compat(env):
 
 def test_response_is_gzipped(env):
     client, *_ = env
-    resp = client.get("/api/geo/project?name=Trip&encoded=1")
+    resp = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}&encoded=1")
     assert resp.headers.get("content-encoding") == "gzip"
 
 
 def test_cache_keys_per_format(env):
     client, *_ = env
     # Same project, two formats → independent cache entries.
-    r1 = client.get("/api/geo/project?name=Trip&encoded=1")
-    r2 = client.get("/api/geo/project?name=Trip&encoded=1")
-    r3 = client.get("/api/geo/project?name=Trip")  # expanded — distinct key
+    r1 = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}&encoded=1")
+    r2 = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}&encoded=1")
+    r3 = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}")  # expanded — distinct key
     assert r1.headers["x-cache"] == "MISS"
     assert r2.headers["x-cache"] == "HIT"
     assert r3.headers["x-cache"] == "MISS"
@@ -136,8 +148,8 @@ def test_warm_geo_cache_populates_both_variants(env):
     assert (pid, True) in _geo_cache
     assert (pid, False) in _geo_cache
     # Subsequent endpoint calls on either format serve the warmed bytes.
-    assert client.get(f"/api/geo/project?name={name}&encoded=1").headers["x-cache"] == "HIT"
-    assert client.get(f"/api/geo/project?name={name}").headers["x-cache"] == "HIT"
+    assert client.get(f"/api/geo/project?trip_id={_trip_id(name)}&encoded=1").headers["x-cache"] == "HIT"
+    assert client.get(f"/api/geo/project?trip_id={_trip_id(name)}").headers["x-cache"] == "HIT"
 
 
 def test_warm_geo_cache_defers_elevation(env, monkeypatch):

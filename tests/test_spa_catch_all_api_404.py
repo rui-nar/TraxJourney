@@ -66,7 +66,7 @@ def test_unknown_api_path_is_a_json_404(client):
 
 def test_removed_export_route_is_a_404_not_the_web_app(client):
     """The concrete failure: an old client downloading a renamed export route."""
-    resp = client.get("/api/projects/Trip/export-no-such-format")
+    resp = client.get("/api/projects/some-trip-id/export-no-such-format")
 
     assert resp.status_code == 404
     assert "spa shell" not in resp.text

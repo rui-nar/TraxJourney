@@ -85,7 +85,7 @@ when `EMAIL_CONSOLE_SHOW_BODY=1` is set for local debugging.
 The one line per request the middleware writes is
 
 ```
-GET /api/projects/{name} -> 200 (12.3ms) ip=203.0.113.0/24
+GET /api/projects/{trip_id} -> 200 (12.3ms) ip=203.0.113.0/24
 ```
 
 method, route template, status, duration, and the client address truncated

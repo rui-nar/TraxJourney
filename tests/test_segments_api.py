@@ -17,6 +17,18 @@ from models.project_db import DBProject
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _seed(engine) -> tuple[int, int]:
     with Session(engine) as sess:
         u = UserInfo(display_name="A", email="a@e.com")
@@ -70,7 +82,7 @@ def _load_project(engine, uid, name="My Trip"):
 
 def test_create_segment_returns_id_and_is_added(env):
     client, engine, uid = env
-    resp = client.post("/api/projects/My Trip/segments", json=_segment_body())
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body())
     assert resp.status_code == 201, resp.text
     seg_id = resp.json()["id"]
     assert seg_id
@@ -84,16 +96,16 @@ def test_create_segment_returns_id_and_is_added(env):
 
 def test_create_segment_project_not_found(env):
     client, *_ = env
-    resp = client.post("/api/projects/No Such Trip/segments", json=_segment_body())
+    resp = client.post("/api/projects/no-such-trip/segments", json=_segment_body())
     assert resp.status_code == 404
 
 
 def test_update_segment_changes_fields(env):
     client, engine, uid = env
-    seg_id = client.post("/api/projects/My Trip/segments", json=_segment_body()).json()["id"]
+    seg_id = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body()).json()["id"]
 
     resp = client.put(
-        f"/api/projects/My Trip/segments/{seg_id}",
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}",
         json=_segment_body(label="Renamed", segment_type="train"),
     )
     assert resp.status_code == 204, resp.text
@@ -106,15 +118,15 @@ def test_update_segment_changes_fields(env):
 
 def test_update_segment_not_found(env):
     client, *_ = env
-    resp = client.put("/api/projects/My Trip/segments/nope", json=_segment_body())
+    resp = client.put(f"/api/projects/{_trip_id('My Trip')}/segments/nope", json=_segment_body())
     assert resp.status_code == 404
 
 
 def test_delete_segment_removes_it(env):
     client, engine, uid = env
-    seg_id = client.post("/api/projects/My Trip/segments", json=_segment_body()).json()["id"]
+    seg_id = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body()).json()["id"]
 
-    resp = client.delete(f"/api/projects/My Trip/segments/{seg_id}")
+    resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}")
     assert resp.status_code == 204, resp.text
 
     project = _load_project(engine, uid)
@@ -123,7 +135,7 @@ def test_delete_segment_removes_it(env):
 
 def test_delete_segment_not_found(env):
     client, *_ = env
-    resp = client.delete("/api/projects/My Trip/segments/nope")
+    resp = client.delete(f"/api/projects/{_trip_id('My Trip')}/segments/nope")
     assert resp.status_code == 404
 
 
@@ -153,8 +165,8 @@ def test_segment_saves_never_touch_another_trips_row(env):
         sess.commit()
         other_id, other_version = other.id, other.lock_version
 
-    seg_id = client.post("/api/projects/My Trip/segments", json=_segment_body()).json()["id"]
-    resp = client.put(f"/api/projects/My Trip/segments/{seg_id}",
+    seg_id = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body()).json()["id"]
+    resp = client.put(f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}",
                       json=_segment_body(label="SFO -> EWR"))
     assert resp.status_code == 204, resp.text
 
@@ -164,3 +176,23 @@ def test_segment_saves_never_touch_another_trips_row(env):
         assert sess.exec(select(DBProjectItem.activity_id).where(
             DBProjectItem.project_id == other_id)).all() == [7]
         assert sess.get(DBProject, other_id).lock_version == other_version
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine = env[0], env[1]
+    trip_id = _trip_id("My Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        stranger = UserInfo(display_name="Stranger", email="stranger@e.com")
+        sess.add(row); sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        stranger_id = stranger.id
+
+    def call():
+        return client.post(f"/api/projects/{trip_id}/segments", json=_segment_body())
+
+    r = call()
+    assert r.status_code == 201, r.text
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(stranger_id)}
+    assert call().status_code == 404

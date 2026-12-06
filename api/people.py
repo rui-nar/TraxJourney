@@ -36,7 +36,7 @@ from api.polarsteps import (
     _persist_rotated_token,
     _require_client,
 )
-from api.project_access import OwnerParam, assert_project_access, resolve_project
+from api.project_access import assert_project_access, resolve_trip
 from api.project_shared import bust_project_payloads, project_cache_ref
 from src.project.project_repo import bump_lock_version
 from models.project_db import (
@@ -118,9 +118,8 @@ def _get_owned_person(sess, person_id: int, user_info_id: int, min_role: str = "
     return row
 
 
-def _get_project_id(sess, user_info_id: int, project_name: str,
-                    owner_id: int | None = None, min_role: str = "editor") -> int:
-    return resolve_project(sess, user_info_id, project_name, owner_id, min_role=min_role).id
+def _get_project_id(sess, user_info_id: int, trip_id: str, min_role: str = "editor") -> int:
+    return resolve_trip(sess, user_info_id, trip_id, min_role=min_role).id
 
 
 def _loads_list(raw: str | None) -> list:
@@ -185,7 +184,7 @@ class SocialLink(BaseModel):
 
 
 class PersonBody(BaseModel):
-    project_name: str = Field(description="Project the person belongs to")
+    trip_id: str = Field(description="trip_id of the trip the person belongs to")
     name: Optional[str] = Field(None, description="Display name (optional — may be a first name or 'Unknown')")
     email: Optional[str] = Field(None)
     phone: Optional[str] = Field(None)
@@ -233,12 +232,11 @@ def _apply_person_fields(row: DBPerson, body: "PersonBody | PersonUpdateBody") -
 def create_person(
     body: PersonBody,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Create a new person in the project's people directory."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        project_id = _get_project_id(sess, user_info_id, body.project_name, owner)
+        project_id = _get_project_id(sess, user_info_id, body.trip_id)
         row = DBPerson(project_id=project_id)
         _apply_person_fields(row, body)
         sess.add(row)

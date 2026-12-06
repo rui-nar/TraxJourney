@@ -37,6 +37,18 @@ from src.project.project_io import ProjectIO
 from tests.test_export_compact import _content, _trip
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """An owner and a companion (an editor of the owner's trips), files under
@@ -105,24 +117,24 @@ def _upload(client, kind: str, content_id: int, color) -> str:
     return r.json()["uuid"]
 
 
-def _item_ids(client, name: str, item_type: str, query: str = "") -> list[int]:
-    r = client.get(f"/api/projects/{name}{query}")
+def _item_ids(client, name: str, item_type: str) -> list[int]:
+    r = client.get(f"/api/projects/{_trip_id(name)}")
     assert r.status_code == 200, r.text
     return [i[item_type]["id"] for i in r.json()["items"] if i["item_type"] == item_type]
 
 
 def _set_settings(client, name: str) -> None:
     """Trip settings away from their defaults."""
-    assert client.put(f"/api/projects/{name}/track-style", json={
+    assert client.put(f"/api/projects/{_trip_id(name)}/track-style", json={
         "track_color": "#123456", "track_width": 4.5, "color_by_type": True,
         "type_styles": {"ride": {"color": "#ABCDEF", "style": "dashed"}},
     }).status_code == 204
-    assert client.put(f"/api/projects/{name}/languages",
+    assert client.put(f"/api/projects/{_trip_id(name)}/languages",
                       json={"languages": ["fr", "de"]}).status_code == 204
 
 
-def _zip(client, name: str, query: str = "") -> zipfile.ZipFile:
-    r = client.get(f"/api/projects/{name}/export-zip{query}")
+def _zip(client, name: str) -> zipfile.ZipFile:
+    r = client.get(f"/api/projects/{_trip_id(name)}/export-zip")
     assert r.status_code == 200, r.text
     return zipfile.ZipFile(io.BytesIO(r.content))
 
@@ -158,7 +170,7 @@ def test_the_zip_s_trip_file_is_the_full_trip_export_with_every_photo(env):
                   _upload(client, "memories", mid, (30, 200, 30))]
     jnl_photos = [_upload(client, "journal", jid, (30, 30, 200))]
 
-    traxj = client.get("/api/projects/Alps/export-traxj")
+    traxj = client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj")
     assert traxj.status_code == 200, traxj.text
     zf = _zip(client, "Alps")
     doc = json.loads(_trip_file(zf))
@@ -194,7 +206,7 @@ def test_the_zip_s_trip_file_is_the_full_trip_export_with_every_photo(env):
     # names: a .traxj carries no photo files, so its import keeps no name
     # (#469 Decision 9).
     assert _import(client, "Restored", _trip_file(zf)).status_code == 201
-    restored = client.get("/api/projects/Restored/export-traxj").content
+    restored = client.get(f"/api/projects/{_trip_id('Restored')}/export-traxj").content
     for item in json.loads(restored)["items"]:
         if item["item_type"] in ("memory", "journal"):
             assert item[item["item_type"]]["photos"] == []
@@ -232,16 +244,15 @@ def test_a_companion_s_zip_holds_the_trip_s_memory_photos_and_only_their_own_jou
         sess.add(DBProjectMember(project_id=project.id, user_info_id=ids["companion"],
                                  role="editor", invited_by=ids["owner"], created_at=0.0))
         sess.commit()
-    query = f"?owner={ids['owner']}"
     act_as("companion")
-    r = client.post(f"/api/journal/{query}", json={
-        "project_name": "Alps", "date": "2024-06-01", "geo_mode": "custom",
+    r = client.post("/api/journal/", json={
+        "trip_id": _trip_id("Alps"), "date": "2024-06-01", "geo_mode": "custom",
         "lat": 1.0, "lon": 2.0, "description": "mine"})
     assert r.status_code == 201, r.text
     comp_jid = r.json()["id"]
     comp_jnl_photo = _upload(client, "journal", comp_jid, (7, 7, 7))
 
-    zf = _zip(client, "Alps", query)
+    zf = _zip(client, "Alps")
 
     names = set(zf.namelist())
     assert f"photos/{mid}/{mem_photo}.jpg" in names

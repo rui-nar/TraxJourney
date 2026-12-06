@@ -26,6 +26,18 @@ from models.project_db import DBProject
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _trip_pk(sess, owner: int, name: str) -> int:
     """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
     return sess.exec(select(DBProject.id).where(
@@ -84,10 +96,10 @@ def _load_segment(engine, uid, seg_id: str, name="My Trip"):
 
 def test_edit_track_stores_polyline_and_marks_edited(env):
     client, engine, uid = env
-    seg_id = client.post("/api/projects/My Trip/segments", json=_segment_body()).json()["id"]
+    seg_id = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body()).json()["id"]
 
     resp = client.put(
-        f"/api/projects/My Trip/segments/{seg_id}/track",
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/track",
         json={"points": [
             {"lat": 60.17, "lng": 24.94},
             {"lat": 59.9, "lng": 24.8},
@@ -118,10 +130,10 @@ def test_edit_track_records_manual_provenance(env):
     person's edit as the resolver's work — the one query the persisted strategy
     exists to answer."""
     client, engine, uid = env
-    seg_id = client.post("/api/projects/My Trip/segments", json=_segment_body()).json()["id"]
+    seg_id = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body()).json()["id"]
 
     client.put(
-        f"/api/projects/My Trip/segments/{seg_id}/track",
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/track",
         json={"points": [{"lat": 60.17, "lng": 24.94}, {"lat": 59.44, "lng": 24.75}]},
     )
     seg = _load_segment(engine, uid, seg_id)
@@ -134,10 +146,10 @@ def test_edit_track_records_manual_provenance(env):
 
 def test_edit_track_requires_at_least_two_points(env):
     client, *_ = env
-    seg_id = client.post("/api/projects/My Trip/segments", json=_segment_body()).json()["id"]
+    seg_id = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body()).json()["id"]
 
     resp = client.put(
-        f"/api/projects/My Trip/segments/{seg_id}/track",
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/track",
         json={"points": [{"lat": 60.17, "lng": 24.94}]},
     )
     assert resp.status_code == 422
@@ -151,11 +163,11 @@ def test_edit_track_rejects_more_points_than_the_limit(env):
     what to do about it.
     """
     client, engine, uid = env
-    seg_id = client.post("/api/projects/My Trip/segments", json=_segment_body()).json()["id"]
+    seg_id = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body()).json()["id"]
 
     over = MAX_TRACK_POINTS + 1
     resp = client.put(
-        f"/api/projects/My Trip/segments/{seg_id}/track",
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/track",
         json={"points": [{"lat": 60.0 + i * 1e-6, "lng": 24.9} for i in range(over)]},
     )
     assert resp.status_code == 422, resp.text
@@ -176,12 +188,12 @@ def test_edit_track_accepts_a_full_resolution_rail_route(env):
     """
     client, engine, uid = env
     seg_id = client.post(
-        "/api/projects/My Trip/segments", json=_segment_body(segment_type="train")
+        f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body(segment_type="train")
     ).json()["id"]
 
     points = [{"lat": 53.55 - i * 0.0005, "lng": 9.99 - i * 0.00012} for i in range(9700)]
     resp = client.put(
-        f"/api/projects/My Trip/segments/{seg_id}/track", json={"points": points},
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/track", json={"points": points},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["route_mode"] == "rail"
@@ -193,11 +205,11 @@ def test_edit_track_accepts_a_full_resolution_rail_route(env):
 def test_edit_track_rejects_flight_segment(env):
     client, *_ = env
     seg_id = client.post(
-        "/api/projects/My Trip/segments", json=_segment_body(segment_type="flight")
+        f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body(segment_type="flight")
     ).json()["id"]
 
     resp = client.put(
-        f"/api/projects/My Trip/segments/{seg_id}/track",
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/track",
         json={"points": [{"lat": 60.17, "lng": 24.94}, {"lat": 59.44, "lng": 24.75}]},
     )
     assert resp.status_code == 400
@@ -206,7 +218,7 @@ def test_edit_track_rejects_flight_segment(env):
 def test_edit_track_not_found(env):
     client, *_ = env
     resp = client.put(
-        "/api/projects/My Trip/segments/nope/track",
+        f"/api/projects/{_trip_id('My Trip')}/segments/nope/track",
         json={"points": [{"lat": 1.0, "lng": 2.0}, {"lat": 3.0, "lng": 4.0}]},
     )
     assert resp.status_code == 404
@@ -216,14 +228,14 @@ def test_edit_track_not_found(env):
 
 def test_resolve_route_blocked_when_edited_without_force(env, monkeypatch):
     client, engine, uid = env
-    seg_id = client.post("/api/projects/My Trip/segments", json=_segment_body()).json()["id"]
+    seg_id = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body()).json()["id"]
     client.put(
-        f"/api/projects/My Trip/segments/{seg_id}/track",
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/track",
         json={"points": [{"lat": 60.17, "lng": 24.94}, {"lat": 59.44, "lng": 24.75}]},
     )
     monkeypatch.setattr(segments_mod, "enqueue", lambda *a, **k: True)
 
-    resp = client.post(f"/api/projects/My Trip/segments/{seg_id}/resolve-route", json={})
+    resp = client.post(f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/resolve-route", json={})
     assert resp.status_code == 409
 
     # The guard must not have touched the stored edit.
@@ -234,15 +246,15 @@ def test_resolve_route_blocked_when_edited_without_force(env, monkeypatch):
 
 def test_resolve_route_allowed_with_force(env, monkeypatch):
     client, engine, uid = env
-    seg_id = client.post("/api/projects/My Trip/segments", json=_segment_body()).json()["id"]
+    seg_id = client.post(f"/api/projects/{_trip_id('My Trip')}/segments", json=_segment_body()).json()["id"]
     client.put(
-        f"/api/projects/My Trip/segments/{seg_id}/track",
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/track",
         json={"points": [{"lat": 60.17, "lng": 24.94}, {"lat": 59.44, "lng": 24.75}]},
     )
     monkeypatch.setattr(segments_mod, "enqueue", lambda *a, **k: True)
 
     resp = client.post(
-        f"/api/projects/My Trip/segments/{seg_id}/resolve-route",
+        f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/resolve-route",
         json={"force": True},
     )
     assert resp.status_code == 202

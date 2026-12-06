@@ -54,6 +54,18 @@ _FERRY_ROUTE = [
 ]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _track(offset: float = 0.0) -> list[tuple[float, float]]:
     """A wobbling east-west track, so simplification has something to remove."""
     return [
@@ -252,7 +264,7 @@ def test_the_share_route_shares_the_owner_route_s_cache(env):
     # what makes one bust per mutation enough for both.
     client, *_ = env
     assert client.get(
-        "/api/geo/project/simplified?name=Trip&zoom=10").headers["x-cache"] == "MISS"
+        f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=10").headers["x-cache"] == "MISS"
     assert _simplified(client, 10).headers["x-cache"] == "HIT"
 
 
@@ -440,7 +452,7 @@ def test_a_rename_does_not_break_the_shared_zoom_endpoint(env):
     assert client.get(f"/api/share/{TOKEN}/geo").status_code == 200
     assert _simplified(client, 10).status_code == 200
 
-    renamed = client.put("/api/projects/Trip", json={"new_name": "Trip Renamed"})
+    renamed = client.put(f"/api/projects/{_trip_id('Trip')}", json={"new_name": "Trip Renamed"})
     assert renamed.status_code == 200, renamed.text
     assert renamed.json()["name"] == "Trip Renamed"
 
@@ -462,7 +474,7 @@ def test_a_renamed_project_is_still_bustable_for_shared_viewers(env):
     client, uid, engine = env
     assert _simplified(client, 10).status_code == 200
     assert client.put(
-        "/api/projects/Trip", json={"new_name": "Trip Renamed"}).status_code == 200
+        f"/api/projects/{_trip_id('Trip')}", json={"new_name": "Trip Renamed"}).status_code == 200
     before = _coords(_simplified(client, 10))
 
     _mutate(engine, uid, 5.0)
@@ -492,7 +504,7 @@ def test_the_share_and_owner_low_res_payloads_are_one_builder(env):
     client, _, _ = env
 
     shared = client.get(f"/api/share/{TOKEN}/geo/low-res").json()
-    owner = client.get("/api/geo/project/low-res?name=Trip").json()
+    owner = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}").json()
 
     assert shared == owner
 
@@ -509,7 +521,7 @@ def test_a_deleted_trip_link_answers_404_at_once(env):
         assert client.get(f"/api/share/{token}/meta").status_code == 200
         assert _simplified(client, 10, token=token).status_code == 200
 
-    assert client.delete("/api/projects/Trip").status_code == 204
+    assert client.delete(f"/api/projects/{_trip_id('Trip')}").status_code == 204
 
     for token in (TOKEN, TOKEN_NO_MEM):
         assert _simplified(client, 10, token=token).status_code == 404

@@ -34,6 +34,18 @@ from models.user import UserInfo
 from src.project.project_io import ProjectIO
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """The real app, one signed-in user, a file-backed DB (threads share it)."""
@@ -272,7 +284,7 @@ def test_an_exported_trip_with_memories_imports_as_a_copy(env):
     """The #463 scenario: export a trip, import the file while it still exists."""
     client, engine, uid = env
     _seed(client, "Alps")
-    exported = client.get("/api/projects/Alps/export-traxj")
+    exported = client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj")
     assert exported.status_code == 200, exported.text
     original = _memories(engine, uid, "Alps")
     items_before = _item_count(engine, uid, "Alps")

@@ -22,6 +22,18 @@ from models.project_db import DBProject, DBProjectInvite, DBProjectMember
 from models.user import LocalUser, UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch):
     engine = create_engine(
@@ -64,7 +76,7 @@ def env(monkeypatch):
 def _join(client, act_as) -> str:
     """Owner creates an invite, editor accepts it. Returns the token."""
     act_as("owner")
-    token = client.post("/api/projects/Trip/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite").json()["token"]
     act_as("editor")
     r = client.post(f"/api/invites/{token}/accept")
     assert r.status_code == 200, r.text
@@ -76,15 +88,15 @@ def _join(client, act_as) -> str:
 def test_invite_create_is_idempotent(env):
     client, _, _, act_as = env
     act_as("owner")
-    t1 = client.post("/api/projects/Trip/members/invite").json()["token"]
-    t2 = client.post("/api/projects/Trip/members/invite").json()["token"]
+    t1 = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite").json()["token"]
+    t2 = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite").json()["token"]
     assert t1 == t2
 
 
 def test_invite_preview_shows_project_and_owner(env):
     client, _, _, act_as = env
     act_as("owner")
-    token = client.post("/api/projects/Trip/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite").json()["token"]
     act_as("stranger")
     r = client.get(f"/api/invites/{token}")
     assert r.status_code == 200
@@ -112,7 +124,7 @@ def test_accept_creates_membership_and_is_idempotent(env):
 def test_owner_accepting_own_invite_conflicts(env):
     client, _, _, act_as = env
     act_as("owner")
-    token = client.post("/api/projects/Trip/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite").json()["token"]
     r = client.post(f"/api/invites/{token}/accept")
     assert r.status_code == 409
 
@@ -121,7 +133,7 @@ def test_revoked_invite_is_gone_but_members_remain(env):
     client, engine, _, act_as = env
     token = _join(client, act_as)
     act_as("owner")
-    assert client.delete("/api/projects/Trip/members/invite").status_code == 204
+    assert client.delete(f"/api/projects/{_trip_id('Trip')}/members/invite").status_code == 204
     act_as("stranger")
     assert client.get(f"/api/invites/{token}").status_code == 404
     assert client.post(f"/api/invites/{token}/accept").status_code == 404
@@ -140,9 +152,9 @@ def test_editor_cannot_create_or_revoke_invite(env):
     client, _, ids, act_as = env
     _join(client, act_as)
     act_as("editor")
-    r = client.post(f"/api/projects/Trip/members/invite?owner={ids['owner']}")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite")
     assert r.status_code == 403
-    r = client.delete(f"/api/projects/Trip/members/invite?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/invite")
     assert r.status_code == 403
 
 
@@ -151,7 +163,7 @@ def test_editor_cannot_create_or_revoke_invite(env):
 def test_stranger_gets_404_with_owner_param(env):
     client, _, ids, act_as = env
     act_as("stranger")
-    r = client.patch(f"/api/projects/Trip/day-meta?owner={ids['owner']}",
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta",
                      json={"days": {}})
     assert r.status_code == 404
 
@@ -160,7 +172,7 @@ def test_editor_can_write_day_meta(env):
     client, _, ids, act_as = env
     _join(client, act_as)
     act_as("editor")
-    r = client.patch(f"/api/projects/Trip/day-meta?owner={ids['owner']}",
+    r = client.patch(f"/api/projects/{_trip_id('Trip')}/day-meta",
                      json={"days": {}})
     assert r.status_code == 200
 
@@ -169,10 +181,10 @@ def test_editor_can_update_trip_dates_but_not_rename(env):
     client, _, ids, act_as = env
     _join(client, act_as)
     act_as("editor")
-    r = client.put(f"/api/projects/Trip?owner={ids['owner']}",
+    r = client.put(f"/api/projects/{_trip_id('Trip')}",
                    json={"trip_start": "2026-01-01"})
     assert r.status_code == 200
-    r = client.put(f"/api/projects/Trip?owner={ids['owner']}",
+    r = client.put(f"/api/projects/{_trip_id('Trip')}",
                    json={"new_name": "Hijacked"})
     assert r.status_code == 403
 
@@ -181,25 +193,16 @@ def test_editor_cannot_delete_project(env):
     client, _, ids, act_as = env
     _join(client, act_as)
     act_as("editor")
-    r = client.delete(f"/api/projects/Trip?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}")
     assert r.status_code == 403
-
-
-def test_editor_without_owner_param_sees_own_namespace(env):
-    client, _, _, act_as = env
-    _join(client, act_as)
-    act_as("editor")
-    # No ?owner= → resolves against the editor's own (empty) project list.
-    r = client.patch("/api/projects/Trip/day-meta", json={"days": {}})
-    assert r.status_code == 404
 
 
 def test_editor_can_create_person_in_shared_project(env):
     client, engine, ids, act_as = env
     _join(client, act_as)
     act_as("editor")
-    r = client.post(f"/api/people/?owner={ids['owner']}",
-                    json={"project_name": "Trip", "name": "Ana"})
+    r = client.post("/api/people/",
+                    json={"trip_id": _trip_id("Trip"), "name": "Ana"})
     assert r.status_code == 201, r.text
     person_id = r.json()["id"]
     # …and the owner can edit that person right back.
@@ -214,7 +217,7 @@ def test_members_list_owner_first_then_editors(env):
     client, _, ids, act_as = env
     _join(client, act_as)
     act_as("owner")
-    r = client.get("/api/projects/Trip/members")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/members")
     assert r.status_code == 200
     members = r.json()["members"]
     assert [m["role"] for m in members] == ["owner", "editor"]
@@ -227,7 +230,7 @@ def test_editor_can_list_members_with_owner_param(env):
     client, _, ids, act_as = env
     _join(client, act_as)
     act_as("editor")
-    r = client.get(f"/api/projects/Trip/members?owner={ids['owner']}")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/members")
     assert r.status_code == 200
     assert len(r.json()["members"]) == 2
 
@@ -236,7 +239,7 @@ def test_owner_can_remove_member(env):
     client, engine, ids, act_as = env
     _join(client, act_as)
     act_as("owner")
-    r = client.delete(f"/api/projects/Trip/members/{ids['editor']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['editor']}")
     assert r.status_code == 204
     with Session(engine) as sess:
         assert sess.exec(select(DBProjectMember)).first() is None
@@ -248,10 +251,10 @@ def test_editor_can_leave_but_not_remove_others(env):
     act_as("editor")
     # Removing someone else (the owner id isn't even a member — but the guard
     # fires before the lookup) is owner-only.
-    r = client.delete(f"/api/projects/Trip/members/{ids['stranger']}?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['stranger']}")
     assert r.status_code == 403
     # Leaving (removing yourself) is allowed.
-    r = client.delete(f"/api/projects/Trip/members/{ids['editor']}?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['editor']}")
     assert r.status_code == 204
     with Session(engine) as sess:
         assert sess.exec(select(DBProjectMember)).first() is None
@@ -260,7 +263,7 @@ def test_editor_can_leave_but_not_remove_others(env):
 def test_remove_unknown_member_404s(env):
     client, _, ids, act_as = env
     act_as("owner")
-    r = client.delete(f"/api/projects/Trip/members/{ids['stranger']}")
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['stranger']}")
     assert r.status_code == 404
 
 
@@ -310,14 +313,14 @@ def _views_naming_others(client, act_as, monkeypatch) -> dict[str, str]:
     monkeypatch.setattr(members_module, "send_invite_email", _record)
     views: dict[str, str] = {}
     act_as("owner")
-    views["members (owner)"] = client.get("/api/projects/Trip/members").text
-    token = client.post("/api/projects/Trip/members/invite").json()["token"]
-    r = client.post("/api/projects/Trip/members/invite",
+    views["members (owner)"] = client.get(f"/api/projects/{_trip_id('Trip')}/members").text
+    token = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite").json()["token"]
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                     json={"email": "stranger@e.com"})
     assert r.status_code == 200, r.text
     act_as("editor")
     views["members (editor)"] = client.get(
-        "/api/projects/Trip/members", params={"owner": _owner_id(client)}).text
+        f"/api/projects/{_trip_id('Trip')}/members").text
     views["shared list"] = client.get("/api/projects/").text
     act_as("stranger")
     views["invite preview"] = client.get(f"/api/invites/{token}").text
@@ -325,11 +328,6 @@ def _views_naming_others(client, act_as, monkeypatch) -> dict[str, str]:
     assert len(sent) == 1
     views["invite email"] = sent[0]
     return views
-
-
-def _owner_id(client) -> int:
-    return next(e["owner_id"] for e in client.get("/api/projects/").json()
-                if e["name"] == "Trip")
 
 
 def _verify(engine, ids, *who):
@@ -354,7 +352,7 @@ def test_blank_names_show_traveller_never_the_address(env, monkeypatch):
         assert "Traveller" in text, where
     act_as("owner")
     names = [m["display_name"] for m in
-             client.get("/api/projects/Trip/members").json()["members"]]
+             client.get(f"/api/projects/{_trip_id('Trip')}/members").json()["members"]]
     assert names == ["Traveller", "Traveller"]
 
 
@@ -405,11 +403,11 @@ def test_account_auto_created_at_login_is_listed_as_traveller(env):
 
     ids["legacy"] = new_id
     act_as("owner")
-    token = client.post("/api/projects/Trip/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite").json()["token"]
     act_as("legacy")
     assert client.post(f"/api/invites/{token}/accept").status_code == 200
     act_as("owner")
-    r = client.get("/api/projects/Trip/members")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/members")
     assert "@" not in r.text
     legacy = next(m for m in r.json()["members"] if m["user_id"] == new_id)
     assert legacy["display_name"] == "Traveller"
@@ -511,7 +509,7 @@ def test_invite_blocked_for_encrypted_owner(env):
         owner.encryption_enabled = True
         sess.add(owner); sess.commit()
     act_as("owner")
-    r = client.post("/api/projects/Trip/members/invite")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite")
     assert r.status_code == 409
 
 
@@ -520,7 +518,7 @@ def test_accept_invite_refused_after_owner_enabled_encryption(env):
     afterwards (#505)."""
     client, engine, ids, act_as = env
     act_as("owner")
-    token = client.post("/api/projects/Trip/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite").json()["token"]
     with Session(engine) as sess:
         owner = sess.get(UserInfo, ids["owner"])
         owner.encryption_enabled = True
@@ -547,3 +545,23 @@ def test_enable_encryption_ok_without_members(env):
     act_as("owner")
     r = client.post("/api/encryption/enable", json=_enable_encryption_body())
     assert r.status_code == 201
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine = env[0], env[1]
+    trip_id = _trip_id("Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        stranger = UserInfo(display_name="Stranger", email="stranger@e.com")
+        sess.add(row); sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        stranger_id = stranger.id
+
+    def call():
+        return client.get(f"/api/projects/{trip_id}/members")
+
+    r = call()
+    assert r.status_code == 200, r.text
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(stranger_id)}
+    assert call().status_code == 404

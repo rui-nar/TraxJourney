@@ -41,6 +41,18 @@ _LINE_BEFORE = [(60.0, 24.0), (61.0, 25.0)]
 _LINE_AFTER = [(10.0, 4.0), (11.0, 5.0)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch):
     engine = create_engine(
@@ -119,7 +131,7 @@ def test_read_racing_a_mutation_does_not_refill_the_cache(env, monkeypatch):
 
     monkeypatch.setattr(geo_mod, "_gzip_geo", _mutate_then_gzip)
 
-    resp = client.get("/api/geo/project?name=Trip")
+    resp = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}")
     assert resp.status_code == 200
     # The response itself is fine — it is as fresh as the read that produced it.
     assert _first_coords(resp)[0] == pytest.approx([_LINE_BEFORE[0][1], _LINE_BEFORE[0][0]])
@@ -127,7 +139,7 @@ def test_read_racing_a_mutation_does_not_refill_the_cache(env, monkeypatch):
     assert _keys_for(pid) == []
 
     # The next load recomputes and sees the post-mutation geometry.
-    nxt = client.get("/api/geo/project?name=Trip")
+    nxt = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}")
     assert nxt.headers["x-cache"] == "MISS"
     assert _first_coords(nxt)[0] == pytest.approx([_LINE_AFTER[0][1], _LINE_AFTER[0][0]])
 
@@ -155,7 +167,7 @@ def test_warm_after_the_bust_still_caches(env):
     warm_geo_cache(pid)
     assert (pid, True) in _geo_cache
     assert (pid, False) in _geo_cache
-    assert client.get("/api/geo/project?name=Trip").headers["x-cache"] == "HIT"
+    assert client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}").headers["x-cache"] == "HIT"
 
 
 def test_mutation_busts_the_low_res_cache_entry_too(env):
@@ -173,12 +185,12 @@ def test_mutation_busts_the_low_res_cache_entry_too(env):
     """
     client, pid, engine = env
 
-    first = client.get("/api/geo/project/low-res?name=Trip")
+    first = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}")
     assert first.headers["x-cache"] == "MISS"
     before = _first_coords(first)
     assert before[0] == pytest.approx([_LINE_BEFORE[0][1], _LINE_BEFORE[0][0]])
 
-    warm = client.get("/api/geo/project/low-res?name=Trip")
+    warm = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}")
     assert warm.headers["x-cache"] == "HIT"
 
     with Session(engine) as sess:
@@ -189,7 +201,7 @@ def test_mutation_busts_the_low_res_cache_entry_too(env):
         sess.commit()
     bust_geo_cache(pid)
 
-    after = client.get("/api/geo/project/low-res?name=Trip")
+    after = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}")
     assert after.headers["x-cache"] == "MISS", "stale low-res geo served after an edit"
     assert _first_coords(after)[0] == pytest.approx([_LINE_AFTER[0][1], _LINE_AFTER[0][0]])
 
@@ -200,12 +212,12 @@ def test_entry_expires_after_the_ttl(env, monkeypatch):
     clock = {"now": 1_000.0}
     monkeypatch.setattr(geo_mod, "monotonic", lambda: clock["now"])
 
-    assert client.get("/api/geo/project?name=Trip").headers["x-cache"] == "MISS"
+    assert client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}").headers["x-cache"] == "MISS"
     clock["now"] += geo_mod._GEO_CACHE_TTL_S - 1
-    assert client.get("/api/geo/project?name=Trip").headers["x-cache"] == "HIT"
+    assert client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}").headers["x-cache"] == "HIT"
 
     clock["now"] += 2  # now past the deadline
     assert geo_mod._geo_cache_get((pid, False)) is None
     # Expiry evicts rather than leaving a dead entry behind for every read to skip.
     assert _keys_for(pid) == []
-    assert client.get("/api/geo/project?name=Trip").headers["x-cache"] == "MISS"
+    assert client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}").headers["x-cache"] == "MISS"

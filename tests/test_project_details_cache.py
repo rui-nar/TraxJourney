@@ -1,9 +1,9 @@
-"""Regression tests for the ``GET /{name}`` (full-details) payload cache.
+"""Regression tests for the ``GET /{trip_id}`` (full-details) payload cache.
 
 ``get_project`` had zero caching: measured against a real 219-activity
 project it re-queried and re-serialised the whole trip on *every* request —
 12.3-13.4 s, cold or warm. It now rides the same per-project payload cache
-as ``GET /{name}/meta`` (issue #178), keyed per caller for the identical
+as ``GET /{trip_id}/meta`` (issue #178), keyed per caller for the identical
 reason: journal entries are filtered to their author and ``caller_role`` is
 baked into the body, so two members of the same trip must never share a
 cache entry.
@@ -30,6 +30,18 @@ from models.user import UserInfo
 _LINE_BEFORE = [(60.0, 24.0), (61.0, 25.0)]
 _LINE_AFTER = [(10.0, 4.0), (11.0, 5.0)]
 _EP_BEFORE = {"distances_km": [0.0, 1.0], "elevations_m": [10.0, 20.0]}
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -95,12 +107,12 @@ def test_second_request_is_a_cache_hit_and_skips_the_db_load(env, monkeypatch):
 
     monkeypatch.setattr(shared_mod._repo, "get_project", _spy)
 
-    first = client.get("/api/projects/Trip")
+    first = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert first.status_code == 200
     assert first.headers["x-cache"] == "MISS"
     assert len(seen) == 1
 
-    second = client.get("/api/projects/Trip")
+    second = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert second.status_code == 200
     assert second.headers["x-cache"] == "HIT"
     # No further DB load — the second response was served straight from cache.
@@ -109,14 +121,14 @@ def test_second_request_is_a_cache_hit_and_skips_the_db_load(env, monkeypatch):
 
 def test_mutation_busts_the_details_cache(env):
     client, _engine, uid, _eid, _act_as = env
-    first = client.get("/api/projects/Trip")
+    first = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert first.status_code == 200
     assert first.json()["trip_start"] is None
 
-    r = client.put("/api/projects/Trip", json={"trip_start": "2026-07-01"})
+    r = client.put(f"/api/projects/{_trip_id('Trip')}", json={"trip_start": "2026-07-01"})
     assert r.status_code == 200
 
-    second = client.get("/api/projects/Trip")
+    second = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert second.headers["x-cache"] == "MISS"
     assert second.json()["trip_start"] == "2026-07-01"
 
@@ -128,7 +140,7 @@ def test_mutating_the_activity_and_busting_manually_is_reflected(env):
     and the geo variants without any dedicated invalidation code.
     """
     client, engine, uid, _eid, _act_as = env
-    assert client.get("/api/projects/Trip").status_code == 200  # warm the cache
+    assert client.get(f"/api/projects/{_trip_id('Trip')}").status_code == 200  # warm the cache
 
     with Session(engine) as sess:
         act = sess.exec(select(DBActivity).where(DBActivity.id == 111)).first()
@@ -139,7 +151,7 @@ def test_mutating_the_activity_and_busting_manually_is_reflected(env):
         pid = sess.exec(select(DBProject.id)).one()
     bust_project_cache(pid)
 
-    resp = client.get("/api/projects/Trip")
+    resp = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert resp.headers["x-cache"] == "MISS"
     decoded = polyline_lib.decode(_activity(resp)["map"]["summary_polyline"])
     # pytest.approx compares flat sequences only (nested ones raise since 9.2),
@@ -153,32 +165,32 @@ def test_two_callers_get_their_own_scoped_response(env):
     client, _engine, uid, eid, act_as = env
 
     act_as(uid)
-    owner_resp = client.get("/api/projects/Trip")
+    owner_resp = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert owner_resp.headers["x-cache"] == "MISS"
     assert owner_resp.json()["caller_role"] == "owner"
 
     act_as(eid)
-    editor_resp = client.get(f"/api/projects/Trip?owner={uid}")
+    editor_resp = client.get(f"/api/projects/{_trip_id('Trip')}")
     # Not served from the owner's cache entry — separately keyed and separately computed.
     assert editor_resp.headers["x-cache"] == "MISS"
     assert editor_resp.json()["caller_role"] == "co-owner"
 
     # Each caller's own repeat request is now a HIT of their own entry.
     act_as(uid)
-    assert client.get("/api/projects/Trip").headers["x-cache"] == "HIT"
+    assert client.get(f"/api/projects/{_trip_id('Trip')}").headers["x-cache"] == "HIT"
     act_as(eid)
-    assert client.get(f"/api/projects/Trip?owner={uid}").headers["x-cache"] == "HIT"
+    assert client.get(f"/api/projects/{_trip_id('Trip')}").headers["x-cache"] == "HIT"
 
 
 def test_response_still_carries_the_heavy_fields_meta_omits(env):
-    """A regression here would silently degrade /{name} back into /meta's shape."""
+    """A regression here would silently degrade /{trip_id} back into /meta's shape."""
     client, _engine, _uid, _eid, _act_as = env
-    resp = client.get("/api/projects/Trip")
+    resp = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert resp.status_code == 200
     act = _activity(resp)
     assert act["map"]["summary_polyline"] == polyline_lib.encode(_LINE_BEFORE)
     assert act["elevation_profile"] == [[0.0, 10.0], [1.0, 20.0]]
 
-    meta_resp = client.get("/api/projects/Trip/meta")
+    meta_resp = client.get(f"/api/projects/{_trip_id('Trip')}/meta")
     meta_act = meta_resp.json()["activities"][0]
     assert meta_act["map"]["summary_polyline"] is None
