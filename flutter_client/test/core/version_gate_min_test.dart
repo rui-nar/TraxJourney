@@ -4,6 +4,8 @@
 
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -78,6 +80,42 @@ void main() {
     });
   });
 
+  group('updateUrls (#634)', () {
+    test('Android: Play Store app, then the web listing', () {
+      expect(updateUrls(TargetPlatform.android).map((u) => u.toString()), [
+        'market://details?id=com.traxjourney.app',
+        'https://play.google.com/store/apps/details?id=com.traxjourney.app',
+      ]);
+    });
+
+    test('iOS: App Store app, then its web page', () {
+      expect(
+          updateUrls(TargetPlatform.iOS, appStoreId: '1234567890')
+              .map((u) => u.toString()),
+          [
+            'itms-apps://apps.apple.com/app/id1234567890',
+            'https://apps.apple.com/app/id1234567890',
+          ]);
+    });
+
+    test('iOS before the App Store id is known: an App Store search', () {
+      expect(updateUrls(TargetPlatform.iOS, appStoreId: '').single.toString(),
+          'https://apps.apple.com/search?term=TraxJourney');
+    });
+
+    test('desktop builds: the latest GitHub release', () {
+      for (final platform in [
+        TargetPlatform.linux,
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+        TargetPlatform.fuchsia,
+      ]) {
+        expect(updateUrls(platform).single.toString(),
+            'https://github.com/rui-nar/TraxJourney/releases/latest');
+      }
+    });
+  });
+
   group('VersionGate minimum', () {
     testWidgets('native below the minimum shows the update screen',
         (tester) async {
@@ -89,10 +127,42 @@ void main() {
       expect(find.text('Update required'), findsOneWidget);
       expect(find.text('app body'), findsNothing);
 
+      // flutter_test runs as Android: the Play Store opens, nothing else.
       await tester.tap(find.text('Get the update'));
       await tester.pump();
-      expect(launcher.launched,
-          ['https://github.com/rui-nar/TraxJourney/releases/latest']);
+      expect(launcher.launched, ['market://details?id=com.traxjourney.app']);
+    });
+
+    testWidgets('without the Play Store, the web listing opens instead',
+        (tester) async {
+      final launcher = installFakeUrlLauncher()
+        ..refused.add('market://details?id=com.traxjourney.app');
+      _stubApi('v1.2.0', '1.1.0');
+
+      await _pump(tester, client: 'v1.0.0', isWeb: false);
+      await tester.tap(find.text('Get the update'));
+      await tester.pump();
+
+      expect(launcher.launched, [
+        'market://details?id=com.traxjourney.app',
+        'https://play.google.com/store/apps/details?id=com.traxjourney.app',
+      ]);
+    });
+
+    testWidgets('on iOS the App Store opens', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final launcher = installFakeUrlLauncher();
+      _stubApi('v1.2.0', '1.1.0');
+
+      await _pump(tester, client: 'v1.0.0', isWeb: false);
+      await tester.tap(find.text('Get the update'));
+      await tester.pump();
+      debugDefaultTargetPlatformOverride = null;
+
+      expect(launcher.launched, [updateUrls(TargetPlatform.iOS).first.toString()]);
+      expect(launcher.launched.single, startsWith('https://apps.apple.com/'),
+          reason: 'never the GitHub release page, which iOS cannot install');
     });
 
     testWidgets('web below the minimum shows the bar over the app',

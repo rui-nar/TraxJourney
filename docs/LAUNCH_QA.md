@@ -79,6 +79,7 @@ For E2, record which pair of platforms was used in the notes.
 | C7 | Share and invite links open the app (App Links / Universal Links) | n/a | n/a | | |
 | C8 | Offline: open a saved trip with no network | | | | |
 | C9 | "Open in TraxJourney" for a `.gpx` from Mail and Files (declared in `Info.plist` and `AndroidManifest.xml`, never verified; moved from #559) | n/a | n/a | | |
+| C10 | "Update required" opens the store: on val, set `MIN_CLIENT_VERSION` above the build, reopen the app, tap "Get the update"; Play opens on the app's listing, the App Store on the app's page (not a search: `kAppStoreId` is set). Set it back to `0.0.0` (#634) | n/a | n/a | | |
 
 ## Notes
 

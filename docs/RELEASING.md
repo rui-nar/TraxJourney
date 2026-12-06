@@ -30,16 +30,22 @@ The tag also uploads an iOS build to TestFlight: see [IOS.md](IOS.md).
 
 The server reports `min_client_version` on `GET /api/version`, from the
 `MIN_CLIENT_VERSION` environment variable (default `0.0.0`, which blocks
-nobody). A build below it is stopped: the Android app shows an "Update
-required" screen with a link to the latest GitHub release, and the web app
-shows a reload bar that cannot be dismissed.
+nobody). A build below it is stopped: the Android and iOS apps show an
+"Update required" screen, and the web app shows a reload bar that cannot be
+dismissed. The screen's button opens the app's store page: Google Play on
+Android (the Play Store app, else the web listing), the App Store on iOS (its
+page once `kAppStoreId` is set in `flutter_client/lib/src/core/brand.dart`, an
+App Store search for the app's name until then). Desktop builds get the latest
+GitHub release (#634).
 
 - **When.** Only when an older build would do harm against the new server, for
   example by saving data the server now rejects. Not for ordinary releases:
   builds lag the server routinely.
 - **How.** Set `MIN_CLIENT_VERSION` (plain `x.y.z`, no `v`) in the server's
   runtime environment and redeploy. Raise it only after the release that
-  carries the fix is published, so the update link leads somewhere. Setting it
+  carries the fix is live in both stores (promoted past Play's internal track,
+  released on the App Store), so the update link leads to a build that clears
+  the minimum. Setting it
   back to `0.0.0` lifts the block on the next check (app start or resume).
 - **Pre-gate builds are never prompted.** A build installed before this gate
   existed does not know to check, so the release page is the only notice its

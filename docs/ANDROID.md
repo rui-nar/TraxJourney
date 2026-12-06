@@ -265,6 +265,13 @@ Owner steps, in the Play and Google Cloud consoles:
 4. **Closed test.** Recruit 12 or more closed testers early; the 14-day closed
    test starts once the in-app purchase work (#581) ships.
 
+An install below the server's `MIN_CLIENT_VERSION` (docs/RELEASING.md) shows
+"Update required", whose button opens this Play listing: the Play Store app
+through `market://details?id=com.traxjourney.app`, or
+`https://play.google.com/store/apps/details?id=com.traxjourney.app` on a device
+without it. That includes sideloaded APKs: Play signs with the same key (PEPK,
+step 1), so its build installs over them (#634).
+
 ## Changing the icon
 
 ```powershell
