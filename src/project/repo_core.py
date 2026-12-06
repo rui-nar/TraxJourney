@@ -201,23 +201,20 @@ class ProjectCoreMixin:
         ).first()
         return row is not None
 
-    def _get_project_row(self, sess: Session, user_info_id: int, name: str) -> Optional[DBProject]:
-        """Look up a project's DB row by (user_info_id, name). Returns None if absent."""
+    def trip_to_replace(self, sess: Session, user_info_id: int, name: str) -> Optional[DBProject]:
+        """The owner's trip called *name*, which an import with
+        ``on_conflict=replace`` overwrites; None if they have none.
+
+        Names stay unique per owner (#681, D8), and an imported file names its
+        trip by name, so Replace finds it by name. Serves only that; anything
+        else finds a trip by its ``trip_id`` or ``project.id``.
+        """
         return sess.exec(
             select(DBProject).where(
                 DBProject.user_info_id == user_info_id,
                 DBProject.name == name,
             )
         ).first()
-
-    def project_id_for(self, sess: Session, user_info_id: int, name: str) -> Optional[int]:
-        """The project's primary key, for callers that address rows directly.
-
-        Used by the payload-write path (issue #173), which updates one item row
-        by ``project_id`` rather than loading and re-saving the whole project.
-        """
-        row = self._get_project_row(sess, user_info_id, name)
-        return row.id if row is not None else None
 
     def get_project(
         self,

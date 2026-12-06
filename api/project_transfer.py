@@ -641,7 +641,8 @@ async def import_project_zip(
             return _name_conflict(name)
         if not (taken and on_conflict == "replace"):
             ensure_project_quota(sess, user_info_id)
-        elif photo_upgrade_running(sess, _repo.project_id_for(sess, user_info_id, name)):
+        elif ((trip := _repo.trip_to_replace(sess, user_info_id, name)) is not None
+              and photo_upgrade_running(sess, trip.id)):
             # Refused before minutes of reading. replace_project's own check,
             # under the write lock, is still the one that decides.
             return _photo_upgrade_running()
