@@ -997,13 +997,11 @@ def _match(scan_id: int) -> Optional[Step]:
                     score = next((sc for a, sc in alternatives if a == e.asset_id),
                                  s.score if s.asset_id == e.asset_id else None)
                 elif listed[e.asset_id].fetch_failed:
-                    rule, confidence, score = "C2", e.confidence, e.score
                     # The earlier confidence was judged without what the rescan
                     # read, and no match result names every rival it might
-                    # have had (review I1-1, I2-1, I3-1): unless the person
-                    # ticked it, it is always low and unticked.
-                    if not e.selected_by_person:
-                        confidence = LOW
+                    # have had (review I1-1, I2-1, I3-1, I4-1): always low.
+                    # The tick is the person's, or unticked (_carried_tick).
+                    rule, confidence, score = "C2", LOW, e.score
                 elif state == PROPOSED and asset_id == e.asset_id:
                     rule = "C3"
             if rule in ("C1", "C2"):

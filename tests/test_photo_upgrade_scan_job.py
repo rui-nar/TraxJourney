@@ -2170,13 +2170,13 @@ def test_a_pick_rejected_on_a_later_scan_is_not_carried(env, broker):
 
 
 @pytest.mark.parametrize("untick, expected",
-                         [(False, ("low", False, False)), (True, ("high", False, True))],
+                         [(False, ("low", False, False)), (True, ("low", False, True))],
                          ids=["untouched", "unticked"])
 def test_a_match_the_rescan_could_not_read_is_carried(env, broker, untick, expected):
     """C2, the #657 scenario: Immich fails on the matched album photo during
     the rescan. The row keeps the earlier match instead of reading "No match";
-    the person's own untick stays, while a default tick (I3-1) does not
-    survive: the row arrives ``low`` and unticked."""
+    it is always ``low`` (I3-1, I4-1); the person's own untick stays theirs,
+    a default tick does not survive."""
     _, (uuid,) = env.memory([160])
     env.immich.add("a160", _album_thumb(160))
     env.immich.add("ok", _album_thumb(99))
@@ -2239,7 +2239,8 @@ def test_an_unread_untouched_match_gives_way_to_a_rival_the_rescan_read(env, bro
 
 
 def test_an_unread_ticked_match_keeps_the_persons_tick_against_a_rival(env, broker):
-    """I1-1: the person ticked A themselves, so the rival does not change it."""
+    """I1-1, I4-1: the person ticked A themselves, so the rival does not change
+    the tick; the confidence is ``low`` all the same."""
     uuid = _twins(env, 201, twin_read=False)
     first = _scan_once(env, broker)
     _patch(env, first, uuid, selected=True)
@@ -2250,8 +2251,24 @@ def test_an_unread_ticked_match_keeps_the_persons_tick_against_a_rival(env, brok
     second = _scan_once(env, broker)
 
     row = _row(env, second, uuid)
-    assert _tick(row) == ("proposed", "a201", "high", True, True)
+    assert _tick(row) == ("proposed", "a201", "low", True, True)
     assert _alternatives(row)[0] == "b201"
+
+
+def test_an_unticked_unread_match_is_not_reticked_by_select_all_confident(env, broker):
+    """I4-1: the person unticks a ``high`` A; the rescan cannot read A. The row
+    is ``low`` and stays unticked, so "Select all confident" leaves it alone."""
+    uuid = _twins(env, 205, twin_read=False)
+    first = _scan_once(env, broker)
+    _patch(env, first, uuid, selected=False)
+    env.immich.thumbs["a205"] = ImmichRejected(500)
+    _twin_read(env, 205, True)
+
+    second = _scan_once(env, broker)
+
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a205", "low", False, True)
+    _bulk(env, second, "confident")
+    assert _tick(_row(env, second, uuid)) == ("proposed", "a205", "low", False, True)
 
 
 def test_an_unread_pick_still_wins_over_a_rival_the_rescan_read(env, broker):
