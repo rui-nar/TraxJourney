@@ -56,7 +56,9 @@ class RailGeometry:
     """
     polyline: list[list[float]]
     # rail: relation_uic | relation_endpoints | coordinate_dijkstra | straight
-    # ferry/bus: relation | way_dijkstra | ferry_yes_dijkstra | straight
+    # ferry: ferry_relation | ferry_way_dijkstra | ferry_yes_dijkstra | straight
+    # bus: bus_relation | bus_way_dijkstra | straight
+    # ("straight" stays bare for every mode: the route corpus matches on it)
     strategy: str
     degraded: bool
     source: str = "overpass"   # local | overpass — which source answered
@@ -892,15 +894,98 @@ def _bridge_to_named_stops(
     throat is reachable, and the drawn line runs on real track apart from one
     100 m segment across the gap OSM left.
 
-    **Every restriction here is load-bearing.** Only a component reaching a
-    *named* stop may be bridged, so this can never become the general
-    gap-chaining that produced the Hanko→Salo teleport — a relation that does
-    not call at this leg's endpoints gets no bridge at all and is still refused
-    by ``_ENDPOINT_TOLERANCE_KM``. Only one edge per other component is added,
-    at that component's closest approach, so a bridge cannot accumulate into a
-    path. And the metre limit is checked exactly, on the same equirectangular
-    approximation ``_dijkstra`` weights its edges with, so what is drawn is what
-    was measured.
+    **What this actually guarantees**, stated as narrowly as it holds — two
+    rounds of review went at the looser wordings that were here before, and
+    both were right to:
+
+    * **At most two invented edges on a path, each at most
+      ``_COMPONENT_BRIDGE_M``.** One edge per other component, at its closest
+      approach, from at most two homes — so two broken throats either side of a
+      shared fragment can each bridge to it and a path can cross two. 500 m
+      against the 116 km Hanko→Salo teleport, with ``_rail_length_ok`` and
+      ``_ENDPOINT_TOLERANCE_KM`` still weighing the result.
+    * **Nothing is bridged for a relation that names no stop near either end
+      of this leg.** That is the whole of the entry condition, and it is worth
+      being blunt about what it does *not* say: once a relation qualifies, the
+      home component is joined to everything it approaches, not only to what
+      lies between the stop and the route. A relation whose far stop sits on
+      its main line therefore bridges that main line to fragments anywhere
+      along it.
+
+      Narrowing that — refusing the largest component as a home — was tried and
+      reverted. It is a node-count heuristic, and a station throat is denser
+      than a short line, so it broke the case this function exists for whenever
+      the throat outnumbered the track: measured against the France store, 61
+      relations changed and two ``route=train`` relations (9755791 and 9755793,
+      ``TER 02`` out of Valence) lost a correct 179 km path to a mid-line gap
+      the old rule bridged. Round one's objection was that the prose claimed
+      more than the code did; the answer is this paragraph, not a guess at
+      which component is the line.
+    * The metre limit is checked exactly, on the same equirectangular
+      approximation ``_dijkstra`` weights its edges with, so what is drawn is
+      what was measured.
+
+    **Known and unmitigated: grade separation** (issue #385). Two components of
+    one relation that cross without a junction — a flyover, a dive-under — are
+    0 m apart in plan view and will be joined, giving Dijkstra a junction no
+    train can use. It is the one wrong-route class this function can create that
+    nothing downstream catches: the invented edge is metres long and therefore
+    nearly free, so a shortest path is drawn *to* it, and ``_rail_length_ok``
+    rejects results that are implausibly long while this produces a short one.
+    What bounds it is that both components are members of the same relation, so
+    both are track this train runs on somewhere.
+
+    Two cheap geometric defences look obvious and are both measured dead
+    (412 invented edges over 600 France ``route=train`` relations):
+
+    * *"refuse an edge that joins mid-way on both sides"* — the crossing
+      signature, and also **66%** (273/412) of all bridges, because relation
+      member ways are chopped into pieces and most vertices are interior by
+      construction. A legitimate junction between two through tracks looks
+      identical.
+    * *"refuse an edge shorter than some floor"* — a crossing is 0 m and a real
+      gap is wider, except it is not: 505 of the 868 component gaps surveyed sit
+      within 10 m, and #359's defect at Gare de l'Est was two distinct nodes
+      **1.30 m** apart. Any floor high enough to exclude crossings excludes most
+      of the gaps this exists to close.
+
+    Nor does the span distribution settle it — min 1.04 m, median 8.14 m, none
+    under 1 m. Closest approach is measured vertex to vertex, not segment to
+    segment, and rail vertices are tens of metres apart, so two ways that truly
+    intersect still surface as a several-metre gap in the middle of that median.
+    The populations are not separable by geometry alone.
+
+    **Then measured, #385** — every edge this builds across France's 1,371
+    ``route=train`` relations, 557 of them, against the joined ways' real
+    ``layer``/``bridge``/``tunnel``:
+
+        meet end-to-end, same level    150   a plain missing junction
+        meet end-to-end, levels differ  48   a bridge abutment or tunnel
+                                             portal — the level changes *along*
+                                             the line and the join is correct
+                                             (18 of them are traversed)
+        cross, same level              348   a mid-line junction, correct
+        cross, levels differ            11   the false-junction shape:
+                                             **none traversed**
+
+    So the hazard is real and has never been reached. Eleven invented junctions
+    exist in the graph and no resolved path walks one, because the relations
+    carrying them are already connected where the route needs to go. Eleven is
+    an upper bound: two span ~200 m, which is a membership gap across a tunnel
+    rather than a crossing.
+
+    That also kills the third heuristic, the one the first two suggest.
+    *"Require both endpoints to be way-ends"* needs no tags and does separate
+    the 48 legitimate abutments from the 11 crossings — but alone it refuses
+    **64%** of all bridges (359/557), 348 of them legitimate same-level
+    mid-line junctions. Only terminality *and* level together isolate the 11,
+    and level is exactly what nothing here carries: ``_build_rail_graph`` keeps
+    coordinates and adjacency, the store's ``way`` table is ``(id, rail,
+    geom)``, and Overpass's ``out geom`` returns member geometry without member
+    tags. That is a store schema bump plus an Overpass query per relation to
+    hold parity, on an address Overpass has banned once, to delete eleven edges
+    nothing walks. Left alone deliberately; re-run the measurement before
+    paying for it.
 
     Doing nothing is the common case and costs one graph traversal: 238 of the
     400 France relations measured have a single component and return here.
@@ -1362,6 +1447,16 @@ def _resolve_route(
     source: RouteSource,
 ) -> tuple[list[list[float]], str]:
     """
+    Returns (polyline, strategy). The strategy is qualified by mode —
+    ``ferry_relation``, ``bus_way_dijkstra`` — because "relation" alone means
+    something different for each, and the value is stored on the segment as
+    ``route_strategy`` where rail's own names sit beside it.
+
+    It used to be computed here, logged, and dropped, with the segment stamped
+    with the mode instead ("ferry"). That made the one question the stamp
+    exists to answer — which trips did this strategy draw — unanswerable for
+    everything that is not a train (issue #364, adversarial review).
+
     Three strategies tried in order, against one source:
       A  Route-relation strategy: query OSM route relations for *route_tag*
          (e.g. "ferry", "bus"), pick the best-fitting one, return trimmed geometry.
@@ -1393,7 +1488,11 @@ def _resolve_route(
             _log.info("ferry strategy C (ferry=yes dijkstra) failed: %s", exc)
     if poly is None:
         raise OverpassError(f"No {route_tag} route found between the two endpoints")
-    return poly, strategy
+    # `ferry_yes_dijkstra` already names its mode; `relation` and `way_dijkstra`
+    # do not, and unqualified they would collide across ferry and bus.
+    qualified = (strategy if strategy.startswith(route_tag)
+                 else f"{route_tag}_{strategy}")
+    return poly, qualified
 
 
 def _via_route_relation_type(

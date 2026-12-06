@@ -71,6 +71,25 @@ MAX_DEGRADE_RETRIES = 5
 #     the routing graph); a segment stamped 0 predates the stamp entirely.
 RESOLVER_VERSION = 1
 
+# The strategies the *rail* resolver produces, and so the only geometry a
+# RESOLVER_VERSION bump says anything about (``RailGeometry.strategy`` in
+# src/services/overpass_service.py).
+#
+# A matched train has none of them: ``_compute_segment_geometry`` returns the
+# MOTIS trip's own track as ``motis_trip`` and the rail resolver never runs, so
+# no rail fix can speak for that geometry and the version must not be stamped on
+# it — otherwise every future bump marks it stale. What stops it being *swept*
+# is :func:`_safe_to_re_resolve`, which refuses on the train number rather than
+# on the strategy, because the damage comes from the resolve path and not from
+# what drew the line.
+#
+# Keep this in step with ``RailGeometry.strategy``. A strategy added there and
+# not here is stamped nowhere and swept never — a silent hole, which is why the
+# set is asserted literally in the tests rather than derived.
+RAIL_RESOLVER_STRATEGIES = frozenset({
+    "relation_uic", "relation_endpoints", "coordinate_dijkstra", "straight",
+})
+
 # How many stale-stamp segments one sweep may queue.
 #
 # Deliberately not MAX_DEGRADE_RETRIES, which bounds a *per-segment* budget: a
@@ -94,6 +113,33 @@ RESOLVER_VERSION = 1
 # of traffic. Under ``RAIL_SOURCE=local`` the cost is disk instead of quota and
 # the cap is merely conservative, which is the right way round.
 MAX_STALE_RESOLVES_PER_SWEEP = 3
+
+# How long a segment may sit "pending" with no job owing it before
+# :func:`sweep_stuck_pending_segments` takes it back.
+#
+# ``sweep_orphaned_jobs`` recovers a lost *job*; this recovers a lost *segment*,
+# which is a different hole. A resolve can mark its job done and write no
+# verdict — ``_resolve_route_job`` returns early when the project cannot be
+# loaded, which a rename mid-resolve causes — and the segment is then pending
+# with a terminal job row that no sweep will look at again. Likewise when
+# ``create_job`` fails after the segment was flipped to pending, leaving no job
+# row at all. Before this, the only thing that noticed either was the Flutter
+# client's five-minute check, and only if someone happened to reopen the
+# project.
+#
+# What this does *not* recover is a job that is lost while its row is still
+# pending or running (an enqueue lost with the queue, a worker that died with
+# its retries spent): the row says a job is owed, so this skips the segment and
+# it waits for ``sweep_orphaned_jobs`` at the next API restart, which retries
+# it within its own MAX_ATTEMPTS budget.
+#
+# 15 minutes, against a worst case measured from the parts: a rail resolve
+# issues four or five Overpass queries at ``_TIMEOUT_HTTP`` = 60s each across
+# two endpoints, so ~5 minutes if every mirror is timing out, plus the queue
+# wait behind other resolves holding the single Overpass slot.
+# Comfortably longer than any resolve that is still alive, comfortably shorter
+# than leaving a tile spinning until someone restarts the API.
+STUCK_PENDING_AFTER_S = 15 * 60
 
 TERMINAL = ("done", "failed")
 
@@ -421,6 +467,185 @@ def _requeue_resolve(
         return False
 
 
+def sweep_stuck_pending_segments() -> int:
+    """Re-queue segments left "pending" with nothing owing them. Returns how many.
+
+    :func:`sweep_orphaned_jobs` recovers a job whose row is still non-terminal,
+    and only at API startup, because at startup nothing is in flight and it need
+    not tell a live job from a dead one. Neither property covers a segment whose
+    job row reached a *terminal* status without a verdict ever being written —
+    ``_resolve_route_job`` marks a job done and returns when the project cannot
+    be loaded, which a rename mid-resolve causes. That segment is pending
+    forever: no job owes it, so no sweep looks at it again, and the tile spins
+    until someone edits the segment by hand.
+
+    This closes that hole by asking the opposite question — not "is a job
+    owed?" but "is this segment waiting for something that is never coming?".
+    A job lost while its row is still non-terminal is not this sweep's: see
+    :data:`STUCK_PENDING_AFTER_S`.
+
+    Two conditions, and the second is what makes it safe to run while the API is
+    serving, which :func:`sweep_orphaned_jobs` deliberately is not:
+
+    * the segment has been pending longer than :data:`STUCK_PENDING_AFTER_S`;
+    * and it has no non-terminal job row. A resolve that is genuinely running
+      has one (``mark_running``), so live work is never duplicated — and a job
+      that is merely lost is ``sweep_orphaned_jobs``'s to retry, with its own
+      ``MAX_ATTEMPTS`` budget this must not spend.
+
+    Uncapped per run on purpose, unlike the stale-stamp sweep: a version bump
+    makes every rail segment a candidate at once, whereas being stuck is a
+    per-incident accident. If this ever finds many at once, the queue is the
+    right place for them and the log line says so.
+    """
+    from api.geo import bust_geo_cache
+    from api.segments import _resolve_route_job
+    from src.jobs.queue import QUEUE_RESOLVE, enqueue
+
+    cutoff = datetime.now(timezone.utc).timestamp() - STUCK_PENDING_AFTER_S
+    candidates: list = []
+    try:
+        with get_session() as sess:
+            owed = {
+                (j.project_id, j.segment_id)
+                for j in sess.exec(
+                    select(DBRouteJob).where(DBRouteJob.status.notin_(TERMINAL))
+                ).all()
+            }
+            rows = sess.exec(
+                select(DBProjectItem, DBProject.user_info_id, DBProject.name)
+                .join(DBProject, DBProject.id == DBProjectItem.project_id)
+                .where(DBProjectItem.item_type == "segment")
+            ).all()
+            for row, user_info_id, name in rows:
+                seg = ConnectingSegment.from_dict(json.loads(row.segment_json or "{}"))
+                if seg.route_status != "pending":
+                    continue
+                if (row.project_id, seg.id) in owed:
+                    continue
+                if _started_before(seg.route_started_at, cutoff) is not True:
+                    continue
+                candidates.append((
+                    row.project_id, user_info_id, name, seg.id,
+                    seg.route_started_at,
+                ))
+    except Exception:  # noqa: BLE001 — a broken sweep must not take the scheduler down
+        _log.exception("stuck-pending sweep failed to read candidates")
+        return 0
+
+    requeued = 0
+    for project_id, user_info_id, name, seg_id, read_started_at in candidates:
+        started_at = datetime.now(timezone.utc).isoformat()
+        try:
+            with get_session() as sess:
+                # The params come from the row as it stands now, not from the
+                # candidate read: an edit in between (a new train number, which
+                # does not touch route_started_at) must not be written back over
+                # by a resolve carrying the old one.
+                current = _repo._segment_row(sess, project_id, seg_id)
+                if current is None:
+                    continue
+                stored = json.loads(current.segment_json or "{}")
+                params = {
+                    "hafas_provider": stored.get("hafas_provider"),
+                    "train_number": stored.get("train_number"),
+                    "date": stored.get("date"),
+                }
+                # Claimed on the token as well as the status. "pending" is also
+                # what a user's re-trigger writes, so status alone would let this
+                # supersede a resolve the user started after the candidate read.
+                # Re-stamp the token too: `_resolve_route_job` compares
+                # `route_started_at` before writing its verdict, so a retry
+                # carrying the old one would be discarded as superseded by the
+                # very row it is trying to rescue.
+                written = _repo.update_segment_fields(
+                    sess, project_id, seg_id,
+                    {"route_status": "pending", "route_started_at": started_at},
+                    expect_status="pending",
+                    expect_started_at=read_started_at,
+                )
+                sess.commit()
+        except Exception:  # noqa: BLE001
+            _log.exception("could not re-stamp stuck seg=%s", seg_id)
+            continue
+        if not written:
+            continue                      # someone else claimed it meanwhile
+        bust_geo_cache(user_info_id, name)
+        job_id = create_job(user_info_id, project_id, name, seg_id, started_at, params)
+        try:
+            enqueue(QUEUE_RESOLVE, _resolve_route_job,
+                    user_info_id, name, seg_id, params, started_at, job_id)
+            requeued += 1
+        except Exception:  # noqa: BLE001
+            _log.exception("could not enqueue stuck-pending retry for seg=%s", seg_id)
+
+    if requeued:
+        _log.warning("re-queued %d segment(s) stuck pending with no job owing them",
+                     requeued)
+    return requeued
+
+
+def _started_before(started_at: Optional[str], cutoff: float) -> Optional[bool]:
+    """Was *started_at* before *cutoff*? None when it cannot be read.
+
+    An unparseable or missing timestamp returns None rather than True: a segment
+    we cannot date is one we cannot prove is stuck, and re-queueing on a
+    misparse would fight a resolve that is still running.
+    """
+    if not started_at:
+        return None
+    try:
+        stamped = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if stamped.tzinfo is None:
+        stamped = stamped.replace(tzinfo=timezone.utc)
+    return stamped.timestamp() < cutoff
+
+
+def _safe_to_re_resolve(seg: ConnectingSegment) -> bool:
+    """Can this segment be re-resolved without losing what it already has?
+
+    Two conditions, and the first is about the *resolve path*, not about what
+    drew the geometry — which is the distinction the first attempt at this
+    guard got wrong.
+
+    **No ``train_number``.** The sweep hands the segment's params back to
+    ``_compute_segment_geometry``, which asks MOTIS for that train on that date
+    before anything else. MOTIS answers from a departure board and holds
+    nothing for a service that ran months ago, so on a historical date the
+    lookup *cannot* succeed: it raises, the verdict persists
+    ``route_hafas_failed`` with a message the client renders, and the stored
+    track is replaced by a line between the two endpoints — drawn from two
+    points, where the original had MOTIS's full stop list. The segment is
+    provisional from then on, so the uncapped degraded sweep inherits it and
+    fails the same way for MAX_DEGRADE_RETRIES more attempts.
+
+    That is true whoever drew the geometry. A rail-drawn segment can carry a
+    train number — MOTIS matches the train but returns a trip with no shape, so
+    its *stops* go to the rail resolver — and re-resolving one destroys it just
+    as thoroughly as a ``motis_trip``. Keying this on ``route_strategy`` alone
+    admitted exactly that population.
+
+    The cost is real and accepted: train segments resolved between the rail
+    resolver arriving and the MOTIS switch carry a train number and rail-drawn
+    geometry, and this sweep will never reach them. A resolver fix reaches them
+    only if someone re-resolves the segment by hand, which is the trade against
+    silently replacing their track with a chord. Anything with a train number
+    is the user's to re-resolve, not ours.
+
+    **And geometry a rail fix can speak for.** ``route_strategy`` says so
+    outright for anything resolved since #364; for an older row it is None and
+    the first condition has already excluded the destructive case, so the rail
+    resolver is the only thing that can have drawn what remains.
+    """
+    if seg.train_number:
+        return False
+    if seg.route_strategy is None:
+        return True
+    return seg.route_strategy in RAIL_RESOLVER_STRATEGIES
+
+
 def sweep_stale_resolver_segments() -> int:
     """Re-resolve rail segments produced by an older resolver. Returns how many.
 
@@ -489,6 +714,8 @@ def sweep_stale_resolver_segments() -> int:
                 if seg.route_edited:
                     continue
                 if seg.route_degraded or seg.route_hafas_failed:
+                    continue
+                if not _safe_to_re_resolve(seg):
                     continue
                 if seg.route_resolver_version >= RESOLVER_VERSION:
                     continue
