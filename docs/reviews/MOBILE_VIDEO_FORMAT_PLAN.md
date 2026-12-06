@@ -175,16 +175,31 @@ No floor findings, no envelope questions.
 - Trigger: a user creates a trip whose name is thousands of characters long (no length limit on the name) and requests a preview or a video → each card build runs about len(name) full measurements, holding the single video worker.
 - Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=inferred
 - Decision: Guard (D9). Guard: count the loop passes in `_ellipsize`; past 64, log one warning with the original length, the final length and the elapsed ms.
-- Outcome: open
+- Outcome: guard added in ab2a6cda
 
 ### I2-2 — The new card test does not reach the end-card row ellipsis; it would pass with that line removed
 - Trigger: a maintainer drops the row `_ellipsize` call in `_end_card` → the test still passes because every built-in row fits at 180 px.
 - Scores: trigger=concrete, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=inferred
 - Decision: Fix now (D7). A row long enough to need it (a mode outside MODE_LABELS with a long name falls back to its title); if no real input reaches the line, say so instead.
-- Outcome: open
+- Outcome: fixed in ab2a6cda
 
 ### I2-3 — The ellipsis cut is per code point, so it can split a flag or a variation-selector emoji at the cut position
 - Trigger: a trip name that overflows the Mobile preview card with a flag emoji exactly at the cut → a lone regional-indicator glyph before "…".
 - Scores: trigger=plausible, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
 - Decision: Defer (D10). Revisit when a user reports a broken flag or emoji beside "…", or grapheme-aware cutting is added elsewhere in the overlay or poster code.
+- Outcome: deferred
+
+## Integrated review — round 3 — 2026-12-06, reviewed at ab2a6cda (fixes since 68f85c8a)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+No floor findings, no envelope questions, nothing to fix. Review closed.
+
+| id | title | decision | rule | reason |
+|---|---|---|---|---|
+| I3-1 | No test pins the quiet side of the 64-pass threshold | Defer | D10 | plausible, logged, maintainability |
+
+### I3-1 — No test pins the quiet side of the 64-pass threshold
+- Trigger: a maintainer lowers `_ELLIPSIZE_SLOW_PASSES` or rewrites the condition → every 40–60 character title on a Mobile preview logs a warning per card build, and the suite stays green.
+- Scores: trigger=plausible, impact=maintainability, detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10). Revisit when a change touches `_ellipsize` or its threshold, or the warning appears in production for a title under about 100 characters: add a caplog no-records assertion to the existing 1–64 pass test.
 - Outcome: deferred
