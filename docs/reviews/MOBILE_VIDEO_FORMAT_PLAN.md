@@ -135,3 +135,27 @@ cards are floored like the rest of the path.
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Integrated review — round 1 — 2026-12-06, reviewed at 5710363b (branch against origin/main)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+No floor findings, no envelope questions.
+
+| id | title | decision | rule | reason |
+|---|---|---|---|---|
+| I1-1 | Long trip title cropped on the Mobile preview's cards | Fix now | D7 | concrete (35-character names are ordinary), S/local; the preview misrepresents the video |
+| I1-2 | docs/VIDEO.md gives `python -m src.video` flags it does not take | Fix now | D7 | verified, concrete, S/local, in docs this branch adds |
+
+### I1-1 — A long trip title is cropped by the frame edges on the Mobile preview's title and end cards
+- Trigger: a user whose trip name is longer than about 35 characters picks Mobile and taps Preview → on the 180 px wide preview the title and the end card heading run past both frame edges; the 720/1080 px video fits them.
+- Scores: trigger=concrete, impact=degraded-ux (triager raised from cosmetic), detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Evidence: `_fit_stack` (src/video/overlay.py) returns at 8 px whether or not the text fits; at 180 px the fit width is 153 px; no test at preview size.
+- Decision: Fix now (D7)
+- Outcome: open
+
+### I1-2 — docs/VIDEO.md says `python -m src.video` takes --format and --height; it takes neither
+- Trigger: a maintainer runs `python -m src.video ... --format mobile` per the doc → argparse exits 2.
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Evidence: src/video/__main__.py has no --format or --height; only bench.py has --format.
+- Decision: Fix now (D7)
+- Outcome: open
