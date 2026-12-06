@@ -326,3 +326,55 @@ def test_the_rejected_pairs_column_comes_and_goes_with_its_migration(tmp_path, m
         assert "rejected_pairs_json" not in cols and "status" in cols
     finally:
         eng.dispose()
+
+
+def test_the_chosen_columns_come_and_go_with_their_migration(tmp_path, monkeypatch):
+    """``chosen`` and ``selected_by_person`` (d7e2a9c4b158, #657) exist at
+    head, read as false on a suggestion written before them, and their
+    downgrade drops both."""
+    db_path = tmp_path / "chosen.db"
+    url = f"sqlite:///{db_path.as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    eng = create_engine(url)
+
+    def columns() -> set:
+        with eng.connect() as conn:
+            return {row[1] for row in conn.execute(
+                text("PRAGMA table_info(photoupgradesuggestion)"))}
+
+    try:
+        command.upgrade(cfg, "c5a1e8d27f40")
+        with eng.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO photoupgradesuggestion (scan_id, artifact_kind, artifact_id, "
+                "photo_uuid, position, date, state, selected, alternatives_json) "
+                "VALUES (1, 'memory', 1, 'u1', 0, '2026-05-01', 'proposed', 1, '[]')"))
+        command.upgrade(cfg, "head")
+        with eng.connect() as conn:
+            assert conn.execute(text(
+                "SELECT chosen, selected_by_person FROM photoupgradesuggestion")).one() == (0, 0)
+        command.downgrade(cfg, "c5a1e8d27f40")
+        after = columns()
+        assert "chosen" not in after and "selected_by_person" not in after
+        assert {"selected", "asset_id"} <= after
+    finally:
+        eng.dispose()
+
+
+def test_a_new_suggestion_is_neither_chosen_nor_ticked_by_the_person(engine):
+    with Session(engine) as sess:
+        uid = _mk_user(sess, "a@x.io")
+        pid = _mk_project(sess, uid, "Trip")
+        sid = _mk_scan(sess, pid, uid)
+        # Written without the ORM too, so the server default is what answers.
+        sess.execute(text(
+            "INSERT INTO photoupgradesuggestion (scan_id, artifact_kind, artifact_id, "
+            "photo_uuid, position, date, state, selected, alternatives_json) "
+            "VALUES (:s, 'memory', 1, 'u2', 1, '2026-05-01', 'proposed', 0, '[]')"),
+            {"s": sid})
+        sess.commit()
+        rows = sess.exec(select(DBPhotoUpgradeSuggestion)).all()
+        assert len(rows) == 2
+        assert all(r.chosen is False and r.selected_by_person is False for r in rows)
