@@ -253,3 +253,14 @@ Table approved as presented (owner, 2026-12-06).
 - Outcome: —
 
 Table approved as presented (owner, 2026-12-06).
+
+## Integrated review, round 2 — 2026-12-06, reviewed at e90fea8e (fixes since a4d7b4e5)
+
+### I2-1 — A 404 is no longer served from the cache, but the cached copy is kept, so a later non-404 failure reopens the gone trip and records it as last-opened again
+- Trigger: a removed companion (or an owner who deleted the trip elsewhere) is sent to the list with "This trip is no longer available", then returns to /view?trip=<id> (Back, bookmark, deep link) while /meta fails with anything but 404 (offline, timeout, 5xx) → the gone trip opens as a saved copy and is saved as last-opened again until the next online open
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/shared, confidence=verified (triager)
+- Decision: Defer (D10)
+- Revisit when: the trip list gets an offline cache, or a user reports a deleted or left trip coming back after the notice, or the owner decides removing a companion must also remove the trip's copy from their device. Fix: drop that trip's project_data_cache entries in the 404 branch or in leaveUnavailableTrip
+- Guard: —
+- Override: —
+- Outcome: —
