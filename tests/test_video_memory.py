@@ -173,3 +173,24 @@ def test_a_frame_of_a_long_leg_zoomed_in_costs_under_5_mb(n_points):
     finally:
         tracemalloc.stop()
     assert peak < 5_000_000, f"{n_points} points: {peak / 1e6:.1f} MB"
+
+
+@pytest.mark.parametrize("n_points", [500_000, 100_000])
+def test_a_portrait_frame_of_a_long_leg_zoomed_in_costs_under_5_mb(n_points):
+    """The portrait twin of the test above, at 1080×1920 and the same 5 MB
+    limit (MOBILE_VIDEO_FORMAT_PLAN D8)."""
+    timeline = build_timeline(build_legs(_one_leg(n_points)), 10.0)
+    overlay = Overlay(timeline, (1080, 1920), "Long ride")
+    shot = Shot(*timeline.legs[0].point(n_points // 2), 16.0, False)
+    state = timeline.sample(timeline.total_s)
+    assert state.kind == "end"
+    frame = Image.new("RGB", overlay.size, (90, 110, 130))
+    overlay._draw_route(frame, shot, state)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        overlay._draw_route(frame, shot, state)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 5_000_000, f"{n_points} points: {peak / 1e6:.1f} MB"

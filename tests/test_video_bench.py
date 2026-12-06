@@ -415,3 +415,39 @@ def test_the_timeline_cli_refuses_a_bad_trip_bounds(bounds):
         main(["--project", "x", "--owner", "1", "--days", "2026-05-01", "--framing", "trip",
               "--trip-bounds", bounds])
     assert info.value.code == 2
+
+
+# ── --format (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1, D8) ─────────────────
+
+@pytest.mark.parametrize("flags, size", [
+    ([], (320, 180)),
+    (["--format", "wide"], (320, 180)),
+    (["--format", "mobile"], (180, 320)),
+])
+def test_bench_format_sets_the_frame_size(db, tmp_path, monkeypatch, flags, size):
+    captured = {}
+
+    def fake_encode(frames, out_path, **kwargs):
+        captured["size"] = frames.size
+        out_path.write_bytes(b"")
+        return out_path
+
+    monkeypatch.setattr(bench, "encode", fake_encode)
+    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+                     "--length", "10", "--height", "180", "--out", str(tmp_path / "out"), *flags])
+    assert rc == 0
+    assert captured == {"size": size}
+
+
+def test_bench_frame_size_for_the_two_tiers():
+    assert bench._frame_size(720) == (1280, 720)
+    assert bench._frame_size(1080, "wide") == (1920, 1080)
+    assert bench._frame_size(720, "mobile") == (720, 1280)
+    assert bench._frame_size(1080, "mobile") == (1080, 1920)
+
+
+def test_bench_refuses_an_unknown_format(capsys):
+    with pytest.raises(SystemExit) as info:
+        bench.main(["--project", "x", "--owner", "1", "--format", "square"])
+    assert info.value.code == 2
+    assert "square" in capsys.readouterr().err
