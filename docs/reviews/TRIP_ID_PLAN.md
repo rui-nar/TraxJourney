@@ -218,3 +218,16 @@ U3R1-1, U3R1-2, U3R1-3 and envelope answer (a) fixed in 3dbe95b8. Table approved
 ## Unit review U3, round 3 — 2026-12-05, reviewed at 684e02c2 (fix only)
 
 No findings.
+
+## Unit review U7, round 1 — 2026-12-06, reviewed at 723e37ed (DELIVERY.md §5 point 3)
+
+### U7R1-1 — The "no route takes a trip name or owner" guard covers path and query parameters only, so the body and geo forms the plan removed can come back with the test green
+- Trigger: a maintainer adds a request-body field project_name (or project + owner) to a route, or a ?name= query to an /api/geo route, and resolves the trip from it → test_no_route_takes_a_trip_name_or_owner still passes. No current route does this
+- Scores: trigger=theoretical, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: —
+
+Table approved as presented (owner, 2026-12-06).
