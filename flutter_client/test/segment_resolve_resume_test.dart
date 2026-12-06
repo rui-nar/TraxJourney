@@ -21,8 +21,8 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 
 import 'helpers/signed_in.dart';
 
-const _japan = ProjectRef(name: 'Japan');
-const _peru = ProjectRef(name: 'Peru');
+const _japan = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
+const _peru = ProjectRef(id: 'Peru', name: 'Peru', role: 'owner');
 
 Map<String, dynamic> get _emptyGeo =>
     {'type': 'FeatureCollection', 'features': <dynamic>[]};

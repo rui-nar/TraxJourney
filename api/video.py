@@ -1,14 +1,14 @@
 """REST trip-video endpoints (docs/plans/TRIP_VIDEO_PLAN.md, U6).
 
 Routes:
-    POST /api/projects/{name}/video/plan               — what a video of this trip would be
-    POST /api/projects/{name}/video                    — start a render job
-    GET  /api/projects/{name}/video/{job_id}           — poll job status
-    GET  /api/projects/{name}/video/{job_id}/download  — the MP4 (range requests)
+    POST /api/projects/{trip_id}/video/plan            — what a video of this trip would be
+    POST /api/projects/{trip_id}/video                 — start a render job
+    GET  /api/projects/{trip_id}/video/{job_id}        — poll job status
+    GET  /api/projects/{trip_id}/video/{job_id}/download  — the MP4 (range requests)
 
-    POST /api/projects/{name}/video/preview                  — start a preview job
-    GET  /api/projects/{name}/video/preview/{job_id}         — poll preview status
-    GET  /api/projects/{name}/video/preview/{job_id}/bytes   — the animated WebP
+    POST /api/projects/{trip_id}/video/preview               — start a preview job
+    GET  /api/projects/{trip_id}/video/preview/{job_id}      — poll preview status
+    GET  /api/projects/{trip_id}/video/preview/{job_id}/bytes   — the animated WebP
 
     GET  /api/video/{token}                            — poll job status (unauthenticated)
     GET  /api/video/{token}/download                   — the MP4 (unauthenticated)
@@ -20,7 +20,7 @@ three differences that matter:
   ``video`` ⇒ 503 before anything is written; a failed enqueue fails the job
   and deletes its geometry.
 * **The requester pays (D12).** Quota and resolution are always the caller's,
-  also on a shared trip reached with ``?owner=``; the job, its emails and its
+  also on a shared trip; the job, its emails and its
   download belong to the caller.
 * **Encrypted trips need consent (D2).** The server can't read an encrypted
   activity, so the client sends its decrypted line in ``decrypted_geometry``
@@ -71,7 +71,7 @@ from pydantic import BaseModel, BeforeValidator, Field, Strict
 from sqlmodel import select
 
 from api.deps import get_current_user
-from api.project_access import OwnerParam, resolve_project
+from api.project_access import resolve_trip
 from models.db import get_session
 from models.project_db import DBVideoJob
 from src.billing.entitlements import (
@@ -350,10 +350,10 @@ def _quota(sess, requester: int) -> QuotaOut:
                     remaining=None if limit is None else max(0, limit - used))
 
 
-def _load(sess, requester: int, name: str, owner: Optional[int]):
+def _load(sess, requester: int, trip_id: str):
     """(project row, domain project) for the requester, 404 as the poster's."""
-    row = resolve_project(sess, requester, name, owner)
-    project = _repo.get_project(sess, row.user_info_id, name, include_elevation=False,
+    row = resolve_trip(sess, requester, trip_id)
+    project = _repo.get_project(sess, row.id, include_elevation=False,
                                 journal_user_id=requester)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
@@ -622,13 +622,12 @@ def _previews_left(sess, requester: int) -> int:
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
-@router.post("/{name}/video/plan", response_model=VideoPlanOut,
+@router.post("/{trip_id}/video/plan", response_model=VideoPlanOut,
              summary="Plan a trip video: clips, quota, resolutions")
 def plan_video(
-    name: str,
+    trip_id: str,
     body: VideoPlanRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """What a video of this trip would be, for the dialog. Writes nothing.
 
@@ -656,7 +655,7 @@ def plan_video(
     fit = replace(options, pacing="fit", seconds_per_day=None)
     available = video_available()
     with get_session() as sess:
-        _row, project = _load(sess, requester, name, owner)
+        _row, project = _load(sess, requester, trip_id)
         _ensure_height(sess, requester, body.height)
         quota = _quota(sess, requester)
         allowed = _max_height(sess, requester)
@@ -694,13 +693,12 @@ def plan_video(
     )
 
 
-@router.post("/{name}/video", status_code=status.HTTP_201_CREATED,
+@router.post("/{trip_id}/video", status_code=status.HTTP_201_CREATED,
              response_model=JobIdOut, summary="Start a trip video render")
 def create_video_job(
-    name: str,
+    trip_id: str,
     body: VideoRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Create a video job and queue it on the ``video`` worker.
 
@@ -728,7 +726,7 @@ def create_video_job(
                             detail="Video rendering is not available right now")
 
     with get_session() as sess:
-        row, project = _load(sess, requester, name, owner)
+        row, project = _load(sess, requester, trip_id)
         project_id = row.id
         _ensure_height(sess, requester, body.height)
         ensure_video_quota(sess, requester)
@@ -768,45 +766,42 @@ def create_video_job(
     return {"job_id": job_id}
 
 
-@router.get("/{name}/video/{job_id}", response_model=JobStatusOut,
+@router.get("/{trip_id}/video/{job_id}", response_model=JobStatusOut,
             summary="Get video job status")
 def get_video_job_status(
-    name: str,
+    trip_id: str,
     job_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     requester = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, requester, name, owner)
+        row = resolve_trip(sess, requester, trip_id)
         return _status(_get_owned_job(sess, job_id, requester, row.id))
 
 
-@router.get("/{name}/video/{job_id}/download", summary="Download the trip video")
+@router.get("/{trip_id}/video/{job_id}/download", summary="Download the trip video")
 def download_video(
-    name: str,
+    trip_id: str,
     job_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """The MP4 once done. 404 when the job is unknown, someone else's, not
     done (or expired), or its file is gone."""
     requester = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, requester, name, owner)
+        row = resolve_trip(sess, requester, trip_id)
         job = _get_owned_job(sess, job_id, requester, row.id)
     return _file_response(job)
 
 
 # ── Previews (docs/plans/VIDEO_PREVIEW_PLAN.md) ────────────────────────────────────
 
-@router.post("/{name}/video/preview", status_code=status.HTTP_201_CREATED,
+@router.post("/{trip_id}/video/preview", status_code=status.HTTP_201_CREATED,
              response_model=JobIdOut, summary="Start a low-resolution trip video preview")
 def create_video_preview_job(
-    name: str,
+    trip_id: str,
     body: VideoRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Create a preview job and queue it on the ``default`` worker (D5).
 
@@ -832,7 +827,7 @@ def create_video_preview_job(
                             detail="Previews are not available right now")
 
     with get_session() as sess:
-        row, project = _load(sess, requester, name, owner)
+        row, project = _load(sess, requester, trip_id)
         project_id = row.id
         _ensure_preview_slot(sess, requester)
         geometry, _, bounds = _consent(project, body.decrypted_geometry, options,
@@ -871,32 +866,30 @@ def create_video_preview_job(
     return {"job_id": job_id}
 
 
-@router.get("/{name}/video/preview/{job_id}", response_model=JobStatusOut,
+@router.get("/{trip_id}/video/preview/{job_id}", response_model=JobStatusOut,
             summary="Get video preview job status")
 def get_video_preview_status(
-    name: str,
+    trip_id: str,
     job_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     requester = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, requester, name, owner)
+        row = resolve_trip(sess, requester, trip_id)
         return _status(_get_owned_job(sess, job_id, requester, row.id, kind="preview"))
 
 
-@router.get("/{name}/video/preview/{job_id}/bytes", summary="The video preview (animated WebP)")
+@router.get("/{trip_id}/video/preview/{job_id}/bytes", summary="The video preview (animated WebP)")
 def get_video_preview_bytes(
-    name: str,
+    trip_id: str,
     job_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """The WebP once done. 404 when the preview is unknown, someone else's,
     not done (or expired), or its file is gone."""
     requester = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, requester, name, owner)
+        row = resolve_trip(sess, requester, trip_id)
         job = _get_owned_job(sess, job_id, requester, row.id, kind="preview")
     return FileResponse(_ready_file(job), media_type="image/webp")
 

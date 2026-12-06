@@ -89,7 +89,7 @@ MockClient _server(List<Map<String, dynamic>> activities,
   return MockClient((req) async {
     final path = req.url.path;
     if (req.method == 'GET' && path == '/api/projects/') {
-      return http.Response(jsonEncode([{'name': 'Trip1'}]), 200);
+      return http.Response(jsonEncode([{'trip_id': 'Trip1', 'name': 'Trip1'}]), 200);
     }
     if (req.method == 'GET') {
       gets.add(path);
@@ -157,8 +157,9 @@ void main() {
     // One envelope for both profile columns (R4-5).
     expect(body['elevation_profile_low_res_json'], body['elevation_profile_json']);
 
-    // Compare-and-swap on the trip, by its name and the payload's version.
-    expect(body['project'], 'Trip1');
+    // Compare-and-swap on the trip, by its id and the payload's version.
+    expect(body['trip_id'], 'Trip1');
+    expect(body.containsKey('project'), isFalse);
     expect(body['lock_version'], 1);
 
     // Nothing listed is touched: no snapshot column is sent (let alone
@@ -195,6 +196,6 @@ void main() {
     expect((await EncryptionMigration(api, enc).run()).written, 1);
     expect(puts.keys, ['/api/activities/1']);
     // Only the listed field is written.
-    expect(puts['/api/activities/1']!.keys.toSet(), {'name', 'project', 'lock_version'});
+    expect(puts['/api/activities/1']!.keys.toSet(), {'name', 'trip_id', 'lock_version'});
   });
 }

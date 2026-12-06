@@ -124,13 +124,14 @@ void main() {
     expect(find.text(message), findsOneWidget);
   });
 
-  testWidgets('Join accepts the invite and navigates into the trip as editor '
-      '(?owner= carried in the URL)', (tester) async {
+  testWidgets('Join accepts the invite and navigates into the trip by the id '
+      'the accept answered with (#681 D12)', (tester) async {
     Uri? viewUri;
     final svc = _FakeMembersService()
       ..preview = const InvitePreview(
           projectName: 'Alps', ownerName: 'Alice', role: 'editor')
-      ..accepted = const ProjectRef(name: 'Alps', ownerId: 3, role: 'editor');
+      ..accepted =
+          const ProjectRef(id: 'a1b2', name: 'Alps', ownerId: 3, role: 'editor');
 
     await tester.pumpWidget(
         MaterialApp.router(routerConfig: _router(svc, (uri) => viewUri = uri)));
@@ -141,11 +142,12 @@ void main() {
 
     expect(find.text('VIEW SCREEN'), findsOneWidget);
     expect(viewUri!.path, '/view');
-    expect(viewUri!.queryParameters['project'], 'Alps');
-    expect(viewUri!.queryParameters['owner'], '3');
+    expect(viewUri!.queryParameters, {'trip': 'a1b2'});
   });
 
-  testWidgets('409 on accept (caller owns the trip) opens the trip as owner',
+  // #681: the refusal carries no trip id and a name finds no trip, so the
+  // owner opens it from the list instead of by the preview's name.
+  testWidgets('409 on accept (caller owns the trip) opens the trip list',
       (tester) async {
     Uri? viewUri;
     final svc = _FakeMembersService()
@@ -160,8 +162,7 @@ void main() {
     await tester.tap(find.widgetWithText(ElevatedButton, 'Join trip'));
     await tester.pumpAndSettle();
 
-    expect(find.text('VIEW SCREEN'), findsOneWidget);
-    expect(viewUri!.queryParameters['project'], 'Alps');
-    expect(viewUri!.queryParameters.containsKey('owner'), isFalse);
+    expect(find.text('PROJECTS LIST'), findsOneWidget);
+    expect(viewUri, isNull);
   });
 }

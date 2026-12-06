@@ -30,6 +30,18 @@ from models.project_db import DBMemory
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     import api.router as router
@@ -101,7 +113,7 @@ def _jpeg(path: Path) -> None:
 def _trip_with_memory(client, engine, data, owner_id: int, trip: str) -> tuple[int, str]:
     assert client.post("/api/projects/", json={"name": trip}).status_code == 201
     r = client.post("/api/memories/", json={
-        "project_name": trip, "name": f"{trip} memory", "date": "2024-06-01",
+        "trip_id": _trip_id(trip), "name": f"{trip} memory", "date": "2024-06-01",
         "geo_mode": "custom", "lat": 48.85, "lon": 2.35})
     assert r.status_code == 201, r.text
     mid = r.json()["id"]
@@ -137,24 +149,24 @@ def trips(env, request):
     client, engine, ids, act_as, data, drawn, read = env
     a = _trip_with_memory(client, engine, data, ids["alice"], "A")
     b = _trip_with_memory(client, engine, data, ids["alice"], "B")
-    token = client.post("/api/projects/A/members/invite",
+    token = client.post(f"/api/projects/{_trip_id('A')}/members/invite",
                         json={"role": request.param}).json()["token"]
     act_as("carol")
     assert client.post(f"/api/invites/{token}/accept").status_code == 200
     return env, a, b
 
 
-def _poster(client, trip: str, body: dict, owner_q: str = ""):
-    r = client.post(f"/api/projects/{trip}/poster{owner_q}", json=body)
+def _poster(client, trip: str, body: dict):
+    r = client.post(f"/api/projects/{_trip_id(trip)}/poster", json=body)
     assert r.status_code == 201, r.text
-    status = client.get(f"/api/projects/{trip}/poster/{r.json()['job_id']}{owner_q}").json()
+    status = client.get(f"/api/projects/{_trip_id(trip)}/poster/{r.json()['job_id']}").json()
     assert status["status"] == "done", status
 
 
 def test_a_companions_poster_draws_only_memories_of_that_trip(trips):
     (client, engine, ids, act_as, data, drawn, read), (ma, pa), (mb, pb) = trips
 
-    _poster(client, "A", _body((ma, [pa]), (mb, [pb])), f"?owner={ids['alice']}")
+    _poster(client, "A", _body((ma, [pa]), (mb, [pb])))
 
     assert drawn == [ma]
     assert all(pb not in p.name for p in read), read
@@ -163,7 +175,7 @@ def test_a_companions_poster_draws_only_memories_of_that_trip(trips):
 def test_a_companions_poster_reads_the_trips_photos_from_the_owners_folder(trips):
     (client, engine, ids, act_as, data, drawn, read), (ma, pa), (mb, pb) = trips
 
-    _poster(client, "A", _body((ma, [pa])), f"?owner={ids['alice']}")
+    _poster(client, "A", _body((ma, [pa])))
 
     owner_folder = data / "users" / str(ids["alice"]) / "memories" / str(ma)
     assert read and all(p.parent == owner_folder for p in read), read
@@ -176,7 +188,7 @@ def test_a_poster_reads_only_photos_the_memory_holds(trips):
     stray = str(uuid.uuid4())
     _jpeg(data / "users" / str(ids["alice"]) / "memories" / str(ma) / f"{stray}_thumb.jpg")
 
-    _poster(client, "A", _body((ma, [pa, stray])), f"?owner={ids['alice']}")
+    _poster(client, "A", _body((ma, [pa, stray])))
 
     assert all(stray not in p.name for p in read), read
 
@@ -184,7 +196,7 @@ def test_a_poster_reads_only_photos_the_memory_holds(trips):
 def test_a_companions_preview_draws_only_memories_of_that_trip(trips):
     (client, engine, ids, act_as, data, drawn, read), (ma, pa), (mb, pb) = trips
 
-    r = client.post(f"/api/projects/A/poster/preview?owner={ids['alice']}",
+    r = client.post(f"/api/projects/{_trip_id('A')}/poster/preview",
                     json=_body((ma, [pa]), (mb, [pb])))
 
     assert r.status_code == 200, r.text
@@ -209,7 +221,7 @@ def test_a_share_link_serves_photos_of_its_own_trip_only(trips, monkeypatch):
     (client, engine, ids, act_as, data, drawn, read), (ma, pa), (mb, pb) = trips
     monkeypatch.setattr(share_mod, "_DATA_DIR", str(data))
     act_as("alice")
-    token = client.post("/api/projects/A/share").json()["share_token"]
+    token = client.post(f"/api/projects/{_trip_id('A')}/share").json()["share_token"]
 
     for suffix in ("", "/thumb"):
         assert client.get(f"/api/share/{token}/photos/{ma}/{pa}{suffix}").status_code == 200
@@ -222,7 +234,7 @@ def test_a_companions_poster_creates_no_folder_for_a_memory_without_photos(trips
     (client, engine, ids, act_as, data, drawn, read), (ma, pa), (mb, pb) = trips
     act_as("alice")
     r = client.post("/api/memories/", json={
-        "project_name": "A", "name": "no photos", "date": "2024-06-01",
+        "trip_id": _trip_id("A"), "name": "no photos", "date": "2024-06-01",
         "geo_mode": "custom", "lat": 48.85, "lon": 2.35})
     assert r.status_code == 201, r.text
     bare = r.json()["id"]
@@ -230,7 +242,7 @@ def test_a_companions_poster_creates_no_folder_for_a_memory_without_photos(trips
     assert not folder.exists()
     act_as("carol")
 
-    _poster(client, "A", _body((bare, [])), f"?owner={ids['alice']}")
+    _poster(client, "A", _body((bare, [])))
 
     assert drawn == [bare]
     assert not folder.exists()

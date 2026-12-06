@@ -24,6 +24,18 @@ from models.user import UserInfo
 _ENV = "v1.eGl6.enp6"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """Plaintext owner + companion (editor member) on "Trip"; `encrypt(who)`
@@ -69,8 +81,8 @@ def env(monkeypatch, tmp_path):
 
 
 def _create(client, ids, *, as_companion=False, **fields):
-    body = {"project_name": "Trip", "date": "2025-06-01", "geo_mode": "custom", **fields}
-    url = f"/api/journal/?owner={ids['owner']}" if as_companion else "/api/journal/"
+    body = {"trip_id": _trip_id("Trip"), "date": "2025-06-01", "geo_mode": "custom", **fields}
+    url = "/api/journal/" if as_companion else "/api/journal/"
     return client.post(url, json=body)
 
 

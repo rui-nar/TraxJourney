@@ -2,7 +2,7 @@
 candidate encoder settings — and dump frames for the sharpness comparison
 (docs/plans/VIDEO_CAMERA_QUALITY_PLAN.md, D4; U1)::
 
-    python -m src.video.bench --project "Tour de France" --owner 3 \\
+    python -m src.video.bench --trip-id 3f2b9c... \\
         --length 90 --height 1080 [--format mobile] [--camera variable] [--crf 20] \\
         [--tune animation] [--dump-frames 450,1350,2250] [--out DIR] \\
         [--profile FILE] [--seconds-per-day 1.5] [--days 2026-07-04,2026-07-05] \\
@@ -29,7 +29,7 @@ worker, so a benchmark run can neither starve nor be starved by a user's
 render::
 
     docker compose run --rm worker-video python -m src.video.bench \\
-        --project "Tour de France" --owner 3 --length 90 --height 1080
+        --trip-id 3f2b9c... --length 90 --height 1080
 
 See docs/VIDEO.md, "Profiling on the server".
 """
@@ -45,7 +45,12 @@ from tempfile import mkdtemp
 from typing import List, Optional, Tuple
 
 from src.utils.logging import configure_logging, env_level
-from src.video.__main__ import add_option_args, build_timeline_or_report, options_from_args
+from src.video.__main__ import (
+    add_option_args,
+    build_timeline_or_report,
+    load_trip,
+    options_from_args,
+)
 from src.video.camera import CAMERA_MODES, max_tiles_for
 from src.video.renderer import (
     FrameRenderer,
@@ -91,8 +96,7 @@ def _dump_decoded_frame(video_path: Path, n: int, out_dir: Path) -> Path:
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m src.video.bench", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--project", required=True, help="trip name")
-    ap.add_argument("--owner", required=True, type=int, help="owner's user_info id")
+    ap.add_argument("--trip-id", required=True, help="the trip's trip_id (project.public_id)")
     add_option_args(ap)
     ap.add_argument("--height", type=int, default=720,
                     help="the quality tier: the frame's short side in pixels (long side: 16:9)")
@@ -121,15 +125,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     configure_logging(level=env_level())
 
-    # Imported here, not at the top: models.db builds its engine on import
-    # (src.video.__main__'s convention).
-    from models.db import get_session
-    from src.project.project_repo import ProjectRepo
-
-    with get_session() as sess:
-        project = ProjectRepo().get_project(sess, args.owner, args.project, include_elevation=False)
+    project = load_trip(args.trip_id)
     if project is None:
-        print(f"no trip {args.project!r} for owner {args.owner}", file=sys.stderr)
+        print(f"no trip {args.trip_id!r}", file=sys.stderr)
         return 1
 
     timeline = build_timeline_or_report(project, options)

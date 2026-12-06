@@ -91,7 +91,7 @@ ApiClient _api(List<Uri> calls) => ApiClient(
         final path = req.url.path;
         if (path == '/api/geo/project/simplified') {
           calls.add(req.url);
-          final name = req.url.queryParameters['name']!;
+          final name = req.url.queryParameters['trip_id']!;
           final zoom = double.parse(req.url.queryParameters['zoom']!).ceil();
           if (name == 'Trip' && zoom == 15) {
             await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -121,17 +121,17 @@ void main() {
       ..setMapZoom(9)
       ..zoomRefetchDebounce = const Duration(milliseconds: 10);
 
-    await n.load(const ProjectRef(name: 'Trip'));
+    await n.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     expect(await _waitFor(() => _pointsOf(n) == 9), isTrue);
 
     n.setMapZoom(15); // schedules Trip@15, which will take 500 ms
     expect(
         await _waitFor(() => calls.any((u) =>
-            u.queryParameters['name'] == 'Trip' &&
+            u.queryParameters['trip_id'] == 'Trip' &&
             u.queryParameters['zoom']!.startsWith('15'))),
         isTrue);
 
-    await n.load(const ProjectRef(name: 'Other')); // supersedes mid-refetch
+    await n.load(const ProjectRef(id: 'Other', name: 'Other', role: 'owner')); // supersedes mid-refetch
     expect(await _waitFor(() => _pointsOf(n) == 1015), isTrue,
         reason: 'Other at zoom 15 should land first');
 
@@ -150,7 +150,7 @@ void main() {
       ..setMapZoom(9)
       ..zoomRefetchDebounce = const Duration(milliseconds: 10);
 
-    await n.load(const ProjectRef(name: 'Trip'));
+    await n.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     expect(await _waitFor(() => _pointsOf(n) == 9), isTrue);
 
     n.setMapZoom(15);

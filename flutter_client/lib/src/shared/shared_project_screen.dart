@@ -227,7 +227,7 @@ class SharedProjectNotifier extends ProjectNotifier {
     // bumped it by the time this one's await resolved — silently
     // un-superseding a call that should have been rejected (issue #283
     // review finding).
-    final tokenRef = ProjectRef(name: token);
+    final tokenRef = ProjectRef(id: token, name: token, role: 'owner');
     final loadFuture = load(tokenRef);
     final loadToken = currentLoadToken;
     await loadFuture;

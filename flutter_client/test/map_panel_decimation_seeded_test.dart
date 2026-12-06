@@ -56,7 +56,7 @@ Map<String, dynamic> _rawGeo() => {
 
 ProjectNotifier _notifier(Map<String, dynamic> geo) =>
     ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip')
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
       ..geoFacetWriter.replaceKeepingLod(geo)
       ..itemsFacetWriter.setActivities([
         for (var a = 0; a < _acts; a++)

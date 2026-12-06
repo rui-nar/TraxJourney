@@ -81,7 +81,7 @@ final class _FakePlatformFile extends PlatformFile {
 void main() {
   test('the project-file extension and export route are traxj', () {
     expect(kProjectFileExtension, 'traxj');
-    expect(const ProjectRef(name: 'Trip').path(kProjectFileExportRoute),
+    expect(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner').path(kProjectFileExportRoute),
         '/api/projects/Trip/export-traxj');
   });
 

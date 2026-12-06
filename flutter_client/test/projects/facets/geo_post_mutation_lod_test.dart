@@ -27,7 +27,7 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 /// A camera box over the Alps.
 const _vp = GeoBox(7.30, 45.30, 7.50, 45.50);

@@ -38,7 +38,7 @@ Map<String, dynamic> _geo() => {
 
 ProjectNotifier _notifier({required bool loading}) =>
     ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip')
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
       ..geoFacetWriter.replaceKeepingLod(_geo())
       ..isLoading = loading;
 

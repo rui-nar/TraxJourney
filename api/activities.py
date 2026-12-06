@@ -1,18 +1,18 @@
 """REST activity endpoints — add/refresh/edit/split activities within a project.
 
 Routes:
-    POST   /api/projects/{name}/activities                          — add activities to project
-    POST   /api/projects/{name}/activities/gpx/inspect               — read a GPX file without importing it
-    POST   /api/projects/{name}/activities/import-gpx                — import a single activity from a GPX file
-    POST   /api/projects/{name}/activities/import-gpx-tracks         — import every track of a GPX file
-    POST   /api/projects/{name}/activities/{activity_id}/refresh    — trigger async activity refresh from Strava
-    GET    /api/projects/{name}/activities/{activity_id}/track      — get editable track geometry
-    PUT    /api/projects/{name}/activities/{activity_id}/track      — replace track geometry
-    PUT    /api/projects/{name}/activities/{activity_id}/track/encrypted — store a device-edited encrypted track
-    POST   /api/projects/{name}/activities/{activity_id}/reset      — reset edited track to original
-    POST   /api/projects/{name}/activities/{activity_id}/split      — split into head + local tail
-    POST   /api/projects/{name}/activities/{activity_id}/split/encrypted — store a device-split encrypted track
-    DELETE /api/projects/{name}/activities/{activity_id}/local      — delete a local (split-tail) activity
+    POST   /api/projects/{trip_id}/activities                       — add activities to project
+    POST   /api/projects/{trip_id}/activities/gpx/inspect            — read a GPX file without importing it
+    POST   /api/projects/{trip_id}/activities/import-gpx             — import a single activity from a GPX file
+    POST   /api/projects/{trip_id}/activities/import-gpx-tracks      — import every track of a GPX file
+    POST   /api/projects/{trip_id}/activities/{activity_id}/refresh    — trigger async activity refresh from Strava
+    GET    /api/projects/{trip_id}/activities/{activity_id}/track   — get editable track geometry
+    PUT    /api/projects/{trip_id}/activities/{activity_id}/track   — replace track geometry
+    PUT    /api/projects/{trip_id}/activities/{activity_id}/track/encrypted — store a device-edited encrypted track
+    POST   /api/projects/{trip_id}/activities/{activity_id}/reset   — reset edited track to original
+    POST   /api/projects/{trip_id}/activities/{activity_id}/split   — split into head + local tail
+    POST   /api/projects/{trip_id}/activities/{activity_id}/split/encrypted — store a device-split encrypted track
+    DELETE /api/projects/{trip_id}/activities/{activity_id}/local   — delete a local (split-tail) activity
     PUT    /api/activities/{activity_id}                            — update an activity's E2EE-in-scope fields
     PUT    /api/activities/{activity_id}/elevation-gain             — set an encrypted activity's elevation gain
 """
@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from api.deps import get_current_user
 from api.geo import bust_geo_cache, warm_geo_cache
-from api.project_access import OwnerParam, effective_role, resolve_project, _role_satisfies
+from api.project_access import effective_role, resolve_trip, _role_satisfies
 from api.project_shared import _refresh_share_tiles, _refresh_stats_background, _repo, queue_share_tiles_refresh, queue_stats_refresh, warm_meta_cache
 from api.strava import _strava_client_for_token
 from models.project_db import DBActivity, DBProject, DBProjectItem
@@ -283,8 +283,7 @@ def _enrich_activities(
 def _enrich_activities_background(
     activity_ids: List[int],
     user_info_id: int,
-    owner_id: int,
-    project_name: str,
+    project_id: int,
 ) -> None:
     """Enrich GPS streams for newly imported activities in the background.
 
@@ -300,18 +299,18 @@ def _enrich_activities_background(
     same wall. Instead they're handed to :func:`_enrich_pending_background`,
     which sleeps until the window resets and retries them.
 
-    ``activity_ids`` are rows of the trip ``owner_id``/``project_name`` (#592):
-    each is enriched from Strava by its ``strava_id``, and only that row is
-    written (plan Decision 6). ``user_info_id`` is the IMPORTER whose Strava
-    token fetches the streams; ``owner_id`` is the PROJECT OWNER whose geo
-    cache is keyed — the two differ when a companion imports into a shared
-    trip (issue #106). A row is left alone unless the trip holds it and it
-    came through *user_info_id*'s connection; nothing is fetched at all once
-    *user_info_id* is no longer part of the trip (plan Decision 5).
+    ``activity_ids`` are rows of the trip ``project_id`` (#592): each is
+    enriched from Strava by its ``strava_id``, and only that row is written
+    (plan Decision 6). ``user_info_id`` is the IMPORTER whose Strava token
+    fetches the streams, who may be a companion rather than the trip's owner
+    (issue #106). A row is left alone unless the trip holds it and it came
+    through *user_info_id*'s connection; nothing is fetched at all once
+    *user_info_id* is no longer part of the trip (plan Decision 5). The trip
+    is carried by its row id, so a rename while this runs or waits does not
+    lose it (#681, D7).
     """
     with get_session() as sess:
-        project_id = _repo.project_id_for(sess, owner_id, project_name)
-        project_row = sess.get(DBProject, project_id) if project_id is not None else None
+        project_row = sess.get(DBProject, project_id)
         if project_row is None or not _part_of_trip(sess, project_row, user_info_id):
             return
         strava_ids: Dict[int, int] = dict(sess.exec(
@@ -394,25 +393,24 @@ def _enrich_activities_background(
             # pre-enrichment data from disk indefinitely.
             bump_lock_version(sess, project_id)
             sess.commit()
-        bust_geo_cache(owner_id, project_name)
+        bust_geo_cache(project_id)
         # Recompute now (still in the background task) so the user's next geo
         # load is a fast cache HIT rather than a cold recompute.
-        warm_geo_cache(owner_id, project_name)
-        warm_meta_cache(owner_id, project_name)
+        warm_geo_cache(project_id)
+        warm_meta_cache(project_id)
 
     if pending:
-        _enrich_pending_background(pending, user_info_id, owner_id, project_name)
+        _enrich_pending_background(pending, user_info_id, project_id)
 
 
 def _enrich_pending_background(
     pending_ids: List[int],
     user_info_id: int,
-    owner_id: int,
-    project_name: str,
+    project_id: int,
 ) -> None:
     """Sleep until the Strava rate-limit window resets, then enrich remaining activities."""
     time.sleep(RateLimiter.WINDOW_SECONDS + 5)
-    _enrich_activities_background(pending_ids, user_info_id, owner_id, project_name)
+    _enrich_activities_background(pending_ids, user_info_id, project_id)
 
 
 # ── Activity management ────────────────────────────────────────────────────────
@@ -421,14 +419,13 @@ class AddActivitiesRequest(BaseModel):
     activities: List[Dict[str, Any]]
 
 
-@router.post("/{name}/activities", response_model=ActivitiesAddedOut,
+@router.post("/{trip_id}/activities", response_model=ActivitiesAddedOut,
              summary="Add activities to project")
 def add_activities(
-    name: str,
+    trip_id: str,
     body: AddActivitiesRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """Add activities to a project, enriching GPS streams from Strava.
 
@@ -454,11 +451,11 @@ def add_activities(
     # Permission/ownership check runs once, outside the retry loop below: the
     # caller and the project's ownership/membership can't change mid-request,
     # so — unlike the quota check below — re-running this on every retry
-    # attempt would just repeat the same answer (see resolve_project's
+    # attempt would just repeat the same answer (see resolve_trip's
     # docstring; same pattern as delete_item/reorder_items in
     # api/project_items.py).
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_id = row.id
 
@@ -506,14 +503,14 @@ def add_activities(
     # to do — which could silently clobber a concurrent writer's already-
     # committed changes with no error at all.
     project = _repo.save_project_with_retry(
-        owner_id, name, _add,
+        project_id, _add,
         activity_user_id=user_info_id,
     )
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     added = added_holder["added"]
 
-    bust_geo_cache(owner_id, name)
+    bust_geo_cache(project_id)
 
     # Enrich GPS streams in the background immediately — never blocks this response.
     # Uses the importer's (caller's) Strava token, not the project owner's.
@@ -523,11 +520,11 @@ def add_activities(
     activity_ids = [row_of[sid] for sid in added_holder["strava_ids"] if sid in row_of]
     if activity_ids:
         background_tasks.add_task(
-            _enrich_activities_background, activity_ids, user_info_id, owner_id, name
+            _enrich_activities_background, activity_ids, user_info_id, project_id
         )
 
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
 
     return {
         "added": added,
@@ -782,13 +779,12 @@ def _existing_activity(sess, project_row_id: int, candidate, fingerprint):
                                   candidate.carried_identity))
 
 
-@router.post("/{name}/activities/gpx/inspect", response_model=GPXInspectOut,
+@router.post("/{trip_id}/activities/gpx/inspect", response_model=GPXInspectOut,
              summary="Read a GPX file without importing it")
 async def inspect_gpx_file(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
     file: Annotated[UploadFile, File()],
-    owner: OwnerParam = None,
 ):
     """Report what a GPX file contains, so the user can confirm before committing.
 
@@ -803,7 +799,7 @@ async def inspect_gpx_file(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         project_row_id = row.id
 
     gpx, found = await _read_gpx_upload(file)
@@ -1074,10 +1070,10 @@ _CONNECTION_REFUSAL = ("This track is a connecting segment between activities, "
                        "not an activity.")
 
 
-@router.post("/{name}/activities/import-gpx", response_model=GPXImportOut,
+@router.post("/{trip_id}/activities/import-gpx", response_model=GPXImportOut,
              summary="Import a single activity from a GPX file")
 async def import_gpx_activity(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
     file: Annotated[UploadFile, File()],
@@ -1089,7 +1085,6 @@ async def import_gpx_activity(
     activity_name: Annotated[Optional[str], Form()] = None,
     times_local: Annotated[bool, Form()] = False,
     activity_type_is_exact: Annotated[bool, Form()] = False,
-    owner: OwnerParam = None,
 ):
     """Import a GPX track as a new local activity — no Strava involved.
 
@@ -1119,7 +1114,7 @@ async def import_gpx_activity(
     user_info_id = int(current_user["sub"])
 
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_row_id = row.id
 
@@ -1191,15 +1186,15 @@ async def import_gpx_activity(
     # just the blocking part.
     project = await run_in_threadpool(
         _repo.save_project_with_retry,
-        owner_id, name, _add,
+        project_row_id, _add,
         activity_user_id=user_info_id,
     )
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
 
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_row_id)
+    queue_stats_refresh(background_tasks, project_row_id)
+    queue_share_tiles_refresh(background_tasks, project_row_id)
 
     return {"activity_id": activity.id, "total": len(project.activities)}
 
@@ -1266,15 +1261,14 @@ def _prepare_tracks(gpx, found, filename):
     return prepared
 
 
-@router.post("/{name}/activities/import-gpx-tracks",
+@router.post("/{trip_id}/activities/import-gpx-tracks",
              response_model=GPXImportTracksOut,
              summary="Import every track of a GPX file")
 async def import_gpx_tracks(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
     file: Annotated[UploadFile, File()],
-    owner: OwnerParam = None,
 ):
     """Import every importable track of a GPX file as its own activity (#367).
 
@@ -1294,7 +1288,7 @@ async def import_gpx_tracks(
     user_info_id = int(current_user["sub"])
 
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_row_id = row.id
 
@@ -1366,16 +1360,16 @@ async def import_gpx_tracks(
     # threadpool for the same reason as import-gpx.
     project = await run_in_threadpool(
         _repo.save_project_with_retry,
-        owner_id, name, _add,
+        project_row_id, _add,
         activity_user_id=user_info_id,
     )
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
 
     if imported:
-        bust_geo_cache(owner_id, name)
-        queue_stats_refresh(background_tasks, owner_id, name)
-        queue_share_tiles_refresh(background_tasks, owner_id, name)
+        bust_geo_cache(project_row_id)
+        queue_stats_refresh(background_tasks, project_row_id)
+        queue_share_tiles_refresh(background_tasks, project_row_id)
 
     return {"imported": imported, "skipped": skipped}
 
@@ -1426,7 +1420,7 @@ def _set_refresh_state(
 
 
 def _refresh_activity_job(
-    user_info_id: int, owner_id: int, name: str, activity_id: int
+    user_info_id: int, project_id: int, activity_id: int
 ) -> None:
     """Background task: re-fetch one activity from Strava and persist it.
 
@@ -1445,14 +1439,14 @@ def _refresh_activity_job(
     with the token of *user_info_id*, the account it came through (#592, plan
     Decision 5). That account's place in the trip is checked again here, as
     the trigger's check is a moment old: no Strava call is made once it has
-    left the trip.
+    left the trip. The trip is carried by its row id, so a rename while this
+    runs does not lose it (#681, D7).
     """
     try:
         with get_session() as sess:
             act_row = sess.get(DBActivity, activity_id)
             strava_id = act_row.strava_id if act_row is not None else None
-            project_id = _repo.project_id_for(sess, owner_id, name)
-            project_row = sess.get(DBProject, project_id) if project_id is not None else None
+            project_row = sess.get(DBProject, project_id)
             in_trip = project_row is not None and _part_of_trip(sess, project_row, user_info_id)
         if strava_id is None:
             _set_refresh_state(activity_id, "failed", error="Not a Strava activity")
@@ -1507,7 +1501,6 @@ def _refresh_activity_job(
             # client's on-disk cache — which only ever checks that counter —
             # notices the re-fetched polyline/elevation instead of serving
             # the pre-refresh data from disk indefinitely.
-            project_id = _repo.project_id_for(sess, owner_id, name)
             _repo.force_update_activity(
                 sess, user_info_id, act, project_id, row_id=activity_id)
         _set_refresh_state(activity_id, "resolved")
@@ -1524,22 +1517,21 @@ def _refresh_activity_job(
         except Exception:  # noqa: BLE001
             _log.exception("could not mark activity=%s failed after a crashed refresh", activity_id)
     finally:
-        bust_geo_cache(owner_id, name)
+        bust_geo_cache(project_id)
         # Warm while still off the request path so reopening the project is a
         # fast cache HIT rather than a cold recompute.
-        warm_geo_cache(owner_id, name)
-        warm_meta_cache(owner_id, name)
+        warm_geo_cache(project_id)
+        warm_meta_cache(project_id)
 
 
-@router.post("/{name}/activities/{activity_id}/refresh",
+@router.post("/{trip_id}/activities/{activity_id}/refresh",
              status_code=status.HTTP_202_ACCEPTED,
              summary="Trigger async activity refresh from Strava")
 def refresh_activity(
-    name: str,
+    trip_id: str,
     activity_id: ActivityIdPath,
     background_tasks: BackgroundTasks,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Schedule a re-fetch of one activity from Strava.
 
@@ -1573,9 +1565,9 @@ def refresh_activity(
     user_info_id = int(current_user["sub"])
 
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
-        act_row = _refresh_target(sess, row.id, activity_id)
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
+        act_row = _refresh_target(sess, project_id, activity_id)
         if act_row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                                 detail="Activity not in project")
@@ -1622,9 +1614,9 @@ def refresh_activity(
     )
     # The client polls /meta for this very flag, so the cached payload — which
     # still says "not pending" — has to go before the first poll lands (#178).
-    bust_geo_cache(owner_id, name)
+    bust_geo_cache(project_id)
     background_tasks.add_task(
-        _refresh_activity_job, token_user_id, owner_id, name, activity_id
+        _refresh_activity_job, token_user_id, project_id, activity_id
     )
     return {"status": "pending", "refresh_status": "pending"}
 
@@ -1730,18 +1722,17 @@ def _project_contains_activity(project, activity_id: int) -> bool:
     )
 
 
-@router.get("/{name}/activities/{activity_id}/track",
+@router.get("/{trip_id}/activities/{activity_id}/track",
             summary="Get a single activity's editable geometry")
 def get_activity_track(
-    name: str,
+    trip_id: str,
     activity_id: ActivityIdPath,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Return one activity's editor payload (map.summary_polyline + elevation_profile
     pairs), so the track editor doesn't download the whole project just to edit a
-    single activity — the full GET /{name} payload is 10-15x larger. Same per-activity
-    shape as GET /{name}.
+    single activity — the full GET /{trip_id} payload is 10-15x larger. Same per-activity
+    shape as GET /{trip_id}.
 
     Reads the one activity row and nothing else of the trip: containment is an
     item-row lookup, so no other activity's geometry comes off disk (R4-7).
@@ -1755,7 +1746,7 @@ def get_activity_track(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         held = sess.exec(select(DBProjectItem.id).where(
             DBProjectItem.project_id == row.id,
             DBProjectItem.item_type == "activity",
@@ -1783,15 +1774,14 @@ def get_activity_track(
     return d
 
 
-@router.put("/{name}/activities/{activity_id}/track",
+@router.put("/{trip_id}/activities/{activity_id}/track",
             summary="Replace an activity's track geometry")
 def edit_activity_track(
-    name: str,
+    trip_id: str,
     activity_id: ActivityIdPath,
     body: TrackEditRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """Overwrite an activity's track with an edited point list (trim/add/remove).
 
@@ -1822,8 +1812,8 @@ def edit_activity_track(
     # next repro, instead of inferring it from scheduler-jitter side effects.
     t0 = time.time()
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
         _require_rewritable_by_trip(sess, row, activity_id)
         # include_heavy=False: this load is only used for the existence/
         # containment check below, never the track geometry — no reason to pull
@@ -1831,7 +1821,7 @@ def edit_activity_track(
         # to check membership (issue #45 follow-up: this alone measured 2.2s on
         # a project with a large activity).
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_heavy=False,
         )
         if project is None:
@@ -1851,19 +1841,19 @@ def edit_activity_track(
         # activity's full elevation_profile (~12 MB on a large trip) into a
         # response nobody reads.
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_elevation=False,
         )
     t1 = time.time()
 
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
     result = _repo.to_dict(project)
     t2 = time.time()
     _log.info(
-        "edit_activity_track name=%s activity_id=%s db=%.3fs serialize=%.3fs total=%.3fs",
-        name, activity_id, t1 - t0, t2 - t1, t2 - t0,
+        "edit_activity_track trip_id=%s activity_id=%s db=%.3fs serialize=%.3fs total=%.3fs",
+        trip_id, activity_id, t1 - t0, t2 - t1, t2 - t0,
     )
     return result
 
@@ -1876,14 +1866,13 @@ class ResetRequest(BaseModel):
                     "project has changed since. Omit to reset unconditionally.")
 
 
-@router.post("/{name}/activities/{activity_id}/reset",
+@router.post("/{trip_id}/activities/{activity_id}/reset",
              summary="Reset an edited activity's track to the original")
 def reset_activity_track(
-    name: str,
+    trip_id: str,
     activity_id: ActivityIdPath,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
     body: Optional[ResetRequest] = None,
 ):
     """Restore an edited activity's geometry from its snapshot and clear is_edited.
@@ -1899,13 +1888,13 @@ def reset_activity_track(
     expected_version = body.lock_version if body is not None else None
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
         _require_rewritable_by_trip(sess, row, activity_id)
         # include_heavy=False: only used for the containment check below — see
         # edit_activity_track for why.
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_heavy=False,
         )
         if project is None:
@@ -1931,13 +1920,13 @@ def reset_activity_track(
         # client discards this response and immediately re-fetches via
         # /meta + /geo.
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_elevation=False,
         )
 
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
     return _repo.to_dict(project)
 
 
@@ -1966,15 +1955,14 @@ class SplitRequest(BaseModel):
                     "edited from a second tab. Omit to split unconditionally.")
 
 
-@router.post("/{name}/activities/{activity_id}/split",
+@router.post("/{trip_id}/activities/{activity_id}/split",
              summary="Split an activity into a head and a local tail")
 def split_activity(
-    name: str,
+    trip_id: str,
     activity_id: ActivityIdPath,
     body: SplitRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """Split an activity at *split_index*: the head keeps its Strava id, the tail
     becomes a new LOCAL activity (negative id, manual, "<name> (2)") inserted
@@ -1999,13 +1987,13 @@ def split_activity(
     # Phase-timed (issue #45 follow-up) — see edit_activity_track for why.
     t0 = time.time()
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
         _require_rewritable_by_trip(sess, row, activity_id)
         # include_heavy=False: only used for the containment check below — see
         # edit_activity_track for why.
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_heavy=False,
         )
         if project is None or not _project_contains_activity(project, activity_id):
@@ -2030,20 +2018,20 @@ def split_activity(
         # activity's full elevation_profile (~12 MB on a large trip) into a
         # response nobody reads.
         project = _repo.get_project(
-            sess, owner_id, name,
+            sess, project_id,
             include_elevation=False,
         )
     t3 = time.time()
 
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
     result = _repo.to_dict(project)
     t4 = time.time()
     _log.info(
-        "split_activity name=%s activity_id=%s load=%.3fs split_commit=%.3fs "
+        "split_activity trip_id=%s activity_id=%s load=%.3fs split_commit=%.3fs "
         "reload=%.3fs serialize=%.3fs total=%.3fs",
-        name, activity_id, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4 - t0,
+        trip_id, activity_id, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4 - t0,
     )
     return result
 
@@ -2183,15 +2171,14 @@ def _require_held(sess, project_row: DBProject, activity_id: int) -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Activity not in project")
 
 
-@router.put("/{name}/activities/{activity_id}/track/encrypted",
+@router.put("/{trip_id}/activities/{activity_id}/track/encrypted",
             summary="Store an encrypted activity's track as edited on the device")
 def edit_activity_track_encrypted(
-    name: str,
+    trip_id: str,
     activity_id: ActivityIdPath,
     body: EncryptedTrackEditRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """The ``PUT …/track`` of an encrypted activity: the device edited the
     decrypted track and sends it back encrypted, with the figures it computed.
@@ -2205,8 +2192,8 @@ def edit_activity_track_encrypted(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
         _require_rewritable_by_trip(sess, row, activity_id)
         _require_held(sess, row, activity_id)
         try:
@@ -2220,21 +2207,20 @@ def edit_activity_track_encrypted(
         if not edited:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Activity not found")
 
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
     return {"id": activity_id, "lock_version": body.lock_version + 1}
 
 
-@router.post("/{name}/activities/{activity_id}/split/encrypted",
+@router.post("/{trip_id}/activities/{activity_id}/split/encrypted",
              summary="Store an encrypted activity's split as cut on the device")
 def split_activity_encrypted(
-    name: str,
+    trip_id: str,
     activity_id: ActivityIdPath,
     body: EncryptedSplitRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """The ``POST …/split`` of an encrypted activity: the device cut the
     decrypted track and sends both pieces back encrypted, with their figures.
@@ -2246,8 +2232,8 @@ def split_activity_encrypted(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
         _require_rewritable_by_trip(sess, row, activity_id)
         _require_held(sess, row, activity_id)
         try:
@@ -2261,21 +2247,20 @@ def split_activity_encrypted(
         if tail_id is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Activity not found")
 
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
     return {"id": activity_id, "tail_id": tail_id, "lock_version": body.lock_version + 1}
 
 
-@router.delete("/{name}/activities/{activity_id}/local",
+@router.delete("/{trip_id}/activities/{activity_id}/local",
                status_code=status.HTTP_204_NO_CONTENT,
                summary="Delete a local (split-tail) activity")
 def delete_local_activity(
-    name: str,
+    trip_id: str,
     activity_id: ActivityIdPath,
     current_user: Annotated[dict, Depends(get_current_user)],
     background_tasks: BackgroundTasks,
-    owner: OwnerParam = None,
 ):
     """Delete a local activity row of this trip and unlink it from the project.
 
@@ -2294,8 +2279,8 @@ def delete_local_activity(
     """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner, min_role="editor")
-        owner_id = row.user_info_id
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        project_id = row.id
         # Read before the delete: the row is gone afterwards.
         root_id = sess.exec(
             select(DBActivity.split_root_id).where(DBActivity.id == activity_id)
@@ -2308,16 +2293,16 @@ def delete_local_activity(
         if root_id is not None:
             _repo.delete_unreferenced_activities(sess, [root_id])
             sess.commit()
-    bust_geo_cache(owner_id, name)
-    queue_stats_refresh(background_tasks, owner_id, name)
-    queue_share_tiles_refresh(background_tasks, owner_id, name)
+    bust_geo_cache(project_id)
+    queue_stats_refresh(background_tasks, project_id)
+    queue_share_tiles_refresh(background_tasks, project_id)
 
 
 # ── Activity field update (issue #29 — client-side E2EE migration) ────────────
 #
 # A separate, project-agnostic router: the client's encryption pass works
 # through the caller's activity rows by id, so — unlike the routes above —
-# this doesn't hang off /api/projects/{name}. A row belongs to the one trip
+# this doesn't hang off /api/projects/{trip_id}. A row belongs to the one trip
 # holding it (#592), and only that trip is advanced. Deliberately
 # narrow: it only ever writes the six DB columns EncryptionMigration.run()
 # (flutter_client/lib/src/crypto/encryption_migration.dart) needs to migrate an
@@ -2339,14 +2324,13 @@ class ActivityFieldsUpdate(BaseModel):
     original_elevation_profile_json: Optional[str] = None
     original_start_latlng_json: Optional[str] = None
     original_end_latlng_json: Optional[str] = None
-    # Compare-and-swap (E2EE remnants decision 13): the caller's own trip,
-    # by name, holding this activity, and its lock_version as last loaded.
-    # Given together or not at all; neither is written to the row.
-    project: Optional[str] = None
+    # Compare-and-swap (E2EE remnants decision 13): the trip holding this
+    # activity, by its trip_id (#681), and its lock_version as last loaded.
+    # Given together or not at all; neither is written to the row. The trip
+    # may be another user's, which the caller edits as a member (decision 15,
+    # I3-1).
+    trip_id: Optional[str] = None
     lock_version: Optional[int] = None
-    # The trip owner's id, only beside ``project``: the CAS trip is then that
-    # user's, which the caller edits as a member (decision 15, I3-1).
-    owner: Optional[int] = None
 
     # A value that is not a ciphertext envelope is plaintext the export parses
     # and writes as the activity's start, end or profile, so it must be one
@@ -2383,12 +2367,12 @@ def update_activity_fields(
     start, end or profile must be one the trip-file import takes (#462).
 
     The caller must own the row, or own every trip referencing a local row
-    (``activity_e2ee_writable_by``). With ``project`` and ``lock_version`` the
+    (``activity_e2ee_writable_by``). With ``trip_id`` and ``lock_version`` the
     write is a compare-and-swap on that trip: 404 unless it holds the row,
     409 ``stale_write`` (nothing written) on a mismatch, and the response
-    carries the trip's new ``lock_version``. ``owner`` (only with ``project``)
-    names another user's trip the caller edits as a member, editor or above;
-    any other caller gets the same 404. An envelope ``name`` also clears
+    carries the trip's new ``lock_version``. The trip may be another user's
+    the caller edits as a member, editor or above; any other caller gets the
+    same 404. An envelope ``name`` also clears
     ``split_base_name``, the plaintext name the row had before it was split.
 
     The row belongs to one trip (#592), the only one whose lock_version
@@ -2399,18 +2383,12 @@ def update_activity_fields(
     """
     user_info_id = int(current_user["sub"])
     data = body.model_dump(exclude_unset=True)
-    cas_project = data.pop("project", None)
+    cas_project = data.pop("trip_id", None)
     expected_version = data.pop("lock_version", None)
-    cas_owner = data.pop("owner", None)
     if (cas_project is None) != (expected_version is None):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="project and lock_version are given together or not at all",
-        )
-    if cas_owner is not None and cas_project is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="owner is given only with project",
+            detail="trip_id and lock_version are given together or not at all",
         )
     with get_session() as sess:
         _require_e2ee_writable(sess, activity_id, user_info_id)
@@ -2420,12 +2398,13 @@ def update_activity_fields(
         # below and to advance its lock_version (issue #173) so a native
         # client's on-disk cache notices the ciphertext swap.
         holder = _holding_trip(sess, activity_id)
-        holder_key = (holder.user_info_id, holder.name) if holder is not None else None
+        holder_id = holder.id if holder is not None else None
+        holder_owner = holder.user_info_id if holder is not None else None
         cas_project_id = None
         if cas_project is not None:
             try:
-                cas_project_id = resolve_project(sess, user_info_id, cas_project,
-                                                 cas_owner, min_role="editor").id
+                cas_project_id = resolve_trip(sess, user_info_id, cas_project,
+                                              min_role="editor").id
             except HTTPException:
                 # Missing trip, no membership or a viewer one: one answer,
                 # as for a trip that does not hold the row.
@@ -2440,7 +2419,7 @@ def update_activity_fields(
         elif holder is not None:
             bump_lock_version(sess, holder.id)
 
-        if holder is not None and row.user_info_id != holder_key[0]:
+        if holder is not None and row.user_info_id != holder_owner:
             # Re-read once the bump holds the write lock: what decides the
             # handover below is the row as it is now, not as first loaded.
             sess.refresh(row)
@@ -2450,12 +2429,12 @@ def update_activity_fields(
             # The pre-split plaintext name must not outlive the encrypted one
             # (decision 10); renumbering ignores it for an enveloped root anyway.
             row.split_base_name = None
-        if (holder is not None and row.user_info_id != holder_key[0]
+        if (holder is not None and row.user_info_id != holder_owner
                 and not any(is_encrypted_envelope(getattr(row, c))
                             for c in _E2EE_ACTIVITY_COLUMNS)):
             # Only the key holder could read it while it was encrypted; now
             # nothing is, so it is the trip's like every other row (R2-6).
-            row.user_info_id = holder_key[0]
+            row.user_info_id = holder_owner
         sess.add(row)
         if "summary_polyline" in data:
             # Once the polyline is ciphertext the prepared row derived from its
@@ -2469,9 +2448,9 @@ def update_activity_fields(
     # load doesn't serve a stale cached response built from the pre-migration
     # plaintext. The trip is cached under its owner, who may not be the caller
     # (decision 15, I3-1).
-    if holder_key is not None:
-        bust_geo_cache(*holder_key)
-        queue_stats_refresh(background_tasks, *holder_key)
+    if holder_id is not None:
+        bust_geo_cache(holder_id)
+        queue_stats_refresh(background_tasks, holder_id)
 
     if cas_project_id is not None:
         return {"id": activity_id, "lock_version": expected_version + 1}
@@ -2485,8 +2464,8 @@ ENCRYPTED_GAIN_MAX_M = 50_000.0
 
 class ElevationGainUpdate(BaseModel):
     total_elevation_gain: float
-    # Compare-and-swap, as on ActivityFieldsUpdate.
-    project: Optional[str] = None
+    # Compare-and-swap, as on ActivityFieldsUpdate, on the caller's own trip.
+    trip_id: Optional[str] = None
     lock_version: Optional[int] = None
 
     @field_validator("total_elevation_gain")
@@ -2509,17 +2488,17 @@ def update_activity_elevation_gain(
     Who may call it is who may call ``PUT /api/activities/{id}``. 409
     ``not_encrypted`` unless the stored ``elevation_profile_json`` is an
     envelope; 422 unless the value is finite and within 0..50 000 m. The
-    compare-and-swap (``project`` + ``lock_version``) and the lock_version
+    compare-and-swap (``trip_id`` + ``lock_version``) and the lock_version
     advance of the trip holding the row are those of
     ``PUT /api/activities/{id}``, which itself still never writes the gain.
     """
     user_info_id = int(current_user["sub"])
-    cas_project = body.project
+    cas_project = body.trip_id
     expected_version = body.lock_version
     if (cas_project is None) != (expected_version is None):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="project and lock_version are given together or not at all",
+            detail="trip_id and lock_version are given together or not at all",
         )
     with get_session() as sess:
         _require_e2ee_writable(sess, activity_id, user_info_id)
@@ -2528,10 +2507,10 @@ def update_activity_elevation_gain(
             raise _not_encrypted(activity_id)
 
         holder = _holding_trip(sess, activity_id)
-        holder_key = (holder.user_info_id, holder.name) if holder is not None else None
+        holder_id = holder.id if holder is not None else None
         cas_project_id = None
         if cas_project is not None:
-            if holder is None or holder_key != (user_info_id, cas_project):
+            if holder is None or (holder.user_info_id, holder.public_id) != (user_info_id, cas_project):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                                     detail="Activity not in project")
             cas_project_id = holder.id
@@ -2552,9 +2531,9 @@ def update_activity_elevation_gain(
         sess.add(row)
         sess.commit()
 
-    if holder_key is not None:
-        bust_geo_cache(*holder_key)
-        queue_stats_refresh(background_tasks, *holder_key)
+    if holder_id is not None:
+        bust_geo_cache(holder_id)
+        queue_stats_refresh(background_tasks, holder_id)
 
     if cas_project_id is not None:
         return {"id": activity_id, "lock_version": expected_version + 1}

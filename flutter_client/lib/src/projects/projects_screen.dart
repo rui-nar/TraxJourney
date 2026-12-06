@@ -6,6 +6,7 @@ import '../auth/auth_notifier.dart';
 import '../auth/verify_email_banner.dart';
 import '../billing/upgrade_sheet.dart';
 import '../core/brand.dart';
+import '../core/last_opened_project.dart';
 import '../core/project_ref.dart';
 import '../crypto/encryption.dart';
 import '../crypto/recovery_key_banner.dart';
@@ -14,8 +15,42 @@ import 'pending_invites_card.dart';
 import 'project_file.dart';
 import 'projects_notifier.dart';
 
+/// Why the trip list was opened instead of a trip (issue #681): the `notice`
+/// query param of `/projects`, shown as a snackbar when the list opens.
+enum ProjectsNotice {
+  /// A trip link from before trips had ids, `?project=<name>` (D5).
+  staleLink('stale-link',
+      'This link is out of date. Open the trip from your list.'),
+
+  /// A trip whose load answered 404: deleted, or access removed (D11).
+  tripUnavailable('trip-unavailable', 'This trip is no longer available.');
+
+  const ProjectsNotice(this.param, this.message);
+
+  final String param;
+  final String message;
+
+  /// The `/projects` location that shows this notice.
+  String get location => '/projects?notice=$param';
+
+  static ProjectsNotice? parse(String? param) =>
+      values.where((n) => n.param == param).firstOrNull;
+}
+
+/// Leaves a trip whose load answered 404, own or shared (#681 D11): forgets
+/// it as last-opened, so the bare-root redirect cannot loop back into it,
+/// and lands on the trip list with [ProjectsNotice.tripUnavailable].
+Future<void> leaveUnavailableTrip(BuildContext context) async {
+  await clearLastOpenedProject(context.read<AuthNotifier>().user?.id);
+  if (!context.mounted) return;
+  context.go(ProjectsNotice.tripUnavailable.location);
+}
+
 class ProjectsScreen extends StatefulWidget {
-  const ProjectsScreen({super.key});
+  /// Shown once when the list opens: why it opened instead of a trip.
+  final ProjectsNotice? notice;
+
+  const ProjectsScreen({super.key, this.notice});
 
   @override
   State<ProjectsScreen> createState() => _ProjectsScreenState();
@@ -23,6 +58,28 @@ class ProjectsScreen extends StatefulWidget {
 
 class _ProjectsScreenState extends State<ProjectsScreen> {
   final _nameCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _showNotice(widget.notice);
+  }
+
+  // A redirect to the list while it is already open reuses this State.
+  @override
+  void didUpdateWidget(ProjectsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.notice != oldWidget.notice) _showNotice(widget.notice);
+  }
+
+  void _showNotice(ProjectsNotice? notice) {
+    if (notice == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(notice.message)));
+    });
+  }
 
   @override
   void dispose() {
@@ -39,7 +96,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     return (name == null || name.isEmpty) ? null : name;
   }
 
-  Future<void> _confirmDelete(String name) async {
+  Future<void> _confirmDelete(ProjectRef trip) async {
+    final name = trip.name;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -60,7 +118,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       ),
     );
     if (confirmed == true && mounted) {
-      context.read<ProjectsNotifier>().delete(name);
+      context.read<ProjectsNotifier>().delete(trip);
     }
   }
 
@@ -73,12 +131,13 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) return;
     final notifier = context.read<ProjectsNotifier>();
-    await notifier.create(name);
+    final created = await notifier.create(name);
     if (!mounted) return;
-    if (notifier.error == null) {
+    // By the id the server answered with, never the typed name (#681 D12).
+    if (created != null) {
       _nameCtrl.clear();
-      final encoded = Uri.encodeComponent(name);
-      context.go('/view?project=$encoded');
+      context.go(Uri(path: '/view', queryParameters: created.routeParams)
+          .toString());
       return;
     }
     await _maybeShowUpgrade(notifier);
@@ -360,8 +419,14 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                                               context, taken),
                                     );
                                     if (result != null && context.mounted) {
-                                      context.go(
-                                          '/view?project=${Uri.encodeComponent(result)}');
+                                      // result is the imported trip's id
+                                      // (#681 D12).
+                                      context.go(Uri(
+                                              path: '/view',
+                                              queryParameters: ProjectRef
+                                                      .fromUrl(result)
+                                                  .routeParams)
+                                          .toString());
                                     } else if (context.mounted) {
                                       await _maybeShowUpgrade(notifier);
                                     }
@@ -438,7 +503,7 @@ class _BgPainter extends CustomPainter {
 /// trip is member-management UI, out of scope for this unit (see #106 U5).
 class _ProjectTile extends StatelessWidget {
   final Map<String, dynamic> project;
-  final void Function(String name)? onDelete;
+  final void Function(ProjectRef trip)? onDelete;
 
   const _ProjectTile({required this.project, this.onDelete});
 
@@ -473,13 +538,14 @@ class _ProjectTile extends StatelessWidget {
               icon: const Icon(Icons.delete_outline, size: 20),
               tooltip: 'Delete project',
               color: theme.colorScheme.error,
-              onPressed: () => onDelete!(name),
+              onPressed: () => onDelete!(ref),
             ),
             const SizedBox(width: 4),
           ],
           ElevatedButton(
             onPressed: () => context.go(
-                ref.withOwner('/view?project=${Uri.encodeComponent(name)}')),
+                Uri(path: '/view', queryParameters: ref.routeParams)
+                    .toString()),
             style: ElevatedButton.styleFrom(
               minimumSize: const Size(72, 36),
               padding: const EdgeInsets.symmetric(horizontal: 16),

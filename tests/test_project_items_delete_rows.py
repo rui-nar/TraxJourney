@@ -27,6 +27,18 @@ from src.project.project_io import ProjectIO
 _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02), (48.0, 2.03), (48.0, 2.04)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """The owner's trip "Alps" holding Strava activities 1 and 2, the same
@@ -71,7 +83,7 @@ def env(monkeypatch, tmp_path):
             params={"on_conflict": on_conflict} if on_conflict else {},
             files={"file": (f"Alps{ProjectIO.EXTENSION}", content, "application/json")})
         assert r.status_code == 201, r.text
-    token = client.post("/api/projects/Alps/members/invite").json()["token"]
+    token = client.post(f"/api/projects/{_trip_id('Alps')}/members/invite").json()["token"]
     act_as("companion")
     assert client.post(f"/api/invites/{token}/accept").status_code == 200
     act_as("owner")
@@ -107,7 +119,7 @@ def test_removing_an_activity_deletes_its_row_and_only_its_row(env, who):
     assert _exists(engine, first) == (True, True)
 
     act_as(who)
-    r = client.delete(f"/api/projects/Alps/items/0?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Alps')}/items/0")
 
     assert r.status_code == 204, r.text
     assert _trip_rows(engine, ids["owner"], "Alps") == [second]
@@ -120,14 +132,14 @@ def test_removing_an_activity_deletes_its_row_and_only_its_row(env, who):
 def test_removing_a_split_piece_deletes_it_and_renumbers_the_rest(env):
     client, engine, ids, act_as = env
     first, _second = _trip_rows(engine, ids["owner"], "Alps")
-    r = client.post(f"/api/projects/Alps/activities/{first}/split", json={"split_index": 2})
+    r = client.post(f"/api/projects/{_trip_id('Alps')}/activities/{first}/split", json={"split_index": 2})
     assert r.status_code == 200, r.text
     head, tail, _ = _trip_rows(engine, ids["owner"], "Alps")
     with Session(engine) as sess:
         assert sess.get(DBActivity, tail).split_root_id == head
 
     act_as("companion")
-    r = client.delete(f"/api/projects/Alps/items/1?owner={ids['owner']}")
+    r = client.delete(f"/api/projects/{_trip_id('Alps')}/items/1")
 
     assert r.status_code == 204, r.text
     assert _exists(engine, tail) == (False, False)
@@ -159,8 +171,23 @@ def test_a_departed_companions_encrypted_row_goes_with_its_item(env):
         sess.commit()
     assert _trip_rows(engine, ids["owner"], "Alps")[-1] == -77
 
-    r = client.delete("/api/projects/Alps/items/2")
+    r = client.delete(f"/api/projects/{_trip_id('Alps')}/items/2")
 
     assert r.status_code == 204, r.text
     assert -77 not in _trip_rows(engine, ids["owner"], "Alps")
     assert _exists(engine, -77) == (False, False)
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine, ids, act_as = env
+    trip_id = _trip_id("Alps")
+    assert client.put(f"/api/projects/{trip_id}", json={"new_name": "Renamed"}).status_code == 200
+
+    assert client.put(f"/api/projects/{trip_id}/items/sort").status_code == 204
+    with Session(engine) as sess:
+        stranger = UserInfo(display_name="stranger", email="stranger@e.com")
+        sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        ids["stranger"] = stranger.id
+    act_as("stranger")
+    assert client.put(f"/api/projects/{trip_id}/items/sort").status_code == 404

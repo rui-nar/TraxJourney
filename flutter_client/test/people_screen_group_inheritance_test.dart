@@ -22,7 +22,7 @@ class _StubNotifier extends ProjectNotifier {
 }
 
 ProjectNotifier _listNotifier() {
-  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   n.itemsFacetWriter.setPeople([
     {'id': 1, 'name': 'Alice', 'group_id': 5},
     {'id': 2, 'name': 'Bob'}, // ungrouped

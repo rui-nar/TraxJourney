@@ -298,9 +298,21 @@ def repo_db(monkeypatch):
         yield repo, sess, user_id
 
 
+def _new_trip(repo, sess, uid: int, name: str) -> int:
+    """Create the trip's row, as the create route does: save_project never
+    creates one (#681, D7). Returns its row id."""
+    from sqlmodel import select
+
+    from models.project_db import DBProject
+
+    trip_id = repo.create_project(sess, uid, name)
+    return sess.exec(select(DBProject.id).where(DBProject.public_id == trip_id)).one()
+
+
 class TestDayMetaRepoRoundTrip:
     def test_full_metadata_survives_round_trip(self, repo_db):
         repo, sess, uid = repo_db
+        pid = _new_trip(repo, sess, uid, "velodyssee")
         p = Project(name="velodyssee")
         p.day_meta = {
             "2023-07-14": DayMeta(
@@ -312,9 +324,9 @@ class TestDayMetaRepoRoundTrip:
                 counters=[CounterEntry("km", 142.0)],
             ),
         }
-        repo.save_project(sess, uid, p)
+        repo.save_project(sess, pid, p)
 
-        loaded = repo.get_project(sess, uid, "velodyssee")
+        loaded = repo.get_project(sess, pid)
         assert loaded is not None
         dm = loaded.day_meta["2023-07-14"]
         assert dm.difficulty == "hard"
@@ -326,15 +338,16 @@ class TestDayMetaRepoRoundTrip:
 
     def test_multiple_dates_all_preserved(self, repo_db):
         repo, sess, uid = repo_db
+        pid = _new_trip(repo, sess, uid, "trip")
         p = Project(name="trip")
         p.day_meta = {
             "2025-06-01": DayMeta(difficulty="easy"),
             "2025-06-02": DayMeta(sleeping="hotel", tags=["city"]),
             "2025-06-03": DayMeta(),  # intentionally empty
         }
-        repo.save_project(sess, uid, p)
+        repo.save_project(sess, pid, p)
 
-        loaded = repo.get_project(sess, uid, "trip")
+        loaded = repo.get_project(sess, pid)
         assert loaded.day_meta["2025-06-01"].difficulty == "easy"
         assert loaded.day_meta["2025-06-02"].sleeping == "hotel"
         assert loaded.day_meta["2025-06-02"].tags == ["city"]
@@ -348,19 +361,20 @@ class TestDayMetaRepoRoundTrip:
         full map; orphan trimming (e.g. the trip-end cutoff) relies on this.
         """
         repo, sess, uid = repo_db
+        pid = _new_trip(repo, sess, uid, "trip")
         p = Project(name="trip")
         p.day_meta = {
             "2025-06-01": DayMeta(difficulty="hard"),
             "2025-06-02": DayMeta(difficulty="easy"),
         }
-        repo.save_project(sess, uid, p)
+        repo.save_project(sess, pid, p)
 
         # Second save omits 2025-06-01 entirely
         p2 = Project(name="trip")
         p2.day_meta = {"2025-06-02": DayMeta(difficulty="super_hard")}
-        repo.save_project(sess, uid, p2)
+        repo.save_project(sess, pid, p2)
 
-        loaded = repo.get_project(sess, uid, "trip")
+        loaded = repo.get_project(sess, pid)
         assert "2025-06-01" not in loaded.day_meta  # removed by full replace
         assert loaded.day_meta["2025-06-02"].difficulty == "super_hard"
 
@@ -375,6 +389,7 @@ class TestDayMetaRepoRoundTrip:
         to the day-meta endpoint must send complete data.
         """
         repo, sess, uid = repo_db
+        pid = _new_trip(repo, sess, uid, "trip")
 
         # Step 1: write real metadata
         p = Project(name="trip")
@@ -382,10 +397,10 @@ class TestDayMetaRepoRoundTrip:
             "2025-06-01": DayMeta(difficulty="hard", sleeping="tent"),
             "2025-06-02": DayMeta(difficulty="easy", weather="clear"),
         }
-        repo.save_project(sess, uid, p)
+        repo.save_project(sess, pid, p)
 
         # Verify it's there
-        loaded = repo.get_project(sess, uid, "trip")
+        loaded = repo.get_project(sess, pid)
         assert loaded.day_meta["2025-06-01"].difficulty == "hard"
 
         # Step 2: save only empty {} entries (the old bug scenario)
@@ -394,10 +409,10 @@ class TestDayMetaRepoRoundTrip:
             "2025-06-01": DayMeta(),
             "2025-06-02": DayMeta(),
         }
-        repo.save_project(sess, uid, p_empty)
+        repo.save_project(sess, pid, p_empty)
 
         # Step 3: real data is gone — full replace semantics
-        clobbered = repo.get_project(sess, uid, "trip")
+        clobbered = repo.get_project(sess, pid)
         dm1 = clobbered.day_meta["2025-06-01"]
         assert dm1.difficulty is None, (
             "Real metadata was overwritten by empty entries — "
@@ -410,18 +425,18 @@ class TestDayMetaRepoRoundTrip:
 
     def test_counters_and_sleeping_options_round_trip(self, repo_db):
         repo, sess, uid = repo_db
-        repo.create_project(sess, uid, "trip")  # creates with defaults
+        pid = _new_trip(repo, sess, uid, "trip")  # creates with defaults
 
-        p = repo.get_project(sess, uid, "trip")
+        p = repo.get_project(sess, pid)
         p.day_meta = {
             "2025-06-01": DayMeta(
                 counters=[CounterEntry("km", 80.0), CounterEntry("climbing", 1500.0)]
             )
         }
         p.sleeping_options = ["Camping", "Hotel", "Friend"]
-        repo.save_project(sess, uid, p)
+        repo.save_project(sess, pid, p)
 
-        loaded = repo.get_project(sess, uid, "trip")
+        loaded = repo.get_project(sess, pid)
         assert loaded.day_meta["2025-06-01"].counters == [
             CounterEntry("km", 80.0), CounterEntry("climbing", 1500.0)
         ]

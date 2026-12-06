@@ -44,6 +44,18 @@ _ENCRYPTED_COLUMNS = ("start_latlng_json", "end_latlng_json",
                       "elevation_profile_json", "elevation_profile_low_res_json")
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _encrypt(client, activity_id):
     """What EncryptionMigration.run() sends for an activity."""
     r = client.put(f"/api/activities/{activity_id}", json={
@@ -57,7 +69,7 @@ def _encrypt(client, activity_id):
 def _encrypted_trip(client) -> tuple[int, bytes]:
     activity_id = _upload_gpx(client, [100.0, 110.0, 120.0])
     _encrypt(client, activity_id)
-    exported = client.get("/api/projects/Trip/export-traxj")
+    exported = client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj")
     assert exported.status_code == 200, exported.text
     return activity_id, exported.content
 
@@ -152,17 +164,17 @@ def test_the_trip_reads_back_as_an_encrypted_one(app):  # noqa: F811
     _forget_the_row(engine, activity_id)
     assert _import(client, "Back", exported).status_code == 201
 
-    for url in ("/api/projects/Back", "/api/projects/Back/meta"):
+    for url in (f"/api/projects/{_trip_id('Back')}", f"/api/projects/{_trip_id('Back')}/meta"):
         act = client.get(url).json()["activities"][0]
         assert (act["start_latlng"], act["end_latlng"]) == (None, None)
         assert (act["start_latlng_enc"], act["end_latlng_enc"]) == (ENV["start"], ENV["end"])
         assert act["elevation_profile_enc"] == ENV["profile"]
     with Session(engine) as sess:
         assert sess.get(DBActivityGeoPrepared, activity_id) is None
-    low_res = client.get("/api/geo/project/low-res?name=Back")
+    low_res = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Back')}")
     assert low_res.status_code == 200, low_res.text
     assert low_res.json()["features"] == []
-    assert client.get("/api/projects/Back/stats").status_code == 200
+    assert client.get(f"/api/projects/{_trip_id('Back')}/stats").status_code == 200
 
 
 # ── Only an envelope is taken ───────────────────────────────────────────────

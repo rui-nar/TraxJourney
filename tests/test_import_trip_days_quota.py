@@ -41,6 +41,18 @@ _PHOTO = "00000000-0000-4000-8000-000000000492"
 _MEMORY_ID = 7
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """The real app as one user, a file-backed DB, files under tmp_path."""
@@ -129,7 +141,7 @@ def _import(client, route: str, trip: bytes, on_conflict: str | None = None,
 def _export(client, route: str) -> bytes:
     """The trip "Alps" exported in the format *route* imports."""
     path = "export-traxj" if route == "traxj" else "export-zip"
-    r = client.get(f"/api/projects/Alps/{path}")
+    r = client.get(f"/api/projects/{_trip_id('Alps')}/{path}")
     assert r.status_code == 200, r.text
     return r.content
 

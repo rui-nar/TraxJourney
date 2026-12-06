@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 
 from api.deps import get_current_user
-from api.project_access import OwnerParam, assert_project_access, resolve_project
+from api.project_access import assert_project_access, resolve_trip
 from api.project_shared import bust_project_payloads, project_cache_ref
 from src.project.project_repo import bump_lock_version
 from models.project_db import DBEncounter, DBPerson, DBPersonGroup, DBProject, DBProjectItem
@@ -42,7 +42,7 @@ class SocialLink(BaseModel):
 
 
 class GroupBody(BaseModel):
-    project_name: str = Field(description="Project the group belongs to")
+    trip_id: str = Field(description="trip_id of the trip the group belongs to")
     name: Optional[str] = Field(None)
     nationalities: Optional[List[str]] = Field(None, description="ISO 3166-1 alpha-2 codes")
     socials: Optional[List[SocialLink]] = Field(None)
@@ -60,9 +60,8 @@ class MembersBody(BaseModel):
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _get_project_id(sess, user_info_id: int, project_name: str,
-                    owner_id: int | None = None, min_role: str = "editor") -> int:
-    return resolve_project(sess, user_info_id, project_name, owner_id, min_role=min_role).id
+def _get_project_id(sess, user_info_id: int, trip_id: str, min_role: str = "editor") -> int:
+    return resolve_trip(sess, user_info_id, trip_id, min_role=min_role).id
 
 
 def _get_owned_group(sess, group_id: int, user_info_id: int, min_role: str = "editor") -> DBPersonGroup:
@@ -100,12 +99,11 @@ def _apply_group_fields(row: DBPersonGroup, body) -> None:
 def create_group(
     body: GroupBody,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Create a new (empty) group in the project."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        project_id = _get_project_id(sess, user_info_id, body.project_name, owner)
+        project_id = _get_project_id(sess, user_info_id, body.trip_id)
         row = DBPersonGroup(project_id=project_id)
         _apply_group_fields(row, body)
         sess.add(row)

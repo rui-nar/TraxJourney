@@ -10,8 +10,8 @@ void main() {
   group('safeReturnTo', () {
     test('accepts a relative path', () {
       expect(safeReturnTo('/join/tok123'), '/join/tok123');
-      expect(safeReturnTo('/view?project=Trip%20A&owner=7'),
-          '/view?project=Trip%20A&owner=7');
+      expect(safeReturnTo('/view?trip=Trip%20A&owner=7'),
+          '/view?trip=Trip%20A&owner=7');
     });
 
     test('rejects null and empty', () {

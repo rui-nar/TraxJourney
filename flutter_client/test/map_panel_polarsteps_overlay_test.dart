@@ -16,7 +16,7 @@ import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
 ProjectNotifier _notifier() =>
-    ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+    ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 void _showTrip(ProjectNotifier n) {
   n.polarstepsOverlaySteps = [

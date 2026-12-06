@@ -439,7 +439,7 @@ void main() {
     }
 
     ProjectNotifier notifier() => ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip')
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
       ..itemsFacetWriter.setTripStart('2026-06-01')
       ..itemsFacetWriter.setTripEnd('2026-06-20')
       ..itemsFacetWriter.setDayMeta({

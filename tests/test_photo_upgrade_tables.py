@@ -93,7 +93,7 @@ def test_deleting_a_project_removes_its_scans_assets_and_suggestions(engine):
         kept = _mk_scan(sess, other, owner)
 
     with Session(engine) as sess:
-        assert ProjectRepo().delete_project(sess, owner, "Trip") is True
+        assert ProjectRepo().delete_project(sess, trip) is True
 
     with Session(engine) as sess:
         assert _scans(sess) == {kept}

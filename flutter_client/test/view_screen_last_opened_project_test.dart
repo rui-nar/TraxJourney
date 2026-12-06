@@ -42,7 +42,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: ChangeNotifierProvider<AuthNotifier>.value(
         value: auth,
-        child: const ViewScreen(projectName: 'Trip'),
+        child: const ViewScreen(tripId: 'Trip'),
       ),
     ));
     await tester.pump();

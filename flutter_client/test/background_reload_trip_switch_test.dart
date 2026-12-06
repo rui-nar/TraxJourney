@@ -21,8 +21,8 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 
 import 'helpers/signed_in.dart';
 
-const _t = ProjectRef(name: 'T');
-const _x = ProjectRef(name: 'X');
+const _t = ProjectRef(id: 'T', name: 'T', role: 'owner');
+const _x = ProjectRef(id: 'X', name: 'X', role: 'owner');
 
 Map<String, dynamic> _segment(String id) => {
       'item_type': 'segment',

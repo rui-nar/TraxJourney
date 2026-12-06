@@ -173,7 +173,7 @@ def _files_under_users(env) -> list:
 def _repo_import(env, content: bytes, name: str = "Alps", **kw) -> str:
     with Session(env["engine"]) as sess:
         return ProjectRepo().import_project(
-            sess, env["owner"], name, ProjectIO.from_bytes(content), **kw)
+            sess, env["owner"], name, ProjectIO.from_bytes(content), **kw).name
 
 
 def _repo_replace(env, content: bytes, name: str = "Alps", **kw):
@@ -307,7 +307,7 @@ def test_a_retried_ingest_returns_every_staged_photo_and_moves_nothing(env, monk
         name = ProjectRepo().import_project(
             sess, env["owner"], "Alps", ProjectIO.from_bytes(_doc(
                 _memory("pub-lake", [A, B], file_id=5), _journal("note", [C], file_id=6))),
-            copy=True, staged=staged, placements=placements)
+            copy=True, staged=staged, placements=placements).name
 
     assert len(attempts) == 2
     assert attempts[0] == [] and _files_under_users(env) == []

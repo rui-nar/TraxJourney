@@ -98,7 +98,7 @@ def test_the_cap_holds_the_largest_body_the_app_sends():
 def test_its_answers_carry_the_request_id(app):  # noqa: F811
     client, _ = app
 
-    r = client.post("/api/memories/", content=b'{"project_name": "Trip", "lat": NaN}',
+    r = client.post("/api/memories/", content=b'{"trip_id": "any", "lat": NaN}',
                     headers={"Content-Type": "application/json"})
 
     assert r.status_code == 422, r.text

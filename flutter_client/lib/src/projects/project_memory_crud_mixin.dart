@@ -115,8 +115,8 @@ mixin ProjectMemoryCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     try {
       final encName = await _protectMemoryText(name);
       final encDescription = await _protectMemoryText(description);
-      await api.post(ref.withOwner('/api/memories/'), {
-        'project_name': ref.name,
+      await api.post('/api/memories/', {
+        'trip_id': ref.id,
         'date': date,
         'geo_mode': geoMode,
         'name': ?encName,

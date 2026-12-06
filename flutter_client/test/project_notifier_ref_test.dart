@@ -48,10 +48,10 @@ void main() {
     test('load() with an own ref: projectName set, full capabilities',
         () async {
       final n = _TestProjectNotifier(_FakeProjectService());
-      await n.load(const ProjectRef(name: 'Trip'));
+      await n.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
       expect(n.projectName, 'Trip');
-      expect(n.ref, const ProjectRef(name: 'Trip'));
+      expect(n.ref, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
       expect(n.isProjectOwner, isTrue);
       expect(n.canEditContent, isTrue);
       expect(n.canManageTrip, isTrue);
@@ -61,23 +61,22 @@ void main() {
     test('load() with a shared (editor) ref: canEditContent true but not '
         'canManageTrip, ref carries ownerId/role', () async {
       final n = _TestProjectNotifier(_FakeProjectService());
-      await n.load(const ProjectRef(name: 'Trip', ownerId: 7, role: 'editor'));
+      await n.load(const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor'));
 
       expect(n.projectName, 'Trip');
-      expect(n.ref, const ProjectRef(name: 'Trip', ownerId: 7, role: 'editor'));
+      expect(n.ref, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor'));
       expect(n.canEditContent, isTrue);
       expect(n.canManageTrip, isFalse);
       expect(n.isProjectOwner, isFalse);
     });
 
-    test('the server caller_role corrects a wrong placeholder role (issue '
-        '#109) — resolveRoleFor guesses editor for any non-own ref, but the '
-        'load response is authoritative', () async {
+    test('the server caller_role corrects a role the ref held (issue #109) — '
+        'the load response is authoritative', () async {
       final service = _FakeProjectService()..callerRole = 'viewer';
       final n = _TestProjectNotifier(service);
-      await n.load(const ProjectRef(name: 'Trip', ownerId: 7, role: 'editor'));
+      await n.load(const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor'));
 
-      expect(n.ref, const ProjectRef(name: 'Trip', ownerId: 7, role: 'viewer'));
+      expect(n.ref, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'viewer'));
       expect(n.isViewer, isTrue);
       expect(n.canEditContent, isFalse);
     });
@@ -85,7 +84,7 @@ void main() {
     test('caller_role also corrects to co-owner', () async {
       final service = _FakeProjectService()..callerRole = 'co-owner';
       final n = _TestProjectNotifier(service);
-      await n.load(const ProjectRef(name: 'Trip', ownerId: 7, role: 'editor'));
+      await n.load(const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor'));
 
       expect(n.canEditContent, isTrue);
       expect(n.canManageTrip, isTrue);
@@ -105,7 +104,7 @@ void main() {
 
     test('clear() resets ref to null', () async {
       final n = _TestProjectNotifier(_FakeProjectService());
-      await n.load(const ProjectRef(name: 'Trip'));
+      await n.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
       expect(n.ref, isNotNull);
 
       n.clear();

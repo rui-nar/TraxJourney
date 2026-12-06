@@ -31,7 +31,19 @@ from models.user import UserInfo
 from src.models.project import DayMeta
 from src.project.repo_core import StaleWriteError
 
-_URL = "/api/projects/Trip/day-meta"
+_URL = "/api/projects/{trip_id}/day-meta"
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture()
@@ -79,8 +91,8 @@ def _stored(engine) -> dict:
     return json.loads(_row(engine).day_meta_json or "{}")
 
 
-def _patch(client, url=_URL, **body):
-    r = client.patch(url, json=body)
+def _patch(client, url=None, **body):
+    r = client.patch(url or _URL.format(trip_id=_trip_id('Trip')), json=body)
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -129,7 +141,7 @@ def test_patches_from_parallel_threads_all_land(env):
 
     def _write(day):
         barrier.wait()
-        results[day] = client.patch(_URL, json={"days": {day: {"journal": day}}}).status_code
+        results[day] = client.patch(_URL.format(trip_id=_trip_id('Trip')), json={"days": {day: {"journal": day}}}).status_code
 
     threads = [threading.Thread(target=_write, args=(d,)) for d in days]
     for t in threads:
@@ -157,7 +169,7 @@ def test_a_patch_inside_a_structural_save_survives_it(env):
         project.trip_start = "2024-06-01"
         project.day_meta["2024-06-09"] = DayMeta(journal="structural")
 
-    _repo.save_project_with_retry(ids["owner"], "Trip", _mutate)
+    _repo.save_project_with_retry(ids["project"], _mutate)
 
     assert len(runs) == 2, "the structural save never saw the PATCH"
     stored = _stored(engine)
@@ -174,7 +186,7 @@ def test_a_structural_save_inside_a_patch_survives_it(env, monkeypatch):
         def _mutate(project):
             project.trip_start = "2024-06-01"
             project.day_meta["2024-06-09"] = DayMeta(journal="structural")
-        _repo.save_project_with_retry(ids["owner"], "Trip", _mutate)
+        _repo.save_project_with_retry(ids["project"], _mutate)
 
     calls = _race_before_first_cas(monkeypatch, _structural)
 
@@ -221,7 +233,7 @@ def test_it_gives_up_after_five_lost_attempts_and_writes_nothing(env, monkeypatc
     monkeypatch.setattr(projects_mod, "check_and_bump_lock_version", _always_raced)
 
     with pytest.raises(StaleWriteError):
-        client.patch(_URL, json={"days": {"2024-06-02": {"journal": "lost"}}})
+        client.patch(_URL.format(trip_id=_trip_id('Trip')), json={"days": {"2024-06-02": {"journal": "lost"}}})
 
     assert len(calls) == 5
     assert "2024-06-02" not in _stored(engine)
@@ -263,8 +275,8 @@ def test_delete_respects_the_387_guard(env):
     _patch(client, days={"2024-06-04": {"journal": "shared notes"},
                          "2024-06-05": {"journal": "ordinary"}})
     act_as("editor")
-    r = client.post(f"/api/journal/?owner={ids['owner']}", json={
-        "project_name": "Trip", "date": "2024-06-04",
+    r = client.post("/api/journal/", json={
+        "trip_id": _trip_id("Trip"), "date": "2024-06-04",
         "geo_mode": "custom", "lat": 1.0, "lon": 2.0,
         "description": "editor's private note",
     })
@@ -296,7 +308,7 @@ def test_sleeping_options_and_counters_keep_the_put_semantics(env):
 def test_a_viewer_gets_403(env):
     client, engine, ids, act_as = env
     act_as("viewer")
-    r = client.patch(f"{_URL}?owner={ids['owner']}",
+    r = client.patch(_URL.format(trip_id=_trip_id('Trip')),
                      json={"days": {"2024-06-02": {"journal": "no"}}})
     assert r.status_code == 403
     assert "2024-06-02" not in _stored(engine)
@@ -305,7 +317,7 @@ def test_a_viewer_gets_403(env):
 def test_a_day_both_set_and_deleted_is_400(env):
     client, engine, *_ = env
     before = _row(engine).lock_version
-    r = client.patch(_URL, json={"days": {"2024-06-01": {"journal": "x"}},
+    r = client.patch(_URL.format(trip_id=_trip_id('Trip')), json={"days": {"2024-06-01": {"journal": "x"}},
                                  "delete": ["2024-06-01"]})
     assert r.status_code == 400
     assert "2024-06-01" in r.json()["detail"]
@@ -335,7 +347,7 @@ def test_the_response_is_what_meta_serves_next(env):
         "2024-06-03": {"tags": None, "difficulty": "hard"},
     })
 
-    meta = client.get("/api/projects/Trip/meta")
+    meta = client.get(f"/api/projects/{_trip_id('Trip')}/meta")
     assert meta.status_code == 200, meta.text
     assert body["day_meta"] == meta.json()["day_meta"]
     assert body["day_meta"]["2024-06-07"] == {"counters": [{"name": "km", "value": 4.0}]}
@@ -348,7 +360,7 @@ def test_the_put_is_retired_with_426_and_writes_nothing(env):
     client, engine, *_ = env
     before = _row(engine)
 
-    r = client.put(_URL, json={"day_meta": {"2024-06-02": {"journal": "stale map"}}})
+    r = client.put(_URL.format(trip_id=_trip_id('Trip')), json={"day_meta": {"2024-06-02": {"journal": "stale map"}}})
 
     assert r.status_code == 426
     assert r.json()["detail"] == (

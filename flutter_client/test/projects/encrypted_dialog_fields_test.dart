@@ -38,7 +38,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 
 import '../crypto/encryption_service_test.dart' show FakeDeviceKeyStore, FakeEncryptionApi;
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 /// Real envelopes made under another account's key: well formed, and no key
 /// this device holds can decrypt them.

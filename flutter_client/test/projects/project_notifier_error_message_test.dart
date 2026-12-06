@@ -27,7 +27,7 @@ void main() {
   setUp(() {
     api = ApiClient(httpClient: MockClient((req) async => _error(400)));
     notifier = ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip');
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   });
 
   tearDown(() {

@@ -19,7 +19,7 @@ from typing import Callable, Optional
 
 from models.db import get_session
 from src.models.project import Project
-from src.project.repo_core import StaleWriteError
+from src.project.repo_core import ProjectNotFoundError, StaleWriteError
 from src.utils.logging import get_logger
 
 _log = get_logger(__name__)
@@ -42,8 +42,7 @@ class SaveRetryMixin:
 
     def save_project_with_retry(
         self,
-        user_info_id: int,
-        name: str,
+        project_id: int,
         mutate: Callable[[Project], None],
         *,
         attempts: int = DEFAULT_ATTEMPTS,
@@ -55,27 +54,30 @@ class SaveRetryMixin:
         holding one session across attempts would just re-apply the mutation to
         the stale snapshot the CAS already rejected.
 
-        Returns the saved :class:`Project`, or ``None`` if it does not exist.
+        Returns the saved :class:`Project`, or ``None`` if it does not exist,
+        including when it is deleted between an attempt's load and its save.
         Raises :class:`StaleWriteError` if every attempt loses the race — the
         caller decides whether that is a 409 or a terminal job failure.
         """
         for attempt in range(attempts):
             with get_session() as sess:
-                project = self.get_project(sess, user_info_id, name)
+                project = self.get_project(sess, project_id)
                 if project is None:
                     return None
                 mutate(project)
                 try:
                     self.save_project(
-                        sess, user_info_id, project,
+                        sess, project_id, project,
                         check_version=True, activity_user_id=activity_user_id,
                     )
                     return project
+                except ProjectNotFoundError:
+                    return None
                 except StaleWriteError:
                     if attempt == attempts - 1:
                         _log.warning(
-                            "save_project_with_retry gave up on project=%r after %d attempts",
-                            name, attempts)
+                            "save_project_with_retry gave up on project=%s after %d attempts",
+                            project_id, attempts)
                         raise
             time.sleep(_backoff(attempt))
         raise AssertionError("unreachable")  # pragma: no cover

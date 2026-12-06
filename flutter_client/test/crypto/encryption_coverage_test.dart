@@ -56,11 +56,11 @@ class _FakeApi implements EncryptionApi {
 /// explicitly (not derived) so the doc's "stays plaintext" table has the same
 /// pin as its "encrypted" table.
 const _plaintextFieldsByResource = <String, Set<String>>{
-  // lock_version (and the trip's name for activities) make each write a
+  // lock_version (and the trip's id for activities) make each write a
   // compare-and-swap on the trip; they are not stored on the row.
   'memory': {'date', 'geo_mode', 'time', 'lat', 'lon', 'lock_version'},
   'journal': {'date', 'geo_mode', 'time', 'lat', 'lon', 'lock_version'},
-  'activity': {'project', 'lock_version'},
+  'activity': {'trip_id', 'lock_version'},
 };
 
 /// A project whose one memory, one journal entry and one activity carry every
@@ -163,7 +163,7 @@ void main() {
     final mock = MockClient((req) async {
       final path = req.url.path;
       if (req.method == 'GET' && path == '/api/projects/') {
-        return http.Response(jsonEncode([{'name': 'Trip1'}]), 200);
+        return http.Response(jsonEncode([{'trip_id': 'Trip1', 'name': 'Trip1'}]), 200);
       }
       if (req.method == 'GET' && path == '/api/projects/Trip1/meta') {
         return http.Response(

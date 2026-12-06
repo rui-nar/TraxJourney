@@ -79,7 +79,7 @@ Widget _app(ProjectsNotifier notifier) {
     GoRoute(
       path: '/view',
       builder: (_, state) =>
-          Text('viewing ${state.uri.queryParameters['project']}'),
+          Text('viewing ${state.uri.queryParameters['trip']}'),
     ),
   ]);
   return MultiProvider(

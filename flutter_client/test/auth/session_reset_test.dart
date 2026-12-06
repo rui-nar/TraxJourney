@@ -149,7 +149,7 @@ void main() {
         () async {
       // The cache is keyed "<user>:<owner>:<name>", and every restored session
       // used to be user 0 — so the next account's restore read the last one's.
-      const ref = ProjectRef(name: 'Japan');
+      const ref = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
       await _restored(7);
       projectDataCache.onMetaFetched(ref, {'lock_version': 1, 'name': 'Japan'});
       expect(await projectDataCache.readMetaForOfflineFallback(ref), isNotNull);
@@ -197,7 +197,7 @@ void main() {
       final auth = await _restored(7, me: me.future);
       api = ApiClient(httpClient: server.client)..setToken(_jwt(7));
 
-      final first = ProjectService().getDetails(const ProjectRef(name: 'Japan'));
+      final first = ProjectService().getDetails(const ProjectRef(id: 'Japan', name: 'Japan', role: 'owner'));
       first.ignore();
       await pumpEventQueue();
       expect(server.detailsRequests, 1);
@@ -209,7 +209,7 @@ void main() {
       // The next account opens a trip of the same name: it gets a request of
       // its own, not the previous account's response.
       api.setToken(_jwt(8));
-      ProjectService().getDetails(const ProjectRef(name: 'Japan')).ignore();
+      ProjectService().getDetails(const ProjectRef(id: 'Japan', name: 'Japan', role: 'owner')).ignore();
       await pumpEventQueue();
       expect(server.detailsRequests, 2);
     });
@@ -221,7 +221,7 @@ void main() {
 
     void hold() {
       notifier
-        ..ref = const ProjectRef(name: 'Japan')
+        ..ref = const ProjectRef(id: 'Japan', name: 'Japan', role: 'owner')
         ..itemsFacetWriter.setPeople([
           {'id': 1}
         ]);
@@ -279,17 +279,17 @@ void main() {
   group('last_opened_project', () {
     test('two accounts on one device keep their own', () async {
       final a = await _restored(7);
-      await saveLastOpenedProject(a.user?.id, const ProjectRef(name: 'Japan'));
+      await saveLastOpenedProject(a.user?.id, const ProjectRef(id: 'Japan', name: 'Japan', role: 'owner'));
       final b = await _restored(8);
-      await saveLastOpenedProject(b.user?.id, const ProjectRef(name: 'Peru'));
+      await saveLastOpenedProject(b.user?.id, const ProjectRef(id: 'Peru', name: 'Peru', role: 'owner'));
 
       expect((await readLastOpenedProject(a.user?.id))?.name, 'Japan');
       expect((await readLastOpenedProject(b.user?.id))?.name, 'Peru');
-      expect(await rootRedirectTarget(b.user?.id), '/view?project=Peru');
+      expect(await rootRedirectTarget(b.user?.id), '/view?trip=Peru');
     });
 
     test('nothing is read or written for an unknown id', () async {
-      await saveLastOpenedProject('', const ProjectRef(name: 'Japan'));
+      await saveLastOpenedProject('', const ProjectRef(id: 'Japan', name: 'Japan', role: 'owner'));
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getKeys(), isEmpty);
       SharedPreferences.setMockInitialValues(
@@ -311,7 +311,7 @@ void main() {
   });
 
   group('a response that lands after the account changed (U5-R1-1)', () {
-    const ref = ProjectRef(name: 'Japan');
+    const ref = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
     // Answers every fetch below: a trip's meta, and a geometry.
     final body = jsonEncode({
       'name': 'Japan',
@@ -360,7 +360,7 @@ void main() {
   test(
       'a disk row read for one account and landing after the switch is not '
       "put in the next account's memory (U5-R1-1)", () async {
-    const ref = ProjectRef(name: 'Japan');
+    const ref = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
     final row = Completer<Map<String, dynamic>?>();
     projectDataCache.diskRead = (_) => row.future;
     projectDataCache.setCurrentUser(7);
@@ -392,7 +392,7 @@ void main() {
     expect(auth.user, isNull);
 
     // A trip opened under the splash caches its /meta meanwhile.
-    const ref = ProjectRef(name: 'Japan');
+    const ref = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
     final scope = projectDataCache.scope;
     projectDataCache.onMetaFetched(ref, {'lock_version': 1, 'name': 'Japan'});
 
@@ -407,7 +407,7 @@ void main() {
 
   group("the on-device cache's user-0 entries", () {
     // Keys are "<user>:<owner>:<name>", and user 0 was every restored session.
-    const ref = ProjectRef(name: 'Japan');
+    const ref = ProjectRef(id: 'Japan', name: 'Japan', role: 'owner');
     const meta = {'lock_version': 1, 'name': 'Japan'};
 
     test('are purged at startup', () async {

@@ -1,11 +1,11 @@
 """``PUT /api/activities/{id}`` for the encryption catch-up (E2EE remnants U2).
 
-* Optional ``project`` + ``lock_version``: a compare-and-swap on that trip's
+* Optional ``trip_id`` + ``lock_version``: a compare-and-swap on that trip's
   lock version (decision 13). The row must be in that trip (404 otherwise);
   a mismatch answers 409 ``stale_write`` and writes nothing; the response
   carries the trip's new lock version.
-* Optional ``owner`` beside ``project`` (decision 15, I3-1): the CAS trip is
-  that user's, reached by a member editor or above; anyone else gets 404.
+* The CAS trip may be another user's (decision 15, I3-1), reached by a member
+  editor or above; anyone else gets 404.
 * Who may write: the row's owner (#592, plan Decision 4) — the owner of the
   one trip holding it, or the account whose key encrypted it.
 * A write advances the lock version of the one trip holding the row, and no
@@ -31,6 +31,18 @@ from models.user import UserInfo
 
 _ENC_NAME = "v1.d2VsY29tZQ==.Y2lwaGVydGV4dA=="
 _ENC_POLY = "v1.d2VsY29tZQ==.cG9seWxpbmU="
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -133,7 +145,7 @@ def test_write_without_envelope_name_keeps_split_base_name(env):
 def test_cas_with_current_version_writes_and_returns_next_version(env):
     client, engine, _ = env
     resp = client.put("/api/activities/111",
-                      json={"name": _ENC_NAME, "project": "Trip", "lock_version": 3})
+                      json={"name": _ENC_NAME, "trip_id": _trip_id("Trip"), "lock_version": 3})
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"id": 111, "lock_version": 4}
     assert _row(engine)[0] == _ENC_NAME
@@ -146,26 +158,29 @@ def test_cas_with_stale_version_writes_nothing(env):
     client, engine, _ = env
     before = (_row(engine), _versions(engine))
     resp = client.put("/api/activities/111",
-                      json={"name": _ENC_NAME, "project": "Trip", "lock_version": 2})
+                      json={"name": _ENC_NAME, "trip_id": _trip_id("Trip"), "lock_version": 2})
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["code"] == "stale_write"
     assert (_row(engine), _versions(engine)) == before
 
 
-@pytest.mark.parametrize("project", ["Other", "Bobs", "Nope"])
+@pytest.mark.parametrize("project", ["Other", "Bobs", None])
 def test_cas_on_a_trip_not_holding_the_row_is_404(env, project):
     client, engine, _ = env
     before = (_row(engine), _versions(engine))
+    trip_id = _trip_id(project) if project else "nope"
     resp = client.put("/api/activities/111",
-                      json={"name": _ENC_NAME, "project": project, "lock_version": 10})
+                      json={"name": _ENC_NAME, "trip_id": trip_id, "lock_version": 10})
     assert resp.status_code == 404, resp.text
     assert (_row(engine), _versions(engine)) == before
 
 
-@pytest.mark.parametrize("body", [{"lock_version": 3}, {"project": "Trip"}])
+@pytest.mark.parametrize("body", [{"lock_version": 3}, {"trip_id": "Trip"}])
 def test_cas_needs_both_project_and_lock_version(env, body):
     client, engine, _ = env
     before = (_row(engine), _versions(engine))
+    if "trip_id" in body:
+        body = {"trip_id": _trip_id(body["trip_id"])}
     resp = client.put("/api/activities/111", json={"name": _ENC_NAME, **body})
     assert resp.status_code == 422, resp.text
     assert (_row(engine), _versions(engine)) == before
@@ -187,7 +202,7 @@ def test_a_row_another_user_still_owns_in_callers_trip_is_refused(env):
     client, engine, ids = env
     _add_activity(engine, -5, ids["bob"], [ids["trip"]], summary_polyline=_ENC_POLY)
     resp = client.put("/api/activities/-5",
-                      json={"name": _ENC_NAME, "project": "Trip", "lock_version": 3})
+                      json={"name": _ENC_NAME, "trip_id": _trip_id("Trip"), "lock_version": 3})
     assert resp.status_code == 404, resp.text
     assert _row(engine, -5)[0] == "Walk"
     assert _versions(engine) == {"Trip": 3, "Other": 10, "Bobs": 20}
@@ -235,7 +250,7 @@ def test_the_trip_owner_encrypts_a_companions_activity(env):
     client.act_as("bob")
     resp = client.put("/api/activities/113",
                       json={"name": _ENC_NAME, "summary_polyline": _ENC_POLY,
-                            "project": "Bobs", "lock_version": 20})
+                            "trip_id": _trip_id("Bobs"), "lock_version": 20})
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"id": 113, "lock_version": 21}
     assert _row(engine, 113)[:2] == (_ENC_NAME, _ENC_POLY)
@@ -252,7 +267,7 @@ def test_a_companion_decrypting_their_row_hands_it_to_the_trip_owner(env):
     _join(engine, ids, ids["bobs"], "editor")
     resp = client.put("/api/activities/112",
                       json={"name": "Ride", "summary_polyline": "abc",
-                            "project": "Bobs", "owner": ids["bob"],
+                            "trip_id": _trip_id("Bobs"),
                             "lock_version": 20})
     assert resp.status_code == 200, resp.text
     assert _owner(engine, 112) == ids["bob"]
@@ -260,7 +275,7 @@ def test_a_companion_decrypting_their_row_hands_it_to_the_trip_owner(env):
     client.act_as("bob")
     resp = client.put("/api/activities/112",
                       json={"name": _ENC_NAME, "summary_polyline": _ENC_POLY,
-                            "project": "Bobs", "lock_version": 21})
+                            "trip_id": _trip_id("Bobs"), "lock_version": 21})
     assert resp.status_code == 200, resp.text
     assert _row(engine, 112)[:2] == (_ENC_NAME, _ENC_POLY)
     assert _owner(engine, 112) == ids["bob"]
@@ -305,7 +320,7 @@ def test_member_repairs_own_row_in_owners_trip(env, role):
     _join(engine, ids, ids["bobs"], role)
     resp = client.put("/api/activities/112",
                       json={"name": "Ride (1/2)", "summary_polyline": "abc",
-                            "project": "Bobs", "owner": ids["bob"],
+                            "trip_id": _trip_id("Bobs"),
                             "lock_version": 20})
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"id": 112, "lock_version": 21}
@@ -319,8 +334,8 @@ def test_member_cas_with_stale_version_writes_nothing(env):
     _join(engine, ids, ids["bobs"], "editor")
     before = (_row(engine, 112), _versions(engine), _owner(engine, 112))
     resp = client.put("/api/activities/112",
-                      json={"summary_polyline": "abc", "project": "Bobs",
-                            "owner": ids["bob"], "lock_version": 19})
+                      json={"summary_polyline": "abc", "trip_id": _trip_id("Bobs"),
+                            "lock_version": 19})
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["code"] == "stale_write"
     assert (_row(engine, 112), _versions(engine), _owner(engine, 112)) == before
@@ -333,8 +348,8 @@ def test_owner_trip_needs_an_editor_membership(env, role):
         _join(engine, ids, ids["bobs"], role)
     before = (_row(engine, 112), _versions(engine))
     resp = client.put("/api/activities/112",
-                      json={"summary_polyline": "abc", "project": "Bobs",
-                            "owner": ids["bob"], "lock_version": 20})
+                      json={"summary_polyline": "abc", "trip_id": _trip_id("Bobs"),
+                            "lock_version": 20})
     assert resp.status_code == 404, resp.text
     assert (_row(engine, 112), _versions(engine)) == before
 
@@ -348,26 +363,10 @@ def test_owner_trip_not_holding_the_row_is_404(env):
     _join(engine, ids, empty_id, "editor")
     before = (_row(engine, 112), _versions(engine))
     resp = client.put("/api/activities/112",
-                      json={"summary_polyline": "abc", "project": "Empty",
-                            "owner": ids["bob"], "lock_version": 5})
+                      json={"summary_polyline": "abc", "trip_id": _trip_id("Empty"),
+                            "lock_version": 5})
     assert resp.status_code == 404, resp.text
     assert (_row(engine, 112), _versions(engine)) == before
-
-
-def test_project_without_owner_stays_the_callers_own_trip(env):
-    """Without ``owner`` a member still cannot reach the owner's trip by name;
-    ``owner`` equal to the caller is the caller's own trip."""
-    client, engine, ids = env
-    _join(engine, ids, ids["bobs"], "editor")
-    resp = client.put("/api/activities/112",
-                      json={"summary_polyline": "abc", "project": "Bobs",
-                            "lock_version": 20})
-    assert resp.status_code == 404, resp.text
-    resp = client.put("/api/activities/111",
-                      json={"summary_polyline": "abc", "project": "Trip",
-                            "owner": ids["alice"], "lock_version": 3})
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"id": 111, "lock_version": 4}
 
 
 def test_repair_refreshes_the_trip_under_its_owner(env, monkeypatch):
@@ -379,25 +378,12 @@ def test_repair_refreshes_the_trip_under_its_owner(env, monkeypatch):
     _join(engine, ids, ids["bobs"], "editor")
     calls = []
     monkeypatch.setattr(activities_mod, "bust_geo_cache",
-                        lambda owner, name: calls.append(("geo", owner, name)))
+                        lambda project_id: calls.append(("geo", project_id)))
     monkeypatch.setattr(activities_mod, "queue_stats_refresh",
-                        lambda bt, owner, name: calls.append(("stats", owner, name)))
+                        lambda bt, project_id: calls.append(("stats", project_id)))
     resp = client.put("/api/activities/112",
-                      json={"summary_polyline": "abc", "project": "Bobs",
-                            "owner": ids["bob"], "lock_version": 20})
+                      json={"summary_polyline": "abc", "trip_id": _trip_id("Bobs"),
+                            "lock_version": 20})
     assert resp.status_code == 200, resp.text
-    assert sorted(calls) == sorted([
-        ("geo", ids["bob"], "Bobs"), ("stats", ids["bob"], "Bobs"),
-    ])
-
-
-@pytest.mark.parametrize("cas", [{}, {"lock_version": 20}],
-                         ids=["owner-alone", "owner-and-lock-version"])
-def test_owner_without_project_is_422(env, cas):
-    client, engine, ids = env
-    _join(engine, ids, ids["bobs"], "editor")
-    before = (_row(engine, 112), _versions(engine))
-    resp = client.put("/api/activities/112",
-                      json={"summary_polyline": "abc", "owner": ids["bob"], **cas})
-    assert resp.status_code == 422, resp.text
-    assert (_row(engine, 112), _versions(engine)) == before
+    # Keyed by the trip's row id (#681), which is the friend's trip.
+    assert sorted(calls) == sorted([("geo", ids["bobs"]), ("stats", ids["bobs"])])

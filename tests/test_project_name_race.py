@@ -24,6 +24,18 @@ from models.project_db import DBProject
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """The real app, one signed-in user, a file-backed DB (two connections)."""
@@ -70,7 +82,7 @@ def _steal_name_after_check(monkeypatch, engine, uid, stolen: str):
     a trip under it from another connection: a concurrent request winning the
     race between the check and the write."""
     repo_cls = type(project_shared_mod._repo)
-    real = repo_cls.project_exists
+    real = repo_cls.name_taken
     fired = {"done": False}
 
     def _patched(self, sess, user_info_id, name):
@@ -82,7 +94,7 @@ def _steal_name_after_check(monkeypatch, engine, uid, stolen: str):
                 other.commit()
         return exists
 
-    monkeypatch.setattr(repo_cls, "project_exists", _patched)
+    monkeypatch.setattr(repo_cls, "name_taken", _patched)
     return fired
 
 
@@ -118,7 +130,7 @@ def test_rename_that_loses_the_race_is_a_409_not_a_500(env, monkeypatch):
     before = _row(engine, uid, "Old")
     fired = _steal_name_after_check(monkeypatch, engine, uid, "New")
 
-    r = client.put("/api/projects/Old",
+    r = client.put(f"/api/projects/{_trip_id('Old')}",
                    json={"new_name": "New", "trip_start": "2024-06-01"})
 
     assert fired["done"]
@@ -136,10 +148,10 @@ def test_rename_race_answers_as_a_plain_duplicate_does(env, monkeypatch):
     client, engine, uid = env
     for name in ("Old", "Taken"):
         assert client.post("/api/projects/", json={"name": name}).status_code == 201
-    plain = client.put("/api/projects/Old", json={"new_name": "Taken"})
+    plain = client.put(f"/api/projects/{_trip_id('Old')}", json={"new_name": "Taken"})
 
     _steal_name_after_check(monkeypatch, engine, uid, "New")
-    raced = client.put("/api/projects/Old", json={"new_name": "New"})
+    raced = client.put(f"/api/projects/{_trip_id('Old')}", json={"new_name": "New"})
 
     assert plain.status_code == raced.status_code == 409
     assert set(plain.json()) == set(raced.json())
@@ -152,7 +164,7 @@ def test_a_rename_that_wins_still_bumps_the_lock(env):
     assert client.post("/api/projects/", json={"name": "Old"}).status_code == 201
     before = _row(engine, uid, "Old").lock_version
 
-    r = client.put("/api/projects/Old", json={"new_name": "New", "trip_start": "2024-06-01"})
+    r = client.put(f"/api/projects/{_trip_id('Old')}", json={"new_name": "New", "trip_start": "2024-06-01"})
 
     assert r.status_code == 200, r.text
     assert _names(engine, uid) == {"New"}

@@ -32,6 +32,12 @@ _OTHER_STRAVA_ID = 9001
 repo = ProjectRepo()
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 @pytest.fixture
 def engine(monkeypatch):
     engine = create_engine("sqlite:///:memory:",
@@ -105,7 +111,9 @@ def _add(owner: int, activities) -> tuple[Project, list[int]]:
 
     def _mutate(project):
         counts.append(project.add_activities(activities))
-    return repo.save_project_with_retry(owner, "A", _mutate), counts
+    with Session(db_module.engine) as sess:
+        project_id = _trip_pk(sess, owner, "A")
+    return repo.save_project_with_retry(project_id, _mutate), counts
 
 
 def _trip_holding_a_strava_row(engine, **kw):
@@ -204,10 +212,10 @@ def test_a_save_never_takes_another_strava_activity_for_a_held_row(engine):
     uid, trip = _trip_holding_a_strava_row(engine)
     before = _get(engine, _HELD_ROW)
     with Session(engine) as sess:
-        project = repo.get_project(sess, uid, "A")
+        project = repo.get_project(sess, _trip_pk(sess, uid, "A"))
         project.activities = [_strava_activity(_HELD_ROW, name="Impostor")]
         project.rebuild_map()
-        repo.save_project(sess, uid, project)
+        repo.save_project(sess, _trip_pk(sess, uid, "A"), project)
 
     assert [a.name for a in project.activities] == []
     assert _items(engine, trip) == [_HELD_ROW]

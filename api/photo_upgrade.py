@@ -2,8 +2,8 @@
 docs/plans/IMMICH_ALBUM_UPGRADE_PLAN.md; D2, D3, D5, D8, D9, D12).
 
 Routes:
-    POST   /api/projects/{name}/photo-upgrade/scans          — start a scan (202)
-    GET    /api/projects/{name}/photo-upgrade/scans/latest   — the review and any newer scan
+    POST   /api/projects/{trip_id}/photo-upgrade/scans       — start a scan (202)
+    GET    /api/projects/{trip_id}/photo-upgrade/scans/latest   — the review and any newer scan
 
     GET    /api/photo-upgrade/scans/{id}/suggestions         — one page of the review
     PATCH  /api/photo-upgrade/scans/{id}/suggestions/{sid}   — tick, choose, reject
@@ -54,7 +54,7 @@ from sqlmodel import select
 
 from api.deps import get_current_user
 from api.photo_replace import _KINDS, _data_dir
-from api.project_access import OwnerParam, effective_role, require_role, resolve_project
+from api.project_access import effective_role, require_role, resolve_trip
 from models.db import get_session
 from models.project_db import (
     DBJournalEntry,
@@ -428,14 +428,13 @@ def _filter_clause(name: str):
 
 # ── Project routes ────────────────────────────────────────────────────────────
 
-@router.post("/{name}/photo-upgrade/scans", status_code=status.HTTP_202_ACCEPTED,
+@router.post("/{trip_id}/photo-upgrade/scans", status_code=status.HTTP_202_ACCEPTED,
              response_model=ScanOut, summary="Start checking an Immich album against the trip")
 def create_photo_upgrade_scan(
-    name: str,
+    trip_id: str,
     body: ScanRequest,
     background_tasks: BackgroundTasks,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Insert a ``pending`` scan and start its job chain.
 
@@ -450,7 +449,7 @@ def create_photo_upgrade_scan(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="Choose memories, journal entries or both")
     with get_session() as sess:
-        row = resolve_project(sess, caller, name, owner, min_role="editor")
+        row = resolve_trip(sess, caller, trip_id, min_role="editor")
         if body.include_memories:
             require_role(sess, row, caller, "owner")
         project_id = row.id
@@ -474,16 +473,15 @@ def create_photo_upgrade_scan(
     return out
 
 
-@router.get("/{name}/photo-upgrade/scans/latest", response_model=LatestOut,
+@router.get("/{trip_id}/photo-upgrade/scans/latest", response_model=LatestOut,
             summary="The caller's latest photo-upgrade review, and any newer scan")
 def get_latest_photo_upgrade_scan(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     caller = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, caller, name, owner, min_role="editor")
+        row = resolve_trip(sess, caller, trip_id, min_role="editor")
         order = (DBPhotoUpgradeScan.created_at.desc(), DBPhotoUpgradeScan.id.desc())
         ready = sess.exec(select(DBPhotoUpgradeScan)
                           .where(*_mine(row.id, caller), DBPhotoUpgradeScan.status == "ready")

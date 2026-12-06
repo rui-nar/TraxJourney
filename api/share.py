@@ -59,12 +59,39 @@ _details_cache: _TTLCache = _TTLCache(ttl=60.0)        # serialised full-details
 _meta_cache: _TTLCache = _TTLCache(ttl=60.0)           # serialised stripped-details dict
 
 
+# Token -> monotonic time of its last invalidation, kept as long as a cache
+# entry lives. A request that loaded the trip before the invalidation must not
+# store it after (#681, U3R2-2): a deleted trip's link would answer for up to
+# 60 s. One lock covers recording and the guarded set, so either the set comes
+# first (and the invalidation evicts it) or it sees the record.
+_INVALIDATED_FOR = 60.0
+_invalidated: Dict[str, float] = {}
+_invalidated_lock = threading.Lock()
+
+
 def invalidate_share_cache(token: str) -> None:
     """Evict all cached entries for *token*. Call after any project mutation."""
-    _project_cache.delete(token)
-    _project_meta_cache.delete(token)
-    _details_cache.delete(token)
-    _meta_cache.delete(token)
+    with _invalidated_lock:
+        now = time.monotonic()
+        for old in [t for t, at in _invalidated.items() if now - at > _INVALIDATED_FOR]:
+            del _invalidated[old]
+        _invalidated[token] = now
+        _project_cache.delete(token)
+        _project_meta_cache.delete(token)
+        _details_cache.delete(token)
+        _meta_cache.delete(token)
+
+
+def _set_unless_invalidated(cache: "_TTLCache", token: str, result, started: float) -> None:
+    """Cache *result* under *token* unless the token was invalidated after
+    *started*, the time its load began: the loaded trip may be stale or gone."""
+    with _invalidated_lock:
+        at = _invalidated.get(token)
+        if at is None or at < started:
+            cache.set(token, result)
+            return
+    _log.warning("share cache filled after invalidation: token %s... project_id %s, not cached",
+                 token[:6], result[2])
 
 from models.db import get_session
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -90,6 +117,9 @@ from src.utils.encryption_check import is_encrypted_envelope
 from src.utils.photo_privacy import strip_jpeg_metadata_segments
 
 from src.utils.photo_paths import photo_file, photo_folder
+from src.utils.logging import get_logger
+
+_log = get_logger(__name__)
 
 router = APIRouter(prefix="/api/share", tags=["share"])
 
@@ -107,6 +137,7 @@ def _get_project_and_type(token: str):
     if cached is not None:
         return cached
 
+    started = time.monotonic()
     with get_session() as sess:
         row = sess.exec(
             select(DBProject).where(DBProject.share_token == token)
@@ -134,7 +165,7 @@ def _get_project_and_type(token: str):
             detail="Shared project not found",
         )
     result = (project, token_type, project_id, owner_user_info_id)
-    _project_cache.set(token, result)
+    _set_unless_invalidated(_project_cache, token, result, started)
     return result
 
 
@@ -159,6 +190,7 @@ def _get_meta_project_and_type(token: str):
     if cached is not None:
         return cached
 
+    started = time.monotonic()
     with get_session() as sess:
         row = sess.exec(
             select(DBProject).where(DBProject.share_token == token)
@@ -187,7 +219,7 @@ def _get_meta_project_and_type(token: str):
             detail="Shared project not found",
         )
     result = (project, token_type, project_id, owner_user_info_id)
-    _project_meta_cache.set(token, result)
+    _set_unless_invalidated(_project_meta_cache, token, result, started)
     return result
 
 
@@ -444,7 +476,7 @@ def shared_project_geo(
     return {"type": "FeatureCollection", "features": features}
 
 
-def _load_shared_project(owner_uid: int, name: str):
+def _load_shared_project(project_id: int):
     """The shared project's geometry, read fresh from the DB.
 
     Deliberately not the project :func:`_get_project_and_type` hands back: that
@@ -456,7 +488,7 @@ def _load_shared_project(owner_uid: int, name: str):
     Light — the geometry comes from ``activity_geo_prepared`` (issue #369).
     """
     with get_session() as sess:
-        return _repo.get_project(sess, owner_uid, name, include_heavy=False)
+        return _repo.get_project(sess, project_id, include_heavy=False)
 
 
 @router.get("/{token}/geo/simplified",
@@ -468,8 +500,8 @@ def shared_project_geo_simplified(
 ):
     """The share-link counterpart of ``GET /api/geo/project/simplified``.
 
-    Same answer, same two caches, same keys — the owner's id and project name —
-    so a public viewer and the owner share every entry and one mutation busts
+    Same answer, same two caches, same keys — the trip's row id — so a
+    public viewer and the owner share every entry and one mutation busts
     both. See :func:`api.geo.serve_simplified_geo` for what those layers are.
 
     Everyone opening a public link used to get the full-resolution geometry:
@@ -491,13 +523,11 @@ def shared_project_geo_simplified(
     """
     started = time.perf_counter()
     # First, and before any cache is consulted: no token, no answer.
-    project, _token_type, _project_id, owner_uid = _get_meta_project_and_type(token)
-    # The lightweight variant is enough — only the owner's id and the project
-    # name are wanted here, and it reuses the full cache when that is already
-    # warm. Loading every polyline just to read a name would undo the saving.
-    name = project.name
+    # The lightweight variant is enough — only the trip's id is wanted here,
+    # and it reuses the full cache when that is already warm.
+    _project, _token_type, project_id, _owner_uid = _get_meta_project_and_type(token)
     return serve_simplified_geo(
-        owner_uid, name, zoom, bbox, lambda: _load_shared_project(owner_uid, name),
+        project_id, zoom, bbox, lambda: _load_shared_project(project_id),
         started=started)
 
 
@@ -517,7 +547,7 @@ def shared_project_stats(
         if row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
         if row.stats_json is None:
-            _repo.compute_and_cache_stats(sess, row.user_info_id, row.name)
+            _repo.compute_and_cache_stats(sess, project_id)
             row = sess.exec(select(DBProject).where(DBProject.id == project_id)).first()
         stats = json.loads(row.stats_json or "{}")
         stats["tag_options"] = tag_options_with_untagged(

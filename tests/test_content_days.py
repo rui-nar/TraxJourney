@@ -1,4 +1,4 @@
-"""Tests for GET /api/projects/{name}/content-days (issue #372).
+"""Tests for GET /api/projects/{trip_id}/content-days (issue #372).
 
 The endpoint answers the one question a client cannot answer for itself:
 which days does this trip hold content on, for *any* member? Journal entries
@@ -30,6 +30,18 @@ from models.project_db import (
     DBProjectMember,
 )
 from models.user import UserInfo
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -84,8 +96,7 @@ def env(monkeypatch, tmp_path):
 
 
 def _days(client, owner_id: int | None = None, name: str = "Trip"):
-    q = f"?owner={owner_id}" if owner_id is not None else ""
-    r = client.get(f"/api/projects/{name}/content-days{q}")
+    r = client.get(f"/api/projects/{_trip_id(name, owner_id)}/content-days")
     assert r.status_code == 200, r.text
     return r.json()["days"]
 
@@ -98,8 +109,8 @@ def test_a_day_held_only_by_another_members_journal_is_reported(env):
     client, _, ids, act_as = env
 
     act_as("editor")
-    r = client.post(f"/api/journal/?owner={ids['owner']}", json={
-        "project_name": "Trip", "date": "2026-07-04",
+    r = client.post("/api/journal/", json={
+        "trip_id": _trip_id("Trip"), "date": "2026-07-04",
         "geo_mode": "custom", "lat": 1.0, "lon": 2.0,
         "description": "editor's private note",
     })
@@ -108,7 +119,7 @@ def test_a_day_held_only_by_another_members_journal_is_reported(env):
     # Premise: the owner's own view of the trip shows no journal at all, so
     # 2026-07-04 looks like an empty day to them.
     act_as("owner")
-    items = client.get("/api/projects/Trip").json()["items"]
+    items = client.get(f"/api/projects/{_trip_id('Trip')}").json()["items"]
     assert [i for i in items if i["item_type"] == "journal"] == []
 
     assert _days(client) == ["2026-07-04"]
@@ -187,7 +198,7 @@ def test_a_viewer_may_not_read_it(env):
         sess.commit()
 
     act_as("viewer")
-    r = client.get(f"/api/projects/Trip/content-days?owner={ids['owner']}")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/content-days")
     assert r.status_code == 403
 
 
@@ -213,13 +224,13 @@ def test_a_non_member_gets_the_same_404_as_a_missing_project(env):
     able to tell a trip they can't touch from one that doesn't exist."""
     client, _, ids, act_as = env
     act_as("stranger")
-    r = client.get(f"/api/projects/Trip/content-days?owner={ids['owner']}")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/content-days")
     assert r.status_code == 404
     assert r.json()["detail"] == "Project not found"
 
 
 def test_an_unknown_project_gets_404(env):
     client, _, _, _ = env
-    r = client.get("/api/projects/Nope/content-days")
+    r = client.get("/api/projects/no-such-trip/content-days")
     assert r.status_code == 404
     assert r.json()["detail"] == "Project not found"

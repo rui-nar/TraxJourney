@@ -39,6 +39,18 @@ from src.project.project_repo import bump_lock_version
 _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _raw_strava_activity(act_id: int, start: str, name: str = "Ride") -> dict:
     """Minimal raw Strava API activity dict, as sent by the client's add-activities call."""
     return {
@@ -151,7 +163,7 @@ class TestConcurrentAddDoesNotDropTheOtherWritersActivity:
         _inject_concurrent_write(monkeypatch, engine, project_id, act_id=333,
                                  start="2026-06-11T09:00:00Z")
 
-        resp = client.post("/api/projects/Trip/activities", json={
+        resp = client.post(f"/api/projects/{_trip_id('Trip')}/activities", json={
             "activities": [_raw_strava_activity(222, "2026-06-12T09:00:00Z")],
         })
 
@@ -188,7 +200,7 @@ class TestQuotaStillEnforcedAfterARetry:
         _inject_concurrent_write(monkeypatch, engine, project_id, act_id=333,
                                  start="2026-08-01T09:00:00Z")
 
-        resp = client.post("/api/projects/Trip/activities", json={
+        resp = client.post(f"/api/projects/{_trip_id('Trip')}/activities", json={
             "activities": [_raw_strava_activity(222, "2026-06-05T09:00:00Z")],
         })
 

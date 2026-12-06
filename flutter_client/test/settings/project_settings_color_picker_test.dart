@@ -31,7 +31,7 @@ Future<void> _pumpSettings(WidgetTester tester) async {
   addTearDown(tester.view.resetDevicePixelRatio);
 
   final n = ProjectNotifier(ProjectService())
-    ..ref = const ProjectRef(name: 'Trip');
+    ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   final router = GoRouter(routes: [
     GoRoute(
       path: '/',
@@ -39,7 +39,7 @@ Future<void> _pumpSettings(WidgetTester tester) async {
       routes: [
         GoRoute(
           path: 'settings',
-          builder: (_, _) => const ProjectSettingsScreen(projectName: 'Trip'),
+          builder: (_, _) => const ProjectSettingsScreen(tripId: 'Trip'),
         ),
       ],
     ),

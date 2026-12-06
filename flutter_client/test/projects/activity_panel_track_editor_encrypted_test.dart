@@ -30,7 +30,7 @@ import '../crypto/encryption_service_test.dart' show FakeDeviceKeyStore, FakeEnc
 /// through the `api` client current when it is first used, so every test
 /// shares one client whose answers [_track] decides.
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 final _panelLine =
     encodePolyline([(48.0, 2.0), (48.0, 2.01), (48.0, 2.02), (48.0, 2.03)]);

@@ -586,7 +586,8 @@ List<String> _libViolations(Map<String, String> lib) {
 class _FakeProjectService extends ProjectService {
   @override
   Future<Map<String, dynamic>> getDetailsMeta(ProjectRef ref) async => {
-        'name': ref.name,
+        // The server names the trip; a URL-built ref has only its id (#681).
+        'name': ref.id,
         'activities': <dynamic>[],
         'items': <dynamic>[],
         'people': <dynamic>[],
@@ -643,12 +644,12 @@ Future<void> _pumpAppScreenWith(
     WidgetTester tester, Widget Function(Widget child) provide,
     {AuthNotifier? auth}) async {
   final router = GoRouter(
-    initialLocation: '/app?project=Trip',
+    initialLocation: '/app?trip=Trip',
     routes: [
       GoRoute(
         path: '/app',
         builder: (context, state) => AppScreen(
-            projectName: state.uri.queryParameters['project'] ?? ''),
+            tripId: state.uri.queryParameters['trip'] ?? ''),
       ),
     ],
   );
@@ -720,7 +721,8 @@ void main() {
           greaterThanOrEqualTo(3));
       expect(count('lib/src/projects/people_screen.dart'), 2);
       expect(count('lib/src/projects/travel_companions_section.dart'), 1);
-      expect(count('lib/src/projects/project_stats_screen.dart'), 2);
+      // The third: the title's trip name, from the notifier (#681 D4).
+      expect(count('lib/src/projects/project_stats_screen.dart'), 3);
     });
 
     group('fails on', () {
@@ -926,7 +928,7 @@ class W extends StatelessWidget {
       await tester.pumpWidget(MaterialApp(
         home: ChangeNotifierProvider<AuthNotifier>.value(
           value: _signedIn(),
-          child: const ViewScreen(projectName: 'Trip'),
+          child: const ViewScreen(tripId: 'Trip'),
         ),
       ));
       await tester.pump();
@@ -1132,12 +1134,12 @@ class W extends StatelessWidget {
         "the stats screen's sleeping groups follow the new notifier's items "
         'after a swap, and no longer the old one', (tester) async {
       final old = _TestProjectNotifier();
-      await old.load(const ProjectRef(name: 'Trip'));
+      await old.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
       final holder = ValueNotifier<ProjectNotifier>(old);
       await tester.pumpWidget(MaterialApp(
         home: _Swappable(holder,
             child: ProjectStatsScreen(
-                projectName: 'Trip', service: _SleepingStatsService())),
+                tripId: 'Trip', service: _SleepingStatsService())),
       ));
       await tester.pumpAndSettle();
       expect(find.text('Other  3'), findsOneWidget);

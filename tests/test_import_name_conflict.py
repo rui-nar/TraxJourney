@@ -34,6 +34,18 @@ from models.user import UserInfo
 from src.project.project_io import ProjectIO
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """The real app, one signed-in user, a file-backed DB (threads share it)."""
@@ -151,7 +163,8 @@ def test_a_free_name_imports_as_before_and_says_so(env):
     r = _import(client, "Alps", _trip())
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "created"}
+    assert r.json() == {"trip_id": _row(engine, uid, "Alps").public_id,
+                        "name": "Alps", "outcome": "created"}
 
 
 def test_an_unknown_choice_is_refused(env):
@@ -183,7 +196,8 @@ def test_keep_both_imports_a_copy_under_the_next_free_name(env):
     r = _import(client, "Alps", _trip(memories=("Glacier",)), on_conflict="copy")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps (2)", "outcome": "copied"}
+    assert r.json() == {"trip_id": _row(engine, uid, "Alps (2)").public_id,
+                        "name": "Alps (2)", "outcome": "copied"}
     assert _names(engine, uid) == {"Alps", "Alps (2)"}
     # The original is untouched.
     kept = _row(engine, uid, "Alps")
@@ -198,7 +212,8 @@ def test_keep_both_on_a_free_name_just_imports_it(env):
     r = _import(client, "Alps", _trip(), on_conflict="copy")
 
     assert r.status_code == 201, r.text
-    assert r.json() == {"name": "Alps", "outcome": "created"}
+    assert r.json() == {"trip_id": _row(engine, uid, "Alps").public_id,
+                        "name": "Alps", "outcome": "created"}
 
 
 @pytest.mark.parametrize("existing, imported, expected", [
@@ -269,7 +284,7 @@ def test_an_exported_trip_with_memories_imports_as_a_copy(env):
     """The #463 scenario: export a trip, import the file while it still exists."""
     client, engine, uid = env
     _seed(client, "Alps")
-    exported = client.get("/api/projects/Alps/export-traxj")
+    exported = client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj")
     assert exported.status_code == 200, exported.text
     original = _memories(engine, uid, "Alps")
     items_before = _item_count(engine, uid, "Alps")
@@ -402,7 +417,7 @@ def test_concurrent_copies_each_get_their_own_name(env):
         t.join()
 
     assert errors == []
-    names = set(results)
+    names = {r.name for r in results}
     assert len(results) == 4
     assert names == {"Alps (2)", "Alps (3)", "Alps (4)", "Alps (5)"}
     assert _names(engine, uid) == {"Alps"} | names

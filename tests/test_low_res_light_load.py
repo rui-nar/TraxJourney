@@ -28,6 +28,18 @@ from models.user import UserInfo
 _LINE = [(60.0, 24.0), (60.5, 24.5), (61.0, 25.0)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch):
     engine = create_engine(
@@ -79,7 +91,7 @@ def test_the_project_is_loaded_without_the_heavy_columns(env, monkeypatch):
 
     monkeypatch.setattr(geo_mod._repo, "get_project", _spy)
 
-    assert client.get("/api/geo/project/low-res?name=Trip").status_code == 200
+    assert client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}").status_code == 200
     assert seen, "the endpoint no longer loads the project through _repo.get_project"
     assert all(kw.get("include_heavy") is False for kw in seen), (
         f"low-res still reads the deferred heavy columns: {seen}")
@@ -88,7 +100,7 @@ def test_the_project_is_loaded_without_the_heavy_columns(env, monkeypatch):
 def test_the_payload_is_unchanged_by_the_lighter_load(env):
     """Straight lines come from start/end latlng — never from the polyline."""
     client, _uid = env
-    feats = client.get("/api/geo/project/low-res?name=Trip").json()["features"]
+    feats = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}").json()["features"]
     acts = [f for f in feats if f["properties"]["type"] == "activity"]
     assert len(acts) == 1
     assert acts[0]["geometry"]["coordinates"] == [
@@ -109,12 +121,12 @@ def test_a_second_identical_request_is_served_from_cache(env, monkeypatch):
 
     monkeypatch.setattr(geo_mod._repo, "get_project", _spy)
 
-    first = client.get("/api/geo/project/low-res?name=Trip")
+    first = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}")
     assert first.status_code == 200
     assert first.headers["x-cache"] == "MISS"
     assert len(seen) == 1
 
-    second = client.get("/api/geo/project/low-res?name=Trip")
+    second = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}")
     assert second.status_code == 200
     assert second.headers["x-cache"] == "HIT"
     assert len(seen) == 1, "a cache HIT must not touch the DB again"
@@ -169,7 +181,7 @@ def test_a_failed_segment_carries_route_status_in_low_res_geo(monkeypatch):
     app.include_router(geo_router)
     client = TestClient(app)
 
-    feats = client.get("/api/geo/project/low-res?name=Trip").json()["features"]
+    feats = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}").json()["features"]
     segs = [f for f in feats if f["properties"]["type"] == "segment"]
     assert len(segs) == 1
     assert segs[0]["properties"]["route_status"] == "failed"

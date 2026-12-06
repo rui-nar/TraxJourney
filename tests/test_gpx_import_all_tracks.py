@@ -1,7 +1,7 @@
 """Every track of a GPX file imports as its own activity, in one go (#367).
 
 A TraxJourney GPX export writes one track per activity and one per connecting
-segment. ``POST /{name}/activities/import-gpx-tracks`` reads it back: each
+segment. ``POST /{trip_id}/activities/import-gpx-tracks`` reads it back: each
 activity track becomes an activity, with its name, type, times and zone from
 the file, and its distance and moving time from the values the export
 carried. Connection tracks are left out, tracks the trip already holds are
@@ -32,6 +32,18 @@ from models.user import UserInfo
 from src.gpx.importer import map_activity_type
 from src.models.great_circle import haversine_km
 from src.project.project_io import ProjectIO
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -139,7 +151,7 @@ def _export_of(client, activities, segments=(), name="Journey") -> bytes:
         "file": (f"{name}{ProjectIO.EXTENSION}", _trip_file(activities, segments),
                  "application/json")})
     assert r.status_code == 201, r.text
-    r = client.get(f"/api/projects/{name}/export")
+    r = client.get(f"/api/projects/{_trip_id(name)}/export")
     assert r.status_code == 200, r.text
     return r.content
 
@@ -152,19 +164,19 @@ def exported(env):
 
 def _import_all(client, content, project="Back"):
     return client.post(
-        f"/api/projects/{project}/activities/import-gpx-tracks",
+        f"/api/projects/{_trip_id(project)}/activities/import-gpx-tracks",
         files={"file": ("Journey.gpx", content, "application/gpx+xml")})
 
 
 def _import_one(client, content, project="Single", **fields):
     return client.post(
-        f"/api/projects/{project}/activities/import-gpx",
+        f"/api/projects/{_trip_id(project)}/activities/import-gpx",
         files={"file": ("Journey.gpx", content, "application/gpx+xml")},
         data={k: str(v) for k, v in fields.items()})
 
 
 def _inspect(client, content, project="Back"):
-    r = client.post(f"/api/projects/{project}/activities/gpx/inspect",
+    r = client.post(f"/api/projects/{_trip_id(project)}/activities/gpx/inspect",
                     files={"file": ("Journey.gpx", content, "application/gpx+xml")})
     assert r.status_code == 200, r.text
     return r.json()["candidates"]

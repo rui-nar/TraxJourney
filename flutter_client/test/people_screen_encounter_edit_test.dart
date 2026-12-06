@@ -55,7 +55,7 @@ class _FakeNotifier extends ProjectNotifier {
 }
 
 _FakeNotifier _notifierWithGroupEncounter({String description = 'karaoke'}) {
-  final n = _FakeNotifier()..ref = const ProjectRef(name: 'Trip');
+  final n = _FakeNotifier()..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   n.itemsFacetWriter.setGroups([
     {'id': 5, 'name': 'Crew', 'nationalities': [], 'socials': []},
   ]);
@@ -168,7 +168,7 @@ void main() {
     // The person sheet's rows come from GET /api/people/{id}, which tags an
     // inherited encounter with group_id and a null person_id — the dialog has
     // to open on the group, and saving must keep it a group encounter.
-    final n = _FakeNotifier()..ref = const ProjectRef(name: 'Trip');
+    final n = _FakeNotifier()..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
     n.itemsFacetWriter.setGroups([
       {'id': 5, 'name': 'Crew', 'nationalities': [], 'socials': []},
     ]);

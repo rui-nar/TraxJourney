@@ -42,7 +42,7 @@ Map<String, dynamic> _geo({required bool degraded}) => {
 
 ProjectNotifier _notifier({required bool degraded}) =>
     ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip')
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
       ..geoFacetWriter.replaceKeepingLod(_geo(degraded: degraded))
       ..itemsFacetWriter.setItems([
         {

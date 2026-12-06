@@ -51,6 +51,12 @@ from src.auth.account_deletion import delete_user_and_data, purge_user_files
 from src.auth.oauth import OAuth2Session
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 @pytest.fixture
 def engine(monkeypatch, tmp_path):
     test_engine = create_engine(
@@ -301,7 +307,7 @@ class TestCompanionCleanup:
         repo = ProjectRepo()
         with Session(engine) as sess:
             # A structural writer on the owner's trip loads it first.
-            stale = repo.get_project(sess, oid, "Shared Trip")
+            stale = repo.get_project(sess, _trip_pk(sess, oid, "Shared Trip"))
             assert stale is not None
 
             with Session(engine) as other:
@@ -313,7 +319,7 @@ class TestCompanionCleanup:
             # So the structural save must now be refused rather than rewriting
             # the item list from its pre-deletion snapshot.
             with pytest.raises(StaleWriteError):
-                repo.save_project(sess, oid, stale, check_version=True)
+                repo.save_project(sess, _trip_pk(sess, oid, "Shared Trip"), stale, check_version=True)
 
         with Session(engine) as sess:
             resurrected = sess.exec(
@@ -504,7 +510,7 @@ class TestActivityRowsFollowTheirTrip:
                       summary_polyline=_ENVELOPE, distance=5000.0)
         repo = ProjectRepo()
         with Session(engine) as sess:
-            repo.compute_and_cache_stats(sess, oid, "Shared Trip")
+            repo.compute_and_cache_stats(sess, _trip_pk(sess, oid, "Shared Trip"))
             assert json.loads(sess.get(DBProject, ids["project_id"]).stats_json)[
                 "total_distance_m"] == 6000.0
 
@@ -513,7 +519,7 @@ class TestActivityRowsFollowTheirTrip:
 
         with Session(engine) as sess:
             assert sess.get(DBProject, ids["project_id"]).stats_json is None
-            repo.compute_and_cache_stats(sess, oid, "Shared Trip")
+            repo.compute_and_cache_stats(sess, _trip_pk(sess, oid, "Shared Trip"))
             assert json.loads(sess.get(DBProject, ids["project_id"]).stats_json)[
                 "total_distance_m"] == 1000.0
 

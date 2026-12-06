@@ -107,8 +107,8 @@ mixin ProjectJournalCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     notifyListeners();
     try {
       final encDescription = await encryption.protect(description);
-      await api.post(ref.withOwner('/api/journal/'), {
-        'project_name': ref.name,
+      await api.post('/api/journal/', {
+        'trip_id': ref.id,
         'date': date,
         'geo_mode': geoMode,
         'time': ?time,
