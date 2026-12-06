@@ -114,12 +114,12 @@ class TestMemoryLimits:
 
     _LIMITED_SERVICES = ("traxjourney", "worker", "worker-poster", "worker-video", "redis")
 
-    # What one full stack's limits may add up to: the documented position
-    # (docker-compose.yml.example, "These five limits sum to ~4.2 GB";
-    # docs/DEPLOYMENT_VPS.md, "Open items") is that this is above what a 4 GB
-    # host shared by two stacks can give, and that the fix is host capacity,
-    # not a guessed cut. Raising it is a deliberate edit, made with those two
-    # documents (#642).
+    # What one full stack's limits may add up to: 4224 MiB, which is already
+    # more than the documented 4 GB host has for one stack, before the OS and
+    # val's stack. docker-compose.yml.example's sizing note and
+    # docs/DEPLOYMENT_VPS.md's "Open items" keep that as an open capacity
+    # question whose fix is host RAM, not a guessed cut. Raising it is a
+    # deliberate edit, made with those two documents (#642).
     _ONE_STACK_BUDGET_MIB = 768 + 1024 + 1280 + 896 + 256
 
     # Docker's own size syntax (go-units RAMInBytes): a number, an optional
@@ -160,11 +160,21 @@ class TestMemoryLimits:
             limit = self._memory_limit_bytes(services[name])
             assert limit > 0, f"{name} has a non-positive memory limit"
 
+    def test_every_memory_limited_service_is_in_the_budget(self, services):
+        """The budget sums _LIMITED_SERVICES, so a new service with its own
+        limit has to be added there, or the one-stack total silently leaves it
+        out (#642, R1-2)."""
+        limited = {
+            name for name, spec in services.items()
+            if (spec.get("deploy") or {}).get("resources", {})
+            .get("limits", {}).get("memory") is not None}
+        assert limited == set(self._LIMITED_SERVICES)
+
     def test_limits_stay_within_the_documented_one_stack_budget(self, services):
         """Guards against the total creeping past the documented one-stack
-        budget. That budget already exceeds what a 4 GB host shared by prod
-        and val can give both stacks at once; docs/DEPLOYMENT_VPS.md keeps
-        that as an open capacity question. An earlier version of this test
+        budget. That budget already exceeds the whole 4 GB host, for one
+        stack; docs/DEPLOYMENT_VPS.md keeps that as an open capacity
+        question. An earlier version of this test
         claimed the limits fit under 4 GiB, which held only because it read
         "896M" as decimal megabytes (#642)."""
         total = sum(

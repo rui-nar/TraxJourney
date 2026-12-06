@@ -1188,9 +1188,11 @@ is harmless.
       theoretical one (issue #209): a route resolution alone measured over
       512M in the API process. Sizing the per-container memory limits in
       `docker-compose.yml.example` generously enough to survive a real
-      resolve/poster/video peak (~4.2 GB for one full stack, now that
-      `worker-video`'s 896M limit is in the total — sized from docs/VIDEO.md's
-      measured peak RSS of 363 MB for the renderer plus 318 MB for ffmpeg at
-      1080p) leaves too little headroom for a second full stack plus the OS on
-      this 4 GB host — unresolved; needs either more host RAM or not running
-      both stacks' workers at full concurrency simultaneously.
+      resolve/poster/video peak (4224 MiB, i.e. 4.125 GiB, for one full
+      stack, now that `worker-video`'s 896M limit is in the total — sized
+      from docs/VIDEO.md's measured peak RSS of 363 MB for the renderer plus
+      318 MB for ffmpeg at 1080p) is already more than this 4 GB host has,
+      for one stack, before the OS and before val (#642: Docker reads "M" as
+      MiB, so the earlier "~4.2 GB" understated it). Unresolved; needs more
+      host RAM. Not running val's workers at full concurrency only helps
+      while prod's own containers do not peak together.
