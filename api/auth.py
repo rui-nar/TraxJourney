@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import select
 
-from src.auth import apple
+from src.auth import apple, session_epoch
 from src.auth.email_verification import (
     consume_token,
     issue_token,
@@ -696,7 +696,11 @@ def change_password(
         # A successful change satisfies any forced-change requirement.
         local_user.password_change_required = False
         sess.add(local_user)
+        # Ends every other session, in the same transaction as the new hash
+        # (#693). The token returned below carries the new epoch.
+        epoch = session_epoch.bump(sess, user_info)
         sess.commit()
+        session_epoch.remember(user_info_id, epoch)
         sess.refresh(user_info)
         return _token_response(user_info, local_user.password_change_required)
 
@@ -711,5 +715,8 @@ def delete_account(current_user: Annotated[dict, Depends(get_current_user)]):
         if sess.get(UserInfo, user_info_id) is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
         delete_user_and_data(sess, user_info_id)
+    # The deletion has committed: end the account's sessions on every other
+    # device, which this request's own lookup just cached (#693).
+    session_epoch.forget(user_info_id)
     purge_user_files(user_info_id)
     return {"ok": True}

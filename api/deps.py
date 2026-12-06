@@ -21,6 +21,7 @@ from sqlmodel import select
 
 from models.db import get_session
 from models.user import UserInfo
+from src.auth import session_epoch
 from src.utils.logging import get_logger
 
 _log = get_logger(__name__)
@@ -116,6 +117,9 @@ def create_access_token(
         "is_admin": bool(user_info.is_admin),
         "email_verified": bool(user_info.email_verified),
         "password_change_required": bool(password_change_required),
+        # The account's session epoch (#693): get_current_user refuses the
+        # token once the epoch has moved on.
+        "sep": user_info.session_epoch,
         "exp": datetime.datetime.now(datetime.timezone.utc)
         + datetime.timedelta(hours=_JWT_EXPIRY_HOURS),
     }
@@ -240,6 +244,12 @@ def _verify(token: str) -> dict:
     return jwt.decode(token, jwt_secret(), algorithms=[_JWT_ALGORITHM])
 
 
+#: Carried by every 401 that means "this session is over" (#693, Decision 6),
+#: so the client can tell it from a 401 about something else, such as a
+#: Polarsteps login failing, and sign out on it alone.
+_SESSION_ENDED = {"WWW-Authenticate": 'Bearer error="invalid_token"'}
+
+
 def decode_token(token: str) -> dict:
     """Decode and verify a JWT. Raises HTTPException on failure.
 
@@ -256,14 +266,16 @@ def decode_token(token: str) -> dict:
         # docs/plans/LOGGING_OBSERVABILITY_PLAN.md Section 5). InvalidTokenError below
         # (bad signature / malformed token) is the one that's actually suspicious.
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token expired"
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token expired",
+            headers=_SESSION_ENDED,
         )
     except jwt.InvalidTokenError as exc:
         # Bad signature or malformed token — could be a forged/tampered token or
         # a client bug, unlike plain expiry above. Never log the token itself.
         _log.warning("invalid JWT rejected: %s", exc)
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token"
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token",
+            headers=_SESSION_ENDED,
         )
 
 
@@ -292,6 +304,36 @@ _bearer = HTTPBearer()
 _optional_bearer = HTTPBearer(auto_error=False)
 
 
+def _check_session_epoch(payload: dict) -> dict:
+    """*payload* when its ``sep`` is the account's current epoch (#693,
+    Decision 4); otherwise a 401. A token without ``sep``, issued before
+    epochs existed, counts as 0. A deleted account has no epoch.
+
+    Not logged when the epoch has moved on: every session on another device
+    meets it after a password change, so it is as routine as expiry.
+    """
+    try:
+        user_info_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError) as exc:
+        # Validly signed but no usable 'sub': as suspicious as a bad signature
+        # (see decode_token). Log the claim, never the token.
+        _log.warning(
+            "malformed 'sub' claim in token payload (%s): %r",
+            type(exc).__name__, payload.get("sub"),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token",
+            headers=_SESSION_ENDED,
+        )
+    epoch = session_epoch.current_epoch(user_info_id)
+    if epoch is None or payload.get("sep", 0) != epoch:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Session ended",
+            headers=_SESSION_ENDED,
+        )
+    return payload
+
+
 def get_current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials, Depends(_bearer)],
@@ -302,11 +344,17 @@ def get_current_user(
     already performed for this same token, when present, instead of decoding it
     a second time. Falls back to decoding here when there is
     nothing to reuse — e.g. middleware isn't installed, as in most unit tests.
+
+    Either way the token must carry the account's current session epoch
+    (:func:`_check_session_epoch`): the middleware's decode only verifies the
+    signature and expiry. Every 401 raised here carries
+    ``Bearer error="invalid_token"``; a request with no Bearer token at all
+    gets ``HTTPBearer``'s own 401, whose header is a bare ``Bearer``.
     """
     cached = getattr(request.state, "jwt_payload", None)
     if cached is not None:
-        return cached
-    return decode_token(credentials.credentials)
+        return _check_session_epoch(cached)
+    return _check_session_epoch(decode_token(credentials.credentials))
 
 
 def get_optional_current_user(
@@ -319,15 +367,16 @@ def get_optional_current_user(
     token is present, or None if no token was supplied.  Never raises 401.
     Used on public endpoints that want to behave differently for logged-in users.
 
-    Reuses the middleware's decode the same way ``get_current_user`` does.
+    Reuses the middleware's decode the same way ``get_current_user`` does, and
+    treats a token whose session epoch has moved on as no token at all.
     """
     if credentials is None:
         return None
     cached = getattr(request.state, "jwt_payload", None)
-    if cached is not None:
-        return cached
     try:
-        return decode_token(credentials.credentials)
+        if cached is not None:
+            return _check_session_epoch(cached)
+        return _check_session_epoch(decode_token(credentials.credentials))
     except HTTPException:
         return None
 

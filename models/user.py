@@ -65,6 +65,10 @@ class UserInfo(sqlmodel.SQLModel, table=True):
     # The server still holds no keys; this only signals clients to expect
     # ciphertext for in-scope fields. Backed by device_key / recovery_wrap rows.
     encryption_enabled: bool = sqlmodel.Field(default=False)
+    # Session epoch (#693): every session token carries it as ``sep``, and a
+    # token is accepted only while the two match. Incrementing it ends every
+    # session issued before (src/auth/session_epoch.py).
+    session_epoch: int = sqlmodel.Field(default=0, sa_column_kwargs={"server_default": "0"})
 
 
 class StravaToken(sqlmodel.SQLModel, table=True):

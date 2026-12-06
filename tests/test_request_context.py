@@ -130,11 +130,20 @@ class TestContextVarIsolation:
         assert [r for r in caplog.records if r.name == "api.deps"] == []
 
 
+def _no_account_needed(monkeypatch):
+    """These tokens name an account no database holds: answer the session
+    epoch check (#693) with epoch 0, which a token without ``sep`` matches."""
+    from src.auth import session_epoch
+
+    monkeypatch.setattr(session_epoch, "current_epoch", lambda user_id: 0)
+
+
 class TestSharedJwtDecode:
     """get_current_user reuses the middleware's decode instead of repeating it
     — a request's JWT is decoded once, not twice."""
 
     def test_get_current_user_reuses_the_middlewares_decode(self, monkeypatch):
+        _no_account_needed(monkeypatch)
         calls = {"n": 0}
         orig_decode = pyjwt.decode
 
@@ -159,10 +168,11 @@ class TestSharedJwtDecode:
         assert resp.json() == {"sub": "42"}
         assert calls["n"] == 1, f"expected exactly one JWT decode, got {calls['n']}"
 
-    def test_get_current_user_still_works_without_the_middleware(self):
+    def test_get_current_user_still_works_without_the_middleware(self, monkeypatch):
         """Most unit tests mount routers on a bare FastAPI() with no middleware —
         get_current_user must still decode for itself when there is nothing to
         reuse from request.state."""
+        _no_account_needed(monkeypatch)
         app = FastAPI()
 
         @app.get("/protected")
