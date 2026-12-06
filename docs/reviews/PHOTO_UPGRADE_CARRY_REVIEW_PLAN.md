@@ -189,10 +189,40 @@ Floor F3 with a plausible trigger: Fix now by D3. No envelope questions.
 - Trigger: a person unticks a confident A (scan 1 could not read twin B), rescans while Immich fails on and off (A unread, B read), presses "Select all confident" → A is ticked as a confident default and Apply replaces the photo with a frame the matcher would rate `low` had it read both.
 - Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified (traced)
 - Decision: Fix now (D3, floor F3). Fix: C2 always carries `low`; only the person's `selected` is kept (plan D3 C2 amended; orchestrator default, owner to confirm).
-- Outcome: open
+- Outcome: fixed in bcc4bd32
 
 ### I4-2 — The new I3-1 test never asserts that the near-twin is unnamed by the match
 - Trigger: theoretical — a later change to hashing or MAX_SCORE makes the near-twin score under MAX_SCORE and the test silently repeats the I1-1 case.
 - Scores: trigger=theoretical, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=inferred
 - Decision: Reject (D11).
 - Outcome: rejected
+
+## Integrated review — round 5 — 2026-12-06, reviewed at bcc4bd32 (fixes since e00d43f9)
+
+Past the 3-round cap under the owner's silent-run delegation (flagged).
+No findings, no envelope questions. Review closed.
+
+## Delivery — 2026-12-06
+
+Delivered under the owner's delegation of 2026-12-06 (silent run; the
+orchestrator approved the split and every triage by the rules).
+
+| unit | goal | route | attempts | verdict | commit |
+|---|---|---|---|---|---|
+| U1 | record picks and who ticked (`chosen`, `selected_by_person`, migration) | Opus | 1 | pass (unit review: 3 rounds) | c08d0376 |
+| F1 | U1-R1-1: "Retry failed" and the flag | Sonnet | 1 | pass, then narrowed by U1-R2-1 | 3cd585ad |
+| F2 | U1-R2-1 | Sonnet | 2 (first attempt escalated: two main tests pin the re-tick; plan revised) | pass | 64fff552 |
+| U2 | carry ticks, picks and unread matches into a new scan | Opus | 1 | pass | d447cc7b |
+| F3–F6 | integrated I1-1, I2-1, I3-1, I4-1 (the C2 rule) | Sonnet | 1 each | pass | ff80e669, 9d73ad2d, 3716feba, bcc4bd32 |
+
+- Escalations: F2's first attempt (X1), resolved by a plan revision.
+- Integrated review: 5 rounds, past REVIEW.md §6's cap of 3 under the silent
+  run. Rounds 1–4 each found one variant of the same class (a stale `high`
+  and its default tick surviving an unread rescan); the rule ended simple:
+  an unread carry is always `low`, and only the person's tick or untick is
+  kept. I4-2 rejected.
+- Orchestrator defaults, owner to confirm: D1 option 2; "Retry failed" keeps
+  its re-tick and marks it as the default; C2 always `low`.
+- Owner: deploy (the migration adds two columns with defaults; existing rows
+  read as the matcher's ticks, nothing chosen); check a rescan on validation;
+  graphify update after merge.
