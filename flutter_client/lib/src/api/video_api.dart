@@ -1,15 +1,15 @@
 /// Client for the trip-video endpoints in `api/video.py`
 /// (docs/plans/TRIP_VIDEO_PLAN.md, U7):
 ///
-///   POST /api/projects/{name}/video/plan              -> [VideoPlan]
-///   POST /api/projects/{name}/video                   -> {job_id}
-///   GET  /api/projects/{name}/video/{job_id}          -> [VideoJobStatus]
-///   GET  /api/projects/{name}/video/{job_id}/download -> the MP4
-///   GET  /api/video/{token}                           -> [VideoJobStatus]
-///   GET  /api/video/{token}/download                  -> the MP4 (no session)
-///   POST /api/projects/{name}/video/preview           -> {job_id}
-///   GET  /api/projects/{name}/video/preview/{job_id}  -> [VideoJobStatus]
-///   GET  /api/projects/{name}/video/preview/{job_id}/bytes -> the WebP
+///   POST /api/projects/{trip_id}/video/plan              -> [VideoPlan]
+///   POST /api/projects/{trip_id}/video                   -> {job_id}
+///   GET  /api/projects/{trip_id}/video/{job_id}          -> [VideoJobStatus]
+///   GET  /api/projects/{trip_id}/video/{job_id}/download -> the MP4
+///   GET  /api/video/{token}                              -> [VideoJobStatus]
+///   GET  /api/video/{token}/download                     -> the MP4 (no session)
+///   POST /api/projects/{trip_id}/video/preview           -> {job_id}
+///   GET  /api/projects/{trip_id}/video/preview/{job_id}  -> [VideoJobStatus]
+///   GET  /api/projects/{trip_id}/video/preview/{job_id}/bytes -> the WebP
 ///
 /// One-shot calls only, like `poster_job_notifier.dart`: the request flow
 /// lives in `video_job_notifier.dart` and the poll loop in

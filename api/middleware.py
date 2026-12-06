@@ -42,7 +42,7 @@ DEBUG_ROUTE_TEMPLATES = frozenset(
 
 
 def route_template(request: Request) -> str:
-    """The path template the request matched, e.g. "/api/projects/{name}".
+    """The path template the request matched, e.g. "/api/projects/{trip_id}".
 
     What every log line names a request by — api.router's exception handlers
     included — so a share token or other path parameter never lands in a

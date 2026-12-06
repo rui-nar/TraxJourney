@@ -375,7 +375,7 @@ class ImportExportMixin:
         """
         if data_dir is None:
             raise ValueError("replace_project needs data_dir to keep the photos already on disk")
-        row = self._get_project_row(sess, user_info_id, name)
+        row = self.trip_to_replace(sess, user_info_id, name)
         if row is None:
             return None
         project_id = row.id
