@@ -1079,25 +1079,28 @@ def test_select_all_proposed_records_the_ticks_as_the_persons(env):
     assert _by_person(env, rows) == [True, True, False, False]
 
 
-def test_select_failed_leaves_each_rows_origin_as_it_was(env):
+def test_select_failed_marks_retried_ticks_as_the_default(env):
     """"Retry failed" re-ticks rows, but it is not the person's choice of
-    them: each row keeps the origin it had (U1-R1-1)."""
+    them: the retried ticks count as the matcher's default (#657, D2)."""
     scan, _, rows = _retry_scene(env)
+    retried_unticked, too_large = rows[1], rows[4]
     with Session(env.engine) as sess:
-        for r, by_person in zip(rows[:2], (False, True)):
+        for r, selected in ((retried_unticked, False), (too_large, False)):
             s = sess.get(DBPhotoUpgradeSuggestion, r)
-            s.selected_by_person = by_person
+            s.selected = selected
+            s.selected_by_person = True
             sess.add(s)
         sess.commit()
-    before = _by_person(env, rows)
-    assert before[:2] == [False, True]
 
     resp = env.client.post(f"/api/photo-upgrade/scans/{scan}/select", json={"which": "failed"})
 
     assert resp.status_code == 200
-    assert _by_person(env, rows) == before
-    assert [env.sugg(r).state for r in rows[:4]] == ["proposed"] * 4
+    got = env.sugg(retried_unticked)
+    assert (got.state, got.selected, got.selected_by_person) == ("proposed", True, False)
     assert [env.sugg(r).selected for r in rows[:4]] == [True] * 4
+    assert _by_person(env, rows[:4]) == [False] * 4
+    kept = env.sugg(too_large)
+    assert (kept.state, kept.selected, kept.selected_by_person) == ("failed", False, True)
 
 
 def test_select_none_records_every_proposed_rows_untick_as_the_persons(env):
