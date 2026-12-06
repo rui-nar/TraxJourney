@@ -8,7 +8,9 @@
 // length options (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6): 10 s, real-time,
 // selection only, consent geometry kept to the request's scope (D9), a
 // declined scope switch's consent, a declined full trip that still offers the
-// selection (review I1-1), and an older server without them.
+// selection (review I1-1), and an older server without them; and the format
+// (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4): Wide by default, Mobile when
+// chosen, the preview out of date on a change, none to an older server.
 
 import 'dart:async';
 import 'dart:convert';
@@ -20,7 +22,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:traxjourney_client/src/api/client.dart';
-import 'package:traxjourney_client/src/api/video_api.dart' show kVideoLengths;
+import 'package:traxjourney_client/src/api/video_api.dart'
+    show VideoPlan, kVideoLengths;
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/map/polyline_decoder.dart';
 import 'package:traxjourney_client/src/projects/video_job_notifier.dart';
@@ -1961,6 +1964,142 @@ void main() {
       expect(n.previewOutOfDate, isFalse);
       await n.setOverviewFaded(false);
       expect(n.previewOutOfDate, isTrue);
+    });
+  });
+
+  group('format (MOBILE_VIDEO_FORMAT_PLAN U4)', () {
+    late List<http.Request> sent;
+
+    Map<String, dynamic> body(http.Request r) =>
+        jsonDecode(r.body) as Map<String, dynamic>;
+
+    bool isPlan(http.Request r) => r.url.path.endsWith('/video/plan');
+    bool isCreate(http.Request r) => r.url.path == '/api/projects/Trip/video';
+    bool isPreviewCreate(http.Request r) =>
+        r.url.path == '/api/projects/Trip/video/preview';
+
+    /// A current server's plan listing both formats; [older] leaves out
+    /// `formats`. Previews are done at once; the video is 40.
+    Future<http.Response> Function(http.Request) server({bool older = false}) =>
+        (req) async {
+          final path = req.url.path;
+          if (isPlan(req)) {
+            return _json(200, {
+              ...planJson(),
+              'resolutions': [720, 1080],
+              if (!older) 'formats': ['wide', 'mobile'],
+            });
+          }
+          if (path.endsWith('/video/preview')) return _json(201, {'job_id': 9});
+          if (path.endsWith('/video/preview/9/bytes')) {
+            return http.Response.bytes([1, 2, 3], 200,
+                headers: {'content-type': 'image/webp'});
+          }
+          if (path.endsWith('/video/preview/9')) {
+            return _json(200, {'status': 'done'});
+          }
+          return _json(201, {'job_id': 40});
+        };
+
+    VideoRequestNotifier notifier(
+        Future<http.Response> Function(http.Request) handler) {
+      sent = [];
+      final client = ApiClient(httpClient: MockClient((req) async {
+        sent.add(req);
+        return handler(req);
+      }))
+        ..setToken('jwt');
+      return VideoRequestNotifier(
+        ref: const ProjectRef(name: 'Trip'),
+        activities: activities,
+        client: client,
+        reveal: fakeReveal,
+        fetchTrack: fakeFetch([]),
+        wait: (_) async {},
+      );
+    }
+
+    test('the plan lists both formats; an older one only Wide', () {
+      expect(VideoPlan.fromJson({'formats': ['wide', 'mobile']}).mobileFormat,
+          isTrue);
+      final older = VideoPlan.fromJson(const {});
+      expect(older.formats, ['wide']);
+      expect(older.mobileFormat, isFalse);
+    });
+
+    test('Wide by default: sent with the preview, the video and the next '
+        'plan', () async {
+      final n = notifier(server());
+      await n.loadPlan();
+      expect(n.canChooseFormat, isTrue);
+      expect(n.format, 'wide');
+
+      await n.preview();
+      expect(body(sent.lastWhere(isPreviewCreate))['format'], 'wide');
+      expect(n.previewSettings!.format, 'wide');
+      await n.loadPlan();
+      expect(body(sent.lastWhere(isPlan))['format'], 'wide');
+      await n.submit();
+      expect(body(sent.singleWhere(isCreate))['format'], 'wide');
+      expect(body(sent.singleWhere(isCreate))['height'], 1080,
+          reason: 'the height stays the tier');
+    });
+
+    test('choosing Mobile sends mobile', () async {
+      final n = notifier(server());
+      await n.loadPlan();
+      n.setFormat('mobile');
+      expect(n.format, 'mobile');
+
+      await n.preview();
+      expect(body(sent.lastWhere(isPreviewCreate))['format'], 'mobile');
+      expect(n.previewSettings!.format, 'mobile');
+      await n.submit();
+      final create = body(sent.singleWhere(isCreate));
+      expect(create['format'], 'mobile');
+      expect(create['height'], 1080);
+    });
+
+    test('an unknown format is ignored', () async {
+      final n = notifier(server());
+      await n.loadPlan();
+      n.setFormat('square');
+      expect(n.format, 'wide');
+    });
+
+    test('changing the format makes the preview out of date', () async {
+      final n = notifier(server());
+      await n.loadPlan();
+      await n.preview();
+      expect(n.previewOutOfDate, isFalse);
+
+      n.setFormat('mobile');
+      expect(n.previewOutOfDate, isTrue);
+      expect(n.previewSettings!.format, 'wide',
+          reason: 'the shown preview keeps its own format');
+      n.setFormat('wide');
+      expect(n.previewOutOfDate, isFalse);
+
+      n.setFormat('mobile');
+      await n.preview();
+      expect(n.previewOutOfDate, isFalse);
+    });
+
+    test('a plan without formats offers none and sends none', () async {
+      final n = notifier(server(older: true));
+      await n.loadPlan();
+      expect(n.canChooseFormat, isFalse);
+      n.setFormat('mobile');
+      expect(n.format, 'wide');
+
+      await n.preview();
+      expect(n.previewSettings!.format, 'wide');
+      await n.loadPlan();
+      await n.submit();
+      expect(sent.where((r) => r.method == 'POST'), hasLength(4));
+      for (final r in sent.where((r) => r.method == 'POST')) {
+        expect(body(r).containsKey('format'), isFalse, reason: '${r.url}');
+      }
     });
   });
 }

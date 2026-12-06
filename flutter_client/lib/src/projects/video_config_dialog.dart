@@ -9,7 +9,9 @@
 /// the length it gives (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D12). With
 /// Overview and "Selection only", under the cameras, the framing (Selection
 /// or Whole trip) and the faded rest of the trip
-/// (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, D9).
+/// (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, D9). Under the resolution, Wide
+/// or Mobile when the server makes both (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md,
+/// D7).
 ///
 /// Pops itself when the job has started (handing the id to [onStarted]) or
 /// when the user declines consent, unless a selection can still be made
@@ -28,6 +30,9 @@ import 'video_consent_dialog.dart';
 import 'video_job_notifier.dart';
 import 'video_preview_image.dart';
 import 'video_selection.dart';
+
+/// The tallest a Mobile preview is drawn (MOBILE_VIDEO_FORMAT_PLAN D5).
+const _kPortraitPreviewMaxHeight = 360.0;
 
 class VideoConfigDialog extends StatefulWidget {
   final ProjectRef projectRef;
@@ -343,6 +348,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           Text('1080p is available on paid plans.',
               style: theme.textTheme.bodySmall),
         ],
+        if (_n.canChooseFormat) _format(context),
         const SizedBox(height: 16),
         Text('Camera', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
@@ -467,8 +473,8 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
         ],
         if (bytes != null) ...[
           const SizedBox(height: 8),
-          AspectRatio(
-            aspectRatio: 16 / 9,
+          _previewBox(
+            portrait: _n.previewSettings?.format == 'mobile',
             child: ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: ColoredBox(
@@ -484,6 +490,47 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
                   : 'Low-resolution preview',
               style: theme.textTheme.bodySmall),
         ],
+      ],
+    );
+  }
+
+  /// The preview's box, in the shape of the format the shown preview was
+  /// made in, not the one selected, so an out-of-date preview keeps its own
+  /// shape (MOBILE_VIDEO_FORMAT_PLAN D5, review R1-4). A portrait box is at
+  /// most [_kPortraitPreviewMaxHeight] tall, centred, so it doesn't push the
+  /// rest of the dialog off a phone screen.
+  Widget _previewBox({required bool portrait, required Widget child}) {
+    if (!portrait) return AspectRatio(aspectRatio: 16 / 9, child: child);
+    return Center(
+      child: ConstrainedBox(
+        constraints:
+            const BoxConstraints(maxHeight: _kPortraitPreviewMaxHeight),
+        child: AspectRatio(aspectRatio: 9 / 16, child: child),
+      ),
+    );
+  }
+
+  /// Wide (16:9) or Mobile (9:16), at the resolution chosen above
+  /// (MOBILE_VIDEO_FORMAT_PLAN D7). Shown only to a server that makes Mobile
+  /// videos (D1).
+  Widget _format(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 16),
+        Text('Format', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'wide', label: Text('Wide')),
+            ButtonSegment(value: 'mobile', label: Text('Mobile')),
+          ],
+          selected: {_n.format},
+          showSelectedIcon: false,
+          onSelectionChanged: (s) => _n.setFormat(s.first),
+        ),
       ],
     );
   }
