@@ -84,8 +84,12 @@ the earlier review.
     unreject (`rejected: false`, which leaves the row unticked unless the
     request ticks it). The PATCH branch that writes no `selected` sets it
     too, so an unreject is covered.
-  - **Bulk `all` and `failed`, true** on the rows they tick: the person
-    ticked rows the matcher left unticked.
+  - **Bulk `all`, true** on the rows it ticks: the person ticked rows the
+    matcher left unticked.
+  - **Bulk `failed` leaves it alone.** "Retry failed" moves failed rows
+    back to `proposed`, but they are still ticked from before the apply
+    (the apply never unticks), so it changes no tick and each row keeps the
+    origin it had (review U1-R1-1).
   - **Bulk `none`, true** on every `proposed` row of the scan, ticked or
     not: after "Clear selection" nothing should come back ticked by itself.
     Its `update` widens from `selected == True` to every `proposed` row; the
@@ -230,17 +234,18 @@ delivery does not wait on it.
   4. Add `selected_by_person` the same way, and set it exactly as D2's
      list says: true in every PATCH that changes a row (tick, untick, pick,
      reject, unreject); in the bulk select route
-     (`select_photo_upgrade_suggestions`, l. 735–770), true for `all`,
-     `failed` and `none` (widen `none` to every `proposed` row), false for
-     `confident`.
+     (`select_photo_upgrade_suggestions`, l. 735–770), true for `all` and
+     `none` (widen `none` to every `proposed` row), false for `confident`,
+     untouched by `failed`.
   5. Tests:
      - A PATCH with a new `asset_id` sets `chosen`. A tick, a reject, an
        unreject, or choosing back the same rejected asset does not set it on
        a row that was not chosen.
      - A PATCH tick, untick, pick, reject and unreject each set
-       `selected_by_person`. Bulk `all`, `failed` and `none` set it on the
-       rows D2 names; `confident` clears it on the rows it ticks and leaves
-       a hand-ticked low row's flag alone.
+       `selected_by_person`. Bulk `all` and `none` set it on the rows D2
+       names; `confident` clears it on the rows it ticks and leaves a
+       hand-ticked low row's flag alone; `failed` leaves each row's flag as
+       it was.
      - The migration adds both columns with a false default to existing rows,
        and the downgrade removes them.
      - A new row defaults to false on both.

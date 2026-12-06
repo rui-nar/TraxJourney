@@ -77,3 +77,18 @@ require.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan amended: every PATCH that changes a row sets the flag, reject and unreject included; C2 uses the same tick rule; test added)
+
+## Unit review — U1 — 2026-12-06, reviewed at c08d0376 (df849a1a..c08d0376)
+
+DELIVERY.md §5 point 3: U1 adds a migration and changes stored data.
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+Floor F3 with a plausible trigger, so D3 decides it. No envelope questions.
+
+### U1-R1-1 — Bulk "Retry failed" stamps selected_by_person on ticks it never changed
+- Trigger: a person applies while Immich fails on and off, so default-ticked confident rows end `failed`; they press "Retry failed", then rescan, and the rescan proposes the same asset as `low` → the row arrives ticked because it is `selected_by_person`, and Apply replaces the trip photo with a frame the matcher is unsure of.
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3, floor F3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
