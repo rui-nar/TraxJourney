@@ -74,6 +74,17 @@ the earlier review.
   *Ruled out:* inferring a pick from `confidence == high` and the alternatives
   list. A confident match the matcher made and one the person chose look the
   same.
+  The same goes for ticks. Add `photoupgradesuggestion.selected_by_person`
+  (boolean, not null, server default false). Every API write of `selected`
+  sets it to true on the rows it writes: the PATCH (a tick, an untick, or the
+  `selected` a pick or unreject sets), and the bulk select for every `which`
+  (`all`, `confident`, `none`, `failed`). The scan's own default never sets
+  it. A carried tick keeps it (D3), so the origin of a tick survives any
+  number of rescans.
+  *Ruled out:* inferring the person's tick from `selected != (confidence ==
+  'high')`. Confidence changes between scans with which album photos were
+  read, so a carried untick on a row rescanned as `low` looks like the
+  default, and a third scan that rates it `high` ticks it again (review R2-1).
 - **D3 — The carry rules.** For each trip photo of the new scan (photo key
   `kind:id:uuid`), the earlier row is the photo's row in the newest earlier
   scan that has one. Order by `created_at`, then `id`, as in
@@ -98,16 +109,14 @@ the earlier review.
   - **C3, the same match.** If the earlier row is not chosen and the new
     match proposes the same A, the new row keeps the person's tick, so an
     untick or a tick survives. Its score and confidence are the new scan's.
-  - **Whose tick it is.** Nothing records a tick, so it is read from the row:
-    a non-chosen row's `selected` is the person's only when it differs from
-    the matcher's default for that row, `selected != (confidence == 'high')`
-    (#33 D2: confident rows are ticked by default, rows to check are not).
-    A tick that matches the default is the matcher's, and the new row takes
-    the new scan's default instead. Otherwise an untouched high row that the
-    rescan rates `low` would arrive ticked, and Apply takes every ticked row
-    whatever its confidence (review R1-2). The one case this misreads is a
-    person who unticks and re-ticks a row: that is the default again, and is
-    treated as such.
+  - **Whose tick it is.** The earlier row's `selected` is the person's when
+    the row is `chosen` or `selected_by_person` (D2). Then the new row takes
+    that `selected` and `selected_by_person = true`. Otherwise the tick was
+    the matcher's default (#33 D2: confident rows are ticked, rows to check
+    are not), and the new row takes the new scan's default with
+    `selected_by_person = false`. Without this, an untouched high row that
+    the rescan rates `low` would arrive ticked, and Apply takes every ticked
+    row whatever its confidence (review R1-2).
   - Otherwise the new scan's own result stands. That covers A missing from
     the album, A read but no longer the best match, and the matcher
     proposing another asset while A was read.
@@ -146,11 +155,14 @@ and D5 handles that race as `still` does.
 
 ## Boundaries crossed
 
-- **Schema:** one additive Alembic migration. `photoupgradesuggestion.chosen`
-  is a boolean, not null, with server default false. Existing rows read as
-  not chosen, so a pick made before the deploy carries only as C3 or C2 (its
-  `selected` survives when the rescan proposes the same asset). The downgrade
-  drops the column.
+- **Schema:** one additive Alembic migration adding two columns to
+  `photoupgradesuggestion`: `chosen` and `selected_by_person`, booleans, not
+  null, server default false. Existing rows read as neither chosen nor
+  ticked by the person, so a pick or tick made before the deploy is treated
+  as the matcher's: a rescan proposing the same asset gives it the new
+  scan's default tick, and a pick whose asset the matcher does not propose
+  again is not carried. That is no worse than today, where a rescan drops
+  every pick and tick. The downgrade drops both columns.
 - **API contract:** none. `chosen` is not exposed.
 - **Stored data:** none rewritten.
 - **Export format:** none. Scans are not exported.
@@ -177,7 +189,7 @@ delivery does not wait on it.
 
 #### U1 — Record picks
 
-- **Goal:** a suggestion row records whether its asset was chosen by the
+- **Goal:** a suggestion row records whether its asset, and its tick, were chosen by the
   person.
 - **Scope:**
   - `models/project_db.py`
@@ -200,13 +212,20 @@ delivery does not wait on it.
   3. In the PATCH, when `body.asset_id` changes the row's asset (the first
      branch, including the applied-row D5 case), add `chosen=True` to
      `values`. No other branch changes it.
-  4. Tests:
+  4. Add `selected_by_person` the same way (D2). Set it to true wherever
+     the PATCH writes `selected` into `values`, and in every branch of the
+     bulk select route (`select_photo_upgrade_suggestions`, l. 735–770) on
+     the rows its `update` writes.
+  5. Tests:
      - A PATCH with a new `asset_id` sets `chosen`. A tick, a reject, an
        unreject, or choosing back the same rejected asset does not set it on
        a row that was not chosen.
-     - The migration adds the column with a false default to existing rows,
-       and the downgrade removes it.
-     - A new row defaults to false.
+     - A PATCH tick and untick set `selected_by_person`; a reject alone does
+       not. Each bulk `which` sets it on the rows it changes and leaves other
+       rows of the scan alone.
+     - The migration adds both columns with a false default to existing rows,
+       and the downgrade removes them.
+     - A new row defaults to false on both.
 - **Acceptance:**
   - `uv run python -m pytest tests/test_photo_upgrade_api.py tests/test_photo_upgrade_tables.py -q`
     passes.
@@ -268,6 +287,9 @@ delivery does not wait on it.
        never touched, that the rescan proposes again as `low` arrives
        unticked; an earlier low row, unticked by default, that the rescan
        rates high arrives ticked (R1-2).
+     - **An untick across three scans:** the person unticks a high row;
+       scan 2 rates it `low`, scan 3 `high`. It is unticked after both, and
+       `selected_by_person` stays true (R2-1).
      - **No carry:** an earlier proposal whose asset was read and not proposed
        again gives way to the new match.
      - The newest earlier scan decides when two earlier scans disagree.
@@ -294,7 +316,7 @@ delivery does not wait on it.
 - A trip photo whose earlier match is an album photo the new scan could not
   read keeps that match instead of showing "No match".
 - Rejections behave exactly as before.
-- `photoupgradesuggestion.chosen` exists, set only by a pick, with a single
+- `photoupgradesuggestion.chosen` and `selected_by_person` exist, set only by a pick and by the person's ticks, with a single
   Alembic head.
 - Tests above added and passing; full suite and CI green; graphify updated
   after merge.
