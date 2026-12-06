@@ -172,4 +172,27 @@ than stopping to ask.
 - Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/shared, confidence=verified (traced)
 - Evidence: matching.py returns NO_MATCH with no asset for a unit with no pick; matching rule 5 counts a frame just over MAX_SCORE as a rival.
 - Decision: Fix now (D3, floor F3). Fix: drop the rival detection; a C2 carry whose tick was not the person's is always `low`, unticked.
+- Outcome: fixed in 3716feba; widened, see I4-1
+
+## Integrated review — round 4 — 2026-12-06, reviewed at 3716feba (fixes since 7f92a0ad)
+
+Past REVIEW.md §6's 3-round cap, under the owner's silent-run delegation of
+2026-12-06 (flagged in the final report). Triage approved by the orchestrator.
+Floor F3 with a plausible trigger: Fix now by D3. No envelope questions.
+
+| id | title | decision | rule | reason |
+|---|---|---|---|---|
+| I4-1 | A person's untick keeps a stale `high`, which "Select all confident" re-ticks | Fix now | D3 (F3) | silent-wrong, plausible; the person's-tick branch I3-1 left alone |
+| I4-2 | The I3-1 test does not assert the near-twin goes unnamed | Reject | D11 | theoretical, maintainability |
+
+### I4-1 — An unread carry the person unticked keeps its stale `high`, so "Select all confident" re-ticks it as the matcher's default
+- Trigger: a person unticks a confident A (scan 1 could not read twin B), rescans while Immich fails on and off (A unread, B read), presses "Select all confident" → A is ticked as a confident default and Apply replaces the photo with a frame the matcher would rate `low` had it read both.
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified (traced)
+- Decision: Fix now (D3, floor F3). Fix: C2 always carries `low`; only the person's `selected` is kept (plan D3 C2 amended; orchestrator default, owner to confirm).
 - Outcome: open
+
+### I4-2 — The new I3-1 test never asserts that the near-twin is unnamed by the match
+- Trigger: theoretical — a later change to hashing or MAX_SCORE makes the near-twin score under MAX_SCORE and the test silently repeats the I1-1 case.
+- Scores: trigger=theoretical, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=inferred
+- Decision: Reject (D11).
+- Outcome: rejected

@@ -122,19 +122,16 @@ the earlier review.
     Whatever the matcher found is replaced, and its proposal stays among the
     alternatives.
   - **C2, unread.** If the earlier row is not chosen and A is listed in the
-    new scan but `fetch_failed`, the new row becomes `proposed` with A, the
-    earlier confidence and the earlier `selected`. The matcher could not
-    judge A this time, so the last judgement that could stands. This is what
-    ends loss 1. The tick follows "whose tick it is" below, like C3: the
-    earlier `selected` when it was the person's, else the default for the
-    carried confidence (review R3-2), with one change: when the tick was
-    not the person's, A is carried as `low` and unticked. The earlier
-    confidence was made by a scan that may not have read A's rivals, and the
-    new scan cannot tell whether it read one (a rival over MAX_SCORE leaves
-    no trace in the match result), so a default tick never survives an
-    unread rescan. The row keeps A, which still ends loss 1; a proposal the
-    new match made comes first among the alternatives (integrated reviews
-    I1-1, I2-1, I3-1; orchestrator default, owner to confirm).
+    new scan but `fetch_failed`, the new row becomes `proposed` with A,
+    confidence `low`. This is what ends loss 1: the row keeps A instead of
+    "No match". The confidence is always `low` because the earlier one was
+    made by a scan that may not have read A's rivals, and the new scan cannot
+    tell whether it read one (a rival over MAX_SCORE leaves no trace in the
+    match result); a carried `high` would also feed "Select all confident".
+    The tick follows "whose tick it is" below: the earlier `selected` when it
+    was the person's, else unticked (the default for `low`). A proposal the
+    new match made comes first among the alternatives (reviews R3-2, I1-1,
+    I2-1, I3-1, I4-1; orchestrator default, owner to confirm).
   - **C3, the same match.** If the earlier row is not chosen and the new
     match proposes the same A, the new row keeps the person's tick, so an
     untick or a tick survives. Its score and confidence are the new scan's.
@@ -307,8 +304,9 @@ delivery does not wait on it.
        carried. Neither is a pick whose pair was rejected on a later scan.
      - **C2:** an earlier proposal whose asset is unread in the new scan is
        carried, with its earlier tick. This is the #657 scenario: the new row
-       would otherwise be "No match". When the tick was the matcher's, A is carried
-       `low` and unticked, whatever the new scan read (I1-1, I2-1, I3-1).
+       would otherwise be "No match". A is carried `low`, whatever the new scan read;
+       the person's tick or untick is kept, a default tick is not (I1-1 to
+       I4-1).
      - **C1 after a rejection:** the person rejects A′, picks B with "Choose
        another" on that row, and rescans; the matcher finds nothing but A′.
        The new row is B, `proposed`, `chosen`, not "You turned this one
