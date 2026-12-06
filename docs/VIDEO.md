@@ -131,6 +131,64 @@ The bench and `python -m src.video` take `--framing trip` and
 API does). The CLI also takes `--trip-bounds W,S,E,N`, for testing, and prints
 the box it frames and the number of faded legs after the clips.
 
+## Formats: Wide and Mobile
+
+(docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, #621.) A request carries a `format`:
+
+| Format | Shape | Free (720) | Paid (1080) |
+|---|---|---|---|
+| `wide` (default) | 16:9 landscape | 1280×720 | 1920×1080 |
+| `mobile` | 9:16 portrait, for phones and vertical feeds | 720×1280 | 1080×1920 |
+
+- **`height` stays the quality tier**, 720 or 1080, and is the frame's
+  **short side** in both formats. `frame_size(height, format)` (`api/video.py`)
+  derives the frame, so the 1080p paywall, the plan's `resolutions` and the
+  `max_video_height` limit apply to Mobile exactly as to Wide: Mobile at 1080
+  is refused on the free plan like Wide at 1080 (D1).
+- **Stored request.** `request_json` keeps the real `width` and `height` in
+  pixels. It gains `"format": "mobile"` for a Mobile job only, so a Wide job
+  stores what it always did. Everything below the API reads the frame, not the
+  format: a portrait frame is one where `width < height`. A row without
+  `format` is Wide (D2). No migration.
+- **Plan response.** `VideoPlanOut.formats` is `["wide", "mobile"]`. The client
+  shows the Format control only when the plan lists `"mobile"`, so a new client
+  talking to an older server never offers a format the server would ignore.
+- **Overlay sizes follow the short side** (D3). Line widths, marker, margins
+  and HUD fonts come from `min(width, height)`, so a 720×1280 frame is drawn at
+  the same visual size as 1280×720, and Wide output is unchanged. Every line of
+  the title and end cards is fitted to 0.85 of the width (D4).
+- **Portrait safe area** (D4). Vertical feeds draw their own UI over a video, so
+  in a portrait frame the HUD and the cards (`Overlay.content_rect`) keep out of
+  the top 10 % and the bottom 20 % of the height, and the bottom-right panel
+  out of the right 12 % of the width. Wide frames have none. Only
+  TraxJourney's overlays are kept clear: the route and the marker may pass
+  under the feed's UI. The overview camera's corner search uses the same
+  rectangles.
+- **The camera stays inside the world** (D6). Only longitude wraps, so a tall
+  frame fitting a long east–west span would show black above and below the
+  map. For portrait frames, `_keep_in_world` keeps the view's centre within
+  half a frame of the top and bottom edges, and the follow and fixed modes
+  also never zoom out past the point where the frame is as tall as the world.
+  The overview camera's held shot gets the centre clamp only, so it still shows
+  the whole route, so a trip wider than about 172° of longitude (the overview
+  fits it to 0.85 of the width, and a 9:16 frame is then taller than the
+  world) keeps black bands at the top and bottom. The zoom floor would only
+  hide part of the route from about 202.5°, which is why the overview doesn't
+  get it. Wide
+  frames are not clamped.
+- **Preview.** `preview_size` gives `(320, 180)` for a Wide video and
+  `(180, 320)` for a Mobile one. The zoom offset is `log2(width / preview
+  width)`, 4× in both (1280/320, 720/180), so the preview shows the video's
+  area (D5). The dialog's preview box takes the shape of the preview it shows,
+  not of the format now selected.
+- **Budgets.** A Mobile frame has the same pixel count as its Wide twin and tile
+  planning is area-based, so the memory and render-time budgets are unchanged
+  (D8).
+
+The bench and `python -m src.video` take `--format wide|mobile` (default
+`wide`); `--height` is the tier, so `--height 1080 --format mobile` renders
+1080×1920.
+
 ## Camera (`src/video/camera.py`)
 
 `camera_path(timeline, fps, size, mode)` offers four camera values
@@ -272,7 +330,8 @@ a track in Fiji) is animated, framed and drawn along its short way.
   (`_panel`) are rounded rectangles drawn the same way, at 4× and scaled down.
 - **HUD** (clips only). The date ticker is top left, the speed badge bottom
   left, and the per-mode distance counters bottom right, in the order the
-  modes first appear in the trip.
+  modes first appear in the trip. In a Mobile frame the panels sit inside the
+  portrait safe area (see [Formats](#formats-wide-and-mobile)).
 - **Cards.** The title card shows the trip name, date range and total
   distance, and fades out over its last 0.5 s. The end card shows per-mode
   totals and fades in over 0.5 s. Text falls back to the emoji face, as the
@@ -308,6 +367,10 @@ ffmpeg 7.1) under Docker Desktop, 10 CPUs, with `--memory 896m` (the
   cores than this one, expect a slower render.
 - **Mapbox cost.** 1479 tiles for one 60 s trip is the real per-render
   Mapbox cost; `MAX_TILES` bounds it.
+- **Portrait twin.** `test_benchmark_1080p_portrait_60s` renders the same trip
+  at 1080×1920 (Mobile), gated by `VIDEO_BENCH=1` like the original and held
+  to the same gates, since the frame has the same pixel count (D8). The
+  one-frame memory test has a 1080×1920 twin too.
 
 ## Stage timings
 
@@ -354,9 +417,9 @@ summary line, without going through a job row, quota or the queue:
 
 ```
 python -m src.video.bench --project "Tour de France" --owner 3 \
-    --length 90 --height 1080 [--camera variable] [--preview] [--crf 20] \
-    [--tune animation] [--dump-frames 450,1350,2250] [--out DIR] \
-    [--profile FILE]
+    --length 90 --height 1080 [--format mobile] [--camera variable] \
+    [--preview] [--crf 20] [--tune animation] \
+    [--dump-frames 450,1350,2250] [--out DIR] [--profile FILE]
 ```
 
 - `--camera` is passed to the renderer as-is: `variable` (default),
