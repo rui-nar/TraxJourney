@@ -246,7 +246,10 @@ def _resolve_route_job(
             # guarantees sweep_stale_resolver_segments terminates: a segment it
             # queues leaves the stale set on the first attempt whatever comes
             # back. A verdict left unstamped is one the sweep never selected.
-            if strategy in RAIL_RESOLVER_STRATEGIES:
+            # Trains only: ferry and bus share the bare "straight" with rail
+            # when they straight-line (the route corpus keys on that name), and
+            # the rail resolver drew none of theirs.
+            if seg.segment_type == "train" and strategy in RAIL_RESOLVER_STRATEGIES:
                 fields["route_resolver_version"] = RESOLVER_VERSION
             if not degraded and not seg.route_hafas_failed:
                 # Only a resolve that produced a *real* route restarts the

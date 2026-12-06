@@ -771,6 +771,31 @@ class TestStaleSweepLeavesMotisGeometryAlone:
         assert seg["route_strategy"] == "motis_trip"
         assert "route_resolver_version" not in seg or             seg["route_resolver_version"] == 0,             "a MOTIS verdict must not carry the rail resolver's generation"
 
+    def test_a_straight_lined_ferry_is_not_stamped_with_the_rail_version(
+            self, stale_env, monkeypatch):
+        """Ferry and bus straight-line under the bare name "straight" — the
+        route corpus keys on it — which is also a rail strategy. Only a train
+        can carry the rail resolver's generation."""
+        import api.segments as segments_mod
+
+        started_at = "2026-12-06T10:00:00+00:00"
+        engine, user_id, _project_id = stale_env(_stale_segment(
+            segment_type="boat", route_mode="ferry",
+            route_status="pending", route_started_at=started_at))
+        monkeypatch.setattr(segments_mod, "bust_geo_cache", lambda *a, **k: None)
+        monkeypatch.setattr(segments_mod, "warm_geo_cache", lambda *a, **k: None)
+        monkeypatch.setattr(segments_mod, "warm_meta_cache", lambda *a, **k: None)
+        monkeypatch.setattr(
+            segments_mod, "_compute_segment_geometry",
+            lambda seg, _p: ([[0.0, 0.0], [1.0, 1.0]], 2, True, "straight"))
+
+        segments_mod._resolve_route_job(user_id, "Trip", "seg-1", {}, started_at)
+
+        seg = _seg_json(engine, "seg-1")
+        assert seg["route_status"] == "resolved"
+        assert seg["route_strategy"] == "straight"
+        assert seg.get("route_resolver_version", 0) == 0
+
     def test_the_strategy_set_matches_what_the_resolver_can_emit(self):
         from src.jobs.route_jobs import RAIL_RESOLVER_STRATEGIES
 
