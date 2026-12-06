@@ -8,7 +8,7 @@
 /// prompting someone to verify an address they don't have is nonsense.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../api/client.dart' show apiErrorMessage;

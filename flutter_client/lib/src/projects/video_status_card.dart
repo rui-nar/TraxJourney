@@ -17,7 +17,7 @@ import 'dart:convert';
 import 'dart:typed_data' show Uint8List;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/client.dart';
@@ -136,6 +136,21 @@ class VideoStatusNotifier extends ChangeNotifier {
     } catch (_) {
       await _clearPendingJob();
     }
+  }
+
+  /// Follows a rename of [from] to [to] (docs/plans/TRIP_RENAME_FOLLOW_PLAN.md,
+  /// D4): the server addresses the job by trip name, so the tracked and the
+  /// persisted job move to [to]. A job of another trip is left alone.
+  Future<void> retarget(ProjectRef from, ProjectRef to) async {
+    final ref = _ref;
+    if (ref != null && ref.name == from.name && ref.ownerId == from.ownerId) {
+      _ref = to;
+    }
+    final pending = await _readPendingJob();
+    if (pending == null) return;
+    final (pendingRef, jobId) = pending;
+    if (pendingRef.name != from.name || pendingRef.ownerId != from.ownerId) return;
+    await _savePendingJob(to, jobId);
   }
 
   void _schedulePoll() {

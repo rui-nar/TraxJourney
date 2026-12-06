@@ -30,7 +30,7 @@ class SharedMemoryService {
       '/api/share/$shareToken/memories/$memoryId/comments',
       {
         'text': text,
-        if (parentCommentId != null) 'parent_comment_id': parentCommentId,
+        'parent_comment_id': ?parentCommentId,
       },
     );
   }

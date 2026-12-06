@@ -7,7 +7,7 @@
 // evaluated lazily on first use — read that self-written param as "the user
 // arrived with an explicit viewport" and skipped the fit entirely.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -50,7 +50,7 @@ Widget _panel(ProjectNotifier notifier, AnimatedMapController controller,
       home: Scaffold(
         body: ListenableBuilder(
           listenable: notifier,
-          builder: (_, __) => MapPanel(
+          builder: (_, _) => MapPanel(
             notifier: notifier,
             mapController: controller,
             basemapUrl: 'https://example.invalid/{z}/{x}/{y}.png',

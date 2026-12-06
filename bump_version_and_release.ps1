@@ -4,6 +4,8 @@
     Bump the minor version, commit, tag, and create a GitHub release.
 
 .DESCRIPTION
+    0. Refuses to run (unless -DryRun) when the checkout is not main or differs
+       from origin/main.
     1. Reads the current version from flutter_client/pubspec.yaml (e.g. 0.18.0+1).
     2. Increments the minor component and resets patch to 0 (e.g. 0.19.0+1).
     3. Updates pubspec.yaml.
@@ -44,6 +46,27 @@ function Die([string]$msg) {
 function Step([string]$msg) {
     Write-Host ""
     Write-Host ">> $msg" -ForegroundColor Cyan
+}
+
+# -- 0. Release only from an up-to-date main -----------------------------------
+# The script commits, tags and pushes whatever is checked out. v0.54.0 was cut
+# from a feature branch left checked out in the shared checkout: its tag, notes
+# and Docker images carried unmerged code and had to be deleted and redone.
+# -DryRun changes nothing, so it may still preview from anywhere.
+if (-not $DryRun) {
+    Step "Checking that this is an up-to-date main"
+    $branch = git branch --show-current
+    if ($branch -ne "main") {
+        $where = if ($branch) { "branch '$branch'" } else { "a detached HEAD" }
+        Die "Releases are cut from main, but $where is checked out. Run 'git switch main; git pull' and retry. Nothing was done."
+    }
+    git fetch origin main 2>$null
+    if ($LASTEXITCODE -ne 0) { Die "git fetch origin main failed, so main could not be checked against origin. Nothing was done." }
+    $localHead  = git rev-parse HEAD
+    $remoteHead = git rev-parse origin/main
+    if ($localHead -ne $remoteHead) {
+        Die "Local main ($($localHead.Substring(0, 8))) is not origin/main ($($remoteHead.Substring(0, 8))). Pull, or land local commits through a PR, and retry. Nothing was done."
+    }
 }
 
 # -- 1. Read and parse current version -----------------------------------------

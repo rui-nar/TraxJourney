@@ -528,6 +528,20 @@ def test_two_second_render_has_60_frames(tmp_path):
 
 
 @needs_ffmpeg
+def test_a_portrait_render_is_a_portrait_video(tmp_path):
+    """The renderer keys on the frame (MOBILE_VIDEO_FORMAT_PLAN D2): 180×320,
+    the portrait twin of SMALL, comes out 180×320."""
+    portrait = (SMALL[1], SMALL[0])
+    tl = timeline30()
+    out = render_timeline(tl, portrait, tmp_path / "video.mp4", title="Trip",
+                          tile_fetcher=fake_tile, frame_range=follow_window(tl))
+    stream = ffprobe(out)["streams"][0]
+    assert int(stream["nb_read_frames"]) == 60
+    assert (stream["codec_name"], stream["pix_fmt"]) == ("h264", "yuv420p")
+    assert (stream["width"], stream["height"]) == portrait
+
+
+@needs_ffmpeg
 def test_mp4_is_faststart(tmp_path):
     """+faststart: the moov atom precedes the media data, so the download
     URL streams."""
@@ -866,6 +880,93 @@ def test_render_video_for_a_deleted_trip(db, tmp_path):
                      progress=lambda f, s: None, tile_fetcher=fake_tile)
 
 
+# ── lengths, pacing and selection (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md) ──
+
+def _capture_render_timeline(monkeypatch):
+    """Replace render_timeline: record what render_video hands it."""
+    seen = []
+
+    def fake(timeline, size, out_path, **kw):
+        seen.append(dict(timeline=timeline, size=size, **kw))
+        return out_path
+    monkeypatch.setattr(renderer, "render_timeline", fake)
+    return seen
+
+
+def _render_request(db, tmp_path, request):
+    render_video(job_id=7, user_info_id=db["owner"], project_id=db["trip"],
+                 request=request, out_path=tmp_path / "video.mp4", geometry=None,
+                 progress=lambda f, s: None, tile_fetcher=fake_tile)
+
+
+def test_a_row_without_pacing_renders_as_before(db, tmp_path, monkeypatch):
+    """A row stored before the options existed: fit pacing, the full trip,
+    the timeline timeline_for_project gave, and today's 3,000 tiles."""
+    from src.video.timeline import timeline_for_project
+    seen = _capture_render_timeline(monkeypatch)
+    _render_request(db, tmp_path, {"length_s": 30, "height": 180, "width": 320})
+    [call] = seen
+    before = timeline_for_project(renderer._load_project(db["trip"], db["owner"]), 30.0)
+    assert call["max_tiles"] == 3000 and call["camera"] == "variable"
+    assert call["timeline"].total_s == 30.0
+    assert [call["timeline"].sample(n / 30) for n in range(900)] == \
+        [before.sample(n / 30) for n in range(900)]
+
+
+def test_render_video_reads_the_options_and_gives_the_length_its_tile_budget(
+        db, tmp_path, monkeypatch):
+    """A real-time selection of 17 days at 10 s a day (the ride's day and 16
+    rest days): 175.5 s, the budget of a 175.5 s video (D13)."""
+    from src.video.camera import max_tiles_for
+    seen = _capture_render_timeline(monkeypatch)
+    with Session(db_module.engine) as sess:            # the rest days are in the trip
+        proj = sess.get(DBProject, db["trip"])
+        proj.trip_end = "2026-05-31"
+        sess.add(proj); sess.commit()
+    days = [date.fromordinal(date(2026, 5, 1).toordinal() + k).isoformat() for k in range(17)]
+    _render_request(db, tmp_path, {"length_s": 175.5, "pacing": "per_day",
+                                   "seconds_per_day": 10.0, "days": days,
+                                   "height": 180, "width": 320})
+    [call] = seen
+    tl = call["timeline"]
+    assert tl.total_s == 175.5
+    assert call["max_tiles"] == max_tiles_for(175.5) == 5850
+    assert tl.sample(tl.title_s + 10.5).idle          # 2 May, a rest day
+    assert tl.sample(tl.title_s + 10.5).date == date(2026, 5, 2)
+
+
+@functools.lru_cache(maxsize=None)
+def timeline180():
+    return build_timeline(build_legs(paris_lyon()), 180.0)
+
+
+def test_a_preview_of_a_180_s_video_has_720_frames():
+    """D11: a preview draws at most the video's first 90 s — 720 frames at
+    8 fps — each the video's own shot and state at that time."""
+    tl = timeline180()
+    shots = camera_path(tl, 30, (1280, 720))
+    p_shots, p_states = renderer.preview_frames(tl, shots, (1280, 720))
+    assert renderer.preview_frame_count(tl) == len(p_shots) == len(p_states) == 720
+    # The last one is the video's frame nearest 719 / 8 s, just under 90 s.
+    assert p_states[-1] == tl.sample(round(719 * 30 / 8) / 30)
+    assert 89.8 < p_states[-1].t < 90
+    # A 60 s video's preview is whole, as before.
+    assert renderer.preview_frame_count(timeline30()) == 240
+
+
+def test_a_long_videos_preview_keeps_a_90_s_previews_tile_budget(monkeypatch):
+    budgets = []
+    real = renderer.plan_bands
+
+    def spy(shots, size, max_tiles):
+        budgets.append(max_tiles)
+        return real(shots, size, max_tiles)
+    monkeypatch.setattr(renderer, "plan_bands", spy)
+    renderer._preview_frame_renderer(timeline180(), (1280, 720), "variable", "T", fake_tile)
+    FrameRenderer(timeline180(), SMALL, "T", tile_fetcher=fake_tile)
+    assert budgets == [3000, 6000]
+
+
 # ── benchmark (manual) ───────────────────────────────────────────────────────
 
 @functools.lru_cache(maxsize=None)
@@ -913,12 +1014,40 @@ def _benchmark_trip() -> Project:
     return Project(name="Two weeks in France & Italy", items=items, activities=activities)
 
 
-def _peak_rss_mb():
-    """Peak RSS of this process and of the largest child (ffmpeg), in MB."""
+def _bench_render(size, out_path, camera=None):
+    """Render the benchmark trip and measure it. Runs in a fresh spawned
+    process (see ``_bench_in_fresh_process``), so ``ru_maxrss`` is this
+    render's own peak. Returns ms/frame, frames, plan stats, MP4 size, and the
+    peak RSS in MB of this process and of the largest child (ffmpeg). *camera*
+    None leaves the renderer's default mode."""
     import resource
-    own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    child = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
-    return own, child
+    mode = {} if camera is None else {"camera": camera}
+    tl = build_timeline(build_legs(_benchmark_trip()), 60.0)
+    start = time.perf_counter()
+    out = render_timeline(tl, size, Path(out_path),
+                          title="Two weeks in France & Italy", tile_fetcher=_retina_tile,
+                          **mode)
+    elapsed = time.perf_counter() - start
+    shots = camera_path(tl, 30, size, *mode.values())
+    frames = len(shots)
+    plan = plan_bands(shots, size)
+    return {
+        "frames": frames, "ms": elapsed / frames * 1000,
+        "sheets": len(plan.sheets), "tiles": plan.tiles,
+        "mp4_mb": out.stat().st_size / 1e6,
+        "own": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+        "child": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024,
+    }
+
+
+def _bench_in_fresh_process(size, out_path, camera=None):
+    """``ru_maxrss`` is cumulative per process, so each benchmark renders in
+    its own spawned process: its figure no longer depends on test order."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=1,
+                             mp_context=multiprocessing.get_context("spawn")) as pool:
+        return pool.submit(_bench_render, size, str(out_path), camera).result()
 
 
 @pytest.mark.skipif(not os.environ.get("VIDEO_BENCH"), reason="manual benchmark: VIDEO_BENCH=1")
@@ -926,18 +1055,27 @@ def test_benchmark_1080p_60s(tmp_path):
     """A 60 s 1080p render of a two-week trip with a fake @2x tile fetcher:
     ms/frame (tile decoding included, network excluded) and peak RSS of the
     renderer and of ffmpeg. Run on Linux (resource module)."""
-    tl = build_timeline(build_legs(_benchmark_trip()), 60.0)
-    start = time.perf_counter()
-    out = render_timeline(tl, (1920, 1080), tmp_path / "video.mp4",
-                          title="Two weeks in France & Italy", tile_fetcher=_retina_tile)
-    elapsed = time.perf_counter() - start
-    frames = len(camera_path(tl, 30, (1920, 1080)))
-    ms = elapsed / frames * 1000
-    own, child = _peak_rss_mb()
-    plan = plan_bands(camera_path(tl, 30, (1920, 1080)), (1920, 1080))
-    print(f"\nBENCH 1080p 60 s: {frames} frames, {ms:.1f} ms/frame, "
-          f"{len(plan.sheets)} sheets, {plan.tiles} tiles, "
+    r = _bench_in_fresh_process((1920, 1080), tmp_path / "video.mp4")
+    ms, own, child = r["ms"], r["own"], r["child"]
+    print(f"\nBENCH 1080p 60 s: {r['frames']} frames, {ms:.1f} ms/frame, "
+          f"{r['sheets']} sheets, {r['tiles']} tiles, "
           f"peak RSS renderer {own:.0f} MB, ffmpeg {child:.0f} MB, "
-          f"MP4 {out.stat().st_size / 1e6:.1f} MB")
+          f"MP4 {r['mp4_mb']:.1f} MB")
+    assert ms <= 150
+    assert own + child <= 896
+
+
+@pytest.mark.skipif(not os.environ.get("VIDEO_BENCH"), reason="manual benchmark: VIDEO_BENCH=1")
+def test_benchmark_1080p_portrait_60s(tmp_path):
+    """The portrait twin of ``test_benchmark_1080p_60s``: the same trip and
+    tile fetcher at 1080×1920, held to the same gates (MOBILE_VIDEO_FORMAT_PLAN
+    D8). Run on Linux (resource module)."""
+    size = (1080, 1920)
+    r = _bench_in_fresh_process(size, tmp_path / "video.mp4")
+    ms, own, child = r["ms"], r["own"], r["child"]
+    print(f"\nBENCH 1080x1920 60 s: {r['frames']} frames, {ms:.1f} ms/frame, "
+          f"{r['sheets']} sheets, {r['tiles']} tiles, "
+          f"peak RSS renderer {own:.0f} MB, ffmpeg {child:.0f} MB, "
+          f"MP4 {r['mp4_mb']:.1f} MB")
     assert ms <= 150
     assert own + child <= 896

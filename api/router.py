@@ -30,6 +30,7 @@ from src.jobs.route_jobs import (
     sweep_orphaned_jobs,
     sweep_stale_resolver_segments,
     warn_stuck_route_jobs,
+    sweep_stuck_pending_segments,
 )
 from src.poster.poster_job_runner import sweep_orphaned_poster_jobs, sweep_poster_jobs
 from src.people.avatar_move import move_companion_avatars
@@ -56,6 +57,11 @@ from api.memories import router as memories_router
 from api.metrics import router as metrics_router
 from api.middleware import install_middleware, route_template
 from api.people import router as people_router
+from api.photo_upgrade import (
+    router as photo_upgrade_router,
+    scans_router as photo_upgrade_scans_router,
+    sweep_photo_upgrade_scans,
+)
 from api.polarsteps import router as polarsteps_router
 from api.poster import poster_public_router, router as poster_router
 from api.project_items import router as project_items_router
@@ -131,6 +137,19 @@ async def lifespan(_app: FastAPI):
     # Same for the key the connected-service credentials are stored under:
     # without it no Strava, Polarsteps or Immich connection can be read or saved.
     credentials_keyring()
+    # And for the HEIC decode limit: a value nobody chose would otherwise fail
+    # every HEIC upload, each as the user's fault (U9 step 1a of
+    # docs/plans/IMMICH_ALBUM_UPGRADE_PLAN.md).
+    from src.utils.photo_store import (
+        HEIF_DECODE_MEMORY_ENV, HEIF_DECODE_MEMORY_MIB_DEFAULT, HeifDecodeConfigError,
+        heif_decode_memory_mib)
+
+    try:
+        heif_decode_memory_mib()
+    except HeifDecodeConfigError as exc:
+        raise HeifDecodeConfigError(
+            f"{exc}: set {HEIF_DECODE_MEMORY_ENV}={HEIF_DECODE_MEMORY_MIB_DEFAULT}, "
+            "or unset it for that default") from None
     if not _IS_API_PROCESS:
         # A worker shares this codebase but must not own schema or schedules.
         _log.info("TRAXJOURNEY_ROLE=%s — skipping migrations, admin seed and scheduler", _ROLE)
@@ -207,6 +226,11 @@ async def lifespan(_app: FastAPI):
     # complete. Hourly, on a minute no other job uses.
     _scheduler.add_job(sweep_poster_jobs, "cron", minute=50,
                        id="poster_sweep", replace_existing=True)
+    # Immich photo-upgrade scans (issue #33, D8/D9): fail scans and stop
+    # applies whose job died unseen or never started, and delete scans after
+    # 30 days. Hourly, on a minute no other job uses.
+    _scheduler.add_job(sweep_photo_upgrade_scans, "cron", minute=25,
+                       id="photo_upgrade_sweep", replace_existing=True)
     # How old the installed local rail data is (issue #345): a gauge and a daily
     # WARNING while it is over 40 days or unreadable. Daily, an hour after the
     # monthly refresh (04:10), and once at start-up too, so the gauge exists
@@ -220,6 +244,18 @@ async def lifespan(_app: FastAPI):
     _scheduler.add_job(enqueue_rail_data_refresh, "cron", day=rail_refresh_day(),
                        hour=4, minute=10, id="rail_data_refresh",
                        replace_existing=True)
+    # And the segments no job owes at all: a resolve that marked its job done
+    # without writing a verdict (a project renamed mid-resolve), or a job row
+    # that was never created after the segment was flipped to pending. Neither
+    # is reachable by sweep_orphaned_jobs, which asks whether a *job* is owed
+    # and only at startup; this asks whether a *segment* is waiting for
+    # something that is never coming. Safe against a live API because it skips
+    # anything holding a non-terminal job row — which also means a job lost
+    # with its row still pending or running waits for the startup sweep, not
+    # this one (see STUCK_PENDING_AFTER_S). On its own minute for the same
+    # reason as above.
+    _scheduler.add_job(sweep_stuck_pending_segments, "cron", minute=30,
+                       id="stuck_pending_retry", replace_existing=True)
     # One listener covers every job — current and future — with run counts,
     # duration and a last-success timestamp (issue #125).
     _scheduler.add_listener(record_job_event, JOB_EVENT_MASK)
@@ -284,6 +320,8 @@ app.include_router(invites_router)
 app.include_router(memories_router)
 app.include_router(metrics_router)
 app.include_router(people_router)
+app.include_router(photo_upgrade_router)
+app.include_router(photo_upgrade_scans_router)
 app.include_router(polarsteps_router)
 app.include_router(poster_router)
 app.include_router(poster_public_router)

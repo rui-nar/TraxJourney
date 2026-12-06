@@ -22,7 +22,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:cryptography_plus/cryptography_plus.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../crypto/device_key_store.dart';

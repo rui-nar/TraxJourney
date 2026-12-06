@@ -9,7 +9,7 @@
 // renders full fidelity on the very first frame (decimation only ever
 // swaps in later, asynchronously — never truncates synchronously).
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';

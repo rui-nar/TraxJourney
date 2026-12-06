@@ -2,7 +2,7 @@
 // pump needed) for the frame-picker's screen-rect layout and the
 // LatLngBounds -> poster-API-bounds conversion (issue #14, unit F).
 
-import 'package:flutter/material.dart' show Size;
+import 'package:material_ui/material_ui.dart' show Size;
 import 'package:flutter_map/flutter_map.dart' show LatLngBounds;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart' show LatLng;

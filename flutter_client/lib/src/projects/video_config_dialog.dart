@@ -4,14 +4,22 @@
 /// create. Renders a [VideoRequestNotifier] and runs
 /// its consent step (D2) through [showVideoConsentDialog]. A Preview button
 /// shows a low-resolution animation of the chosen settings first
-/// (docs/plans/VIDEO_PREVIEW_PLAN.md, U4).
+/// (docs/plans/VIDEO_PREVIEW_PLAN.md, U4). Above the length, "Full trip" or
+/// "Selection only"; under it, a "Real-time" pace in seconds per day with
+/// the length it gives (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D12). With
+/// Overview and "Selection only", under the cameras, the framing (Selection
+/// or Whole trip) and the faded rest of the trip
+/// (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, D9). Under the resolution, Wide
+/// or Mobile when the server makes both (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md,
+/// D7).
 ///
 /// Pops itself when the job has started (handing the id to [onStarted]) or
-/// when the user declines consent. It can't be closed while the job is being
+/// when the user declines consent, unless a selection can still be made
+/// without it (review I1-1). It can't be closed while the job is being
 /// created: the server would make (and charge) a job nobody is shown.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/video_api.dart';
@@ -21,11 +29,19 @@ import '../core/project_ref.dart';
 import 'video_consent_dialog.dart';
 import 'video_job_notifier.dart';
 import 'video_preview_image.dart';
+import 'video_selection.dart';
+
+/// The tallest a Mobile preview is drawn (MOBILE_VIDEO_FORMAT_PLAN D5).
+const _kPortraitPreviewMaxHeight = 360.0;
 
 class VideoConfigDialog extends StatefulWidget {
   final ProjectRef projectRef;
   final List<Map<String, dynamic>> Function() activities;
   final void Function(int jobId) onStarted;
+
+  /// What the trip view had selected (see [videoSelection]); null disables
+  /// "Selection only".
+  final VideoSelection? selection;
 
   /// Injectable for tests; production uses the shared [api] singleton.
   final ApiClient? client;
@@ -41,6 +57,7 @@ class VideoConfigDialog extends StatefulWidget {
     required this.projectRef,
     required this.activities,
     required this.onStarted,
+    this.selection,
     this.client,
     this.reveal,
     this.fetchTrack,
@@ -59,6 +76,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
     client: widget.client,
     reveal: widget.reveal,
     fetchTrack: widget.fetchTrack,
+    selection: widget.selection,
     now: widget.now,
     wait: widget.wait,
   );
@@ -93,14 +111,17 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
         if (_asking) return;
         _asking = true;
         final ok = await showVideoConsentDialog(context,
-            activityCount: _n.consentIds.length);
+            activityCount: _n.consentIds.length,
+            boundsCount: _n.boundsToAsk.length);
         _asking = false;
         if (!mounted || _closed) return;
         if (ok) {
           await _run(_n.acceptConsent);
         } else {
           _n.declineConsent();
-          // Declining a preview's consent leaves the options open.
+          // Declining a preview's or a scope switch's consent leaves the
+          // options open, and the full trip's leaves the scope open when a
+          // selection can be made.
           if (_n.phase == VideoRequestPhase.declined) {
             _closed = true;
             Navigator.of(context).pop();
@@ -159,7 +180,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
               const SizedBox(height: 16),
               Text(
                   'Decrypting tracks on this device: '
-                  '${_n.consentProgress} of ${_n.consentIds.length}',
+                  '${_n.consentProgress} of ${_n.consentDecryptCount}',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyMedium),
             ],
@@ -203,6 +224,13 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // A selection the server refuses (nothing to animate on those
+            // days) can still go back to the full trip, and a full trip that
+            // fails (a track this device can't decrypt) to the selection.
+            if (_n.canSelectOnly) ...[
+              _scope(context),
+              const SizedBox(height: 16),
+            ],
             _notice(context, Icons.error_outline,
                 _n.errorMessage ?? 'Something went wrong.',
                 color: theme.colorScheme.error),
@@ -210,6 +238,22 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
             OutlinedButton(
               onPressed: () => _run(_n.loadPlan),
               child: const Text('Try again'),
+            ),
+          ],
+        );
+      case VideoRequestPhase.fullTripDeclined:
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _scope(context),
+            const SizedBox(height: 16),
+            _notice(
+              context,
+              Icons.lock_outline,
+              "This trip's tracks weren't decrypted, so the full trip can't "
+              'be made. Choose Selection only to decrypt just the selected '
+              "days' tracks.",
             ),
           ],
         );
@@ -259,11 +303,13 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _scope(context),
+        const SizedBox(height: 16),
         Text('Length', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
         SegmentedButton<int>(
           segments: [
-            for (final s in kVideoLengths)
+            for (final s in plan.lengths)
               ButtonSegment(
                 value: s,
                 label: Column(
@@ -279,8 +325,11 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           ],
           selected: {_n.lengthS},
           showSelectedIcon: false,
-          onSelectionChanged: (s) => _n.setLength(s.first),
+          // Real-time sets the length from the days instead (D12).
+          onSelectionChanged:
+              _n.realTime ? null : (s) => _n.setLength(s.first),
         ),
+        _realTime(context),
         const SizedBox(height: 16),
         Text('Resolution', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
@@ -299,6 +348,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           Text('1080p is available on paid plans.',
               style: theme.textTheme.bodySmall),
         ],
+        if (_n.canChooseFormat) _format(context),
         const SizedBox(height: 16),
         Text('Camera', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
@@ -328,6 +378,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
             value: _n.fixedZoomOut,
             onChanged: _n.setFixedZoomOut,
           ),
+        if (_n.canOverviewOptions) _overviewOptions(context),
         const SizedBox(height: 8),
         _preview(context),
         const SizedBox(height: 16),
@@ -345,6 +396,11 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
               'Includes ${_n.consentedCount} decrypted '
               'track${_n.consentedCount == 1 ? '' : 's'}, deleted after the '
               'render.',
+              style: theme.textTheme.bodySmall),
+        ],
+        if (_n.sendsTripBounds) ...[
+          const SizedBox(height: 4),
+          Text("Includes your trip's extent, deleted after the render.",
               style: theme.textTheme.bodySmall),
         ],
         const SizedBox(height: 8),
@@ -390,6 +446,11 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           icon: const Icon(Icons.play_circle_outline),
           label: const Text('Preview'),
         ),
+        if (_n.previewIsPartial) ...[
+          const SizedBox(height: 4),
+          Text('Preview shows the first $kPreviewMaxLengthS s',
+              style: theme.textTheme.bodySmall),
+        ],
         if (status != null) ...[
           const SizedBox(height: 8),
           if (_n.previewInFlight)
@@ -412,8 +473,8 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
         ],
         if (bytes != null) ...[
           const SizedBox(height: 8),
-          AspectRatio(
-            aspectRatio: 16 / 9,
+          _previewBox(
+            portrait: _n.previewSettings?.format == 'mobile',
             child: ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: ColoredBox(
@@ -431,6 +492,207 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
         ],
       ],
     );
+  }
+
+  /// The preview's box, in the shape of the format the shown preview was
+  /// made in, not the one selected, so an out-of-date preview keeps its own
+  /// shape (MOBILE_VIDEO_FORMAT_PLAN D5, review R1-4). A portrait box is at
+  /// most [_kPortraitPreviewMaxHeight] tall, centred, so it doesn't push the
+  /// rest of the dialog off a phone screen.
+  Widget _previewBox({required bool portrait, required Widget child}) {
+    if (!portrait) return AspectRatio(aspectRatio: 16 / 9, child: child);
+    return Center(
+      child: ConstrainedBox(
+        constraints:
+            const BoxConstraints(maxHeight: _kPortraitPreviewMaxHeight),
+        child: AspectRatio(aspectRatio: 9 / 16, child: child),
+      ),
+    );
+  }
+
+  /// Wide (16:9) or Mobile (9:16), at the resolution chosen above
+  /// (MOBILE_VIDEO_FORMAT_PLAN D7). Shown only to a server that makes Mobile
+  /// videos (D1).
+  Widget _format(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 16),
+        Text('Format', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'wide', label: Text('Wide')),
+            ButtonSegment(value: 'mobile', label: Text('Mobile')),
+          ],
+          selected: {_n.format},
+          showSelectedIcon: false,
+          onSelectionChanged: (s) => _n.setFormat(s.first),
+        ),
+      ],
+    );
+  }
+
+  /// What a selection's Overview frames, and whether the rest of the trip
+  /// is drawn faded (VIDEO_OVERVIEW_FRAMING_PLAN D9). A change re-plans, and
+  /// may ask consent: declining it puts the choice back.
+  Widget _overviewOptions(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 8),
+        Text('Frame', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'selection', label: Text('Selection')),
+            ButtonSegment(value: 'trip', label: Text('Whole trip')),
+          ],
+          selected: {_n.overviewFramingTrip ? 'trip' : 'selection'},
+          showSelectedIcon: false,
+          onSelectionChanged: (s) =>
+              _run(() => _n.setOverviewFramingTrip(s.first == 'trip')),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('Show the rest of the trip, faded',
+              style: theme.textTheme.bodyMedium),
+          value: _n.overviewFaded,
+          onChanged: (v) => _run(() => _n.setOverviewFaded(v)),
+        ),
+      ],
+    );
+  }
+
+  /// "Full trip" or "Selection only" with its day count (D12); the latter
+  /// disabled when nothing is selected or the server is older than it
+  /// (review U6R1-4). Choosing plans the new scope.
+  Widget _scope(BuildContext context) {
+    final theme = Theme.of(context);
+    final n = _n.selection?.days.length ?? 0;
+    final button = SegmentedButton<bool>(
+      segments: [
+        const ButtonSegment(value: false, label: Text('Full trip')),
+        ButtonSegment(
+          value: true,
+          enabled: _n.canSelectOnly,
+          label: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Selection only'),
+              if (n > 0)
+                Text('$n day${n == 1 ? '' : 's'}',
+                    style: theme.textTheme.labelSmall),
+            ],
+          ),
+        ),
+      ],
+      selected: {_n.selectionOnly},
+      showSelectedIcon: false,
+      // Narrower padding keeps "Selection only" on one line at 360 dp.
+      style: SegmentedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 8)),
+      onSelectionChanged: (s) => _run(() => _n.setSelectionOnly(s.first)),
+    );
+    if (_n.plan?.lengthOptions != false) return button;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        button,
+        const SizedBox(height: 4),
+        Text('Selection only needs a newer server.',
+            style: theme.textTheme.bodySmall),
+      ],
+    );
+  }
+
+  /// The "Real-time" checkbox and, when on, the seconds-per-day stepper and
+  /// the length the plan gives for it (D12). Off, it says why: an older
+  /// server, a plan made without an encrypted trip's tracks (no leg known,
+  /// like the clip counts; review U6R1-1), or nothing dated.
+  Widget _realTime(BuildContext context) {
+    final theme = Theme.of(context);
+    final s = _n.secondsPerDay;
+    final steps = kSecondsPerDaySteps;
+    final i = steps.indexOf(s);
+    final plan = _n.plan;
+    final String subtitle;
+    if (_n.canRealTime) {
+      subtitle = 'Every day gets the same time.';
+    } else if (plan?.lengthOptions == false) {
+      subtitle = 'Needs a newer server.';
+    } else if ((plan?.legs ?? 0) == 0) {
+      subtitle = "Available once this trip's tracks are decrypted: make a "
+          'preview first.';
+    } else {
+      subtitle = 'Needs dates, and nothing here is dated.';
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('Real-time'),
+          subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
+          value: _n.realTime,
+          onChanged:
+              _n.canRealTime ? (v) => _n.setRealTime(v ?? false) : null,
+        ),
+        if (_n.realTime) ...[
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Fewer seconds per day',
+                icon: const Icon(Icons.remove),
+                onPressed:
+                    i > 0 ? () => _n.setSecondsPerDay(steps[i - 1]) : null,
+              ),
+              Text('${_secondsText(s)} per day',
+                  style: theme.textTheme.bodyMedium),
+              IconButton(
+                tooltip: 'More seconds per day',
+                icon: const Icon(Icons.add),
+                onPressed: i >= 0 && i < steps.length - 1
+                    ? () => _n.setSecondsPerDay(steps[i + 1])
+                    : null,
+              ),
+            ],
+          ),
+          _lengthLine(context),
+        ],
+      ],
+    );
+  }
+
+  /// The real-time video's length, from the plan: "47 s", "10 s (minimum)",
+  /// or too long, when Create and Preview are off (D6).
+  Widget _lengthLine(BuildContext context) {
+    final theme = Theme.of(context);
+    final length = _n.videoLengthS;
+    if (length == null) {
+      return Text('Too long — max $kVideoMaxLengthS s',
+          style: theme.textTheme.bodyMedium
+              ?.copyWith(color: theme.colorScheme.error));
+    }
+    final minimum = length <= kVideoLengths.first;
+    return Text(
+        'Video length: ${_secondsText(length)}${minimum ? ' (minimum)' : ''}',
+        style: theme.textTheme.bodyMedium);
+  }
+
+  /// "47 s", "0.5 s", "12.3 s": whole seconds without a decimal.
+  static String _secondsText(double s) {
+    final whole = s.roundToDouble();
+    return (s - whole).abs() < 0.05
+        ? '${whole.toInt()} s'
+        : '${s.toStringAsFixed(1)} s';
   }
 
   /// The line under the Preview button, or null when there is nothing to say.

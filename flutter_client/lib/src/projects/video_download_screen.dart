@@ -9,7 +9,7 @@
 /// MP4 streams and seeks, and this works on every platform alike.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 

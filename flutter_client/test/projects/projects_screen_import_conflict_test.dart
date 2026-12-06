@@ -5,7 +5,7 @@
 /// than stop silently.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -75,7 +75,7 @@ AuthNotifier _loggedInAuth() {
 
 Widget _app(ProjectsNotifier notifier) {
   final router = GoRouter(routes: [
-    GoRoute(path: '/', builder: (_, __) => const ProjectsScreen()),
+    GoRoute(path: '/', builder: (_, _) => const ProjectsScreen()),
     GoRoute(
       path: '/view',
       builder: (_, state) =>

@@ -6,7 +6,7 @@
 /// plan that actually covers what was refused, rather than the priciest one.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'billing_service.dart';

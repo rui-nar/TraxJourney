@@ -3,7 +3,7 @@
 // Before the fix only a selection CHANGE queued the fit, so turning the toggle
 // on with a day already selected left the camera where it was.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -58,7 +58,7 @@ Widget _viewPanel(ProjectNotifier n, AnimatedMapController c, bool autoZoom) =>
       home: Scaffold(
         body: ListenableBuilder(
           listenable: n,
-          builder: (_, __) => MapPanel(
+          builder: (_, _) => MapPanel(
             notifier: n,
             mapController: c,
             basemapUrl: _basemap,
@@ -79,7 +79,7 @@ Widget _managePanel(
       home: Scaffold(
         body: ListenableBuilder(
           listenable: n,
-          builder: (_, __) => ManageMapPanel(
+          builder: (_, _) => ManageMapPanel(
             notifier: n,
             mapController: c,
             basemapUrl: _basemap,

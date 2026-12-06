@@ -5,7 +5,7 @@
 // message rather than a blank title/description (mirrors the tone of the
 // existing #27 "encrypted and can't be translated" copy).
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/crypto/share_crypto.dart';
 import 'package:traxjourney_client/src/projects/memory_detail_modal.dart';

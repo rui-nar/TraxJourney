@@ -3,7 +3,7 @@
 /// the pending device's public key so it can unlock without any password.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/design_tokens.dart';
 import 'encryption_service.dart';
@@ -90,7 +90,7 @@ class _ManageDevicesScreenState extends State<ManageDevicesScreen> {
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: pending.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
+      separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (context, i) {
         final d = pending[i];
         final busy = _approving.contains(d.publicKeyB64);

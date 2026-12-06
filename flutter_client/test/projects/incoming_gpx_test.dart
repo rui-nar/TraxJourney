@@ -10,7 +10,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:traxjourney_client/src/auth/auth_notifier.dart';
@@ -146,7 +146,7 @@ void main() {
         return null;
       },
       routes: [
-        GoRoute(path: '/', builder: (_, __) => const Text('home')),
+        GoRoute(path: '/', builder: (_, _) => const Text('home')),
         GoRoute(
             path: '/share/:token',
             builder: (_, state) => Text('share ${state.pathParameters['token']}')),

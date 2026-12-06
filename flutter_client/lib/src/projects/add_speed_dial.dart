@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One entry in the [AddSpeedDial] fan: an icon, a label pill, and what to do.
 class SpeedDialAction {

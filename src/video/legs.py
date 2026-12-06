@@ -28,7 +28,8 @@ import os
 from array import array
 from dataclasses import dataclass, replace
 from datetime import date
-from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import (AbstractSet, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence,
+                    Tuple)
 
 import polyline as polyline_lib
 
@@ -264,17 +265,46 @@ def _segment_leg(index: int, seg: ConnectingSegment, pts: array) -> Leg:
                date=_parse_date(seg.date))
 
 
-def _fill_dates(legs: List[Leg]) -> List[Leg]:
-    """Give an undated leg (a segment without a date) the previous leg's
-    date, or the next dated one's when it comes first — so a flight between
-    two days' rides sits on the day it left, not on no day at all."""
-    out: List[Leg] = []
+ItemKey = Tuple[str, object]   # ("activity", activity id) | ("segment", segment id)
+
+
+def item_days(project: Project) -> Dict[ItemKey, date]:
+    """The day each activity and segment item of *project* belongs to — the
+    day the map highlights it on (``buildDayIndex`` in
+    flutter_client/lib/src/projects/map_panel.dart, plan D8).
+
+    A dated item keeps its own date (an activity's ``start_date_local`` day,
+    a segment's ``date``); an undated one takes the date of the last dated
+    activity or segment before it, whether or not that one is drawn. An
+    undated item with nothing dated before it is on no day and is left out.
+    Memories, journal entries and encounters neither get a day here nor carry
+    one forward, as on the map. Every date read is plaintext, even on an
+    encrypted trip.
+    """
+    days: Dict[ItemKey, date] = {}
     last: Optional[date] = None
-    for leg in legs:
-        if leg.date is None and last is not None:
-            leg = replace(leg, date=last)
-        last = leg.date if leg.date is not None else last
-        out.append(leg)
+    for item in project.items:
+        if item.item_type == "activity" and item.activity_id is not None:
+            activity = project.activity_by_id(item.activity_id)
+            own = (activity.start_date_local.date()
+                   if activity is not None and activity.start_date_local else None)
+            key: ItemKey = ("activity", item.activity_id)
+        elif item.item_type == "segment" and item.segment is not None:
+            own = _parse_date(item.segment.date)
+            key = ("segment", item.segment.id)
+        else:
+            continue
+        last = own or last
+        if last is not None:
+            days[key] = last
+    return days
+
+
+def _date_legs(legs: List[Leg], days: Mapping[ItemKey, date]) -> List[Leg]:
+    """Each leg dated by :func:`item_days`; a leg on no day (an undated one
+    before anything dated) takes the next dated leg's date, so every leg is
+    dated whenever one is."""
+    out = [replace(leg, date=days.get((leg.kind, leg.ref))) for leg in legs]
     nxt: Optional[date] = None
     for i in range(len(out) - 1, -1, -1):
         if out[i].date is None and nxt is not None:
@@ -288,16 +318,32 @@ def _last_lon(legs: Sequence[Leg]) -> Optional[float]:
 
 
 def build_legs(project: Project,
-               geometry: Optional[Mapping[int, str]] = None) -> LegSet:
-    """*project*'s legs in item order.
+               geometry: Optional[Mapping[int, str]] = None,
+               days: Optional[AbstractSet[date]] = None) -> LegSet:
+    """*project*'s legs in item order, each dated by :func:`item_days`.
 
     *geometry* maps activity id → Google-encoded polyline (the consent
     geometry of D2) and replaces that activity's own polyline.
+
+    *days*, when given, keeps only the items whose :func:`item_days` day is
+    in it — the whole days the map highlights for the selection (plan D7);
+    an item on no day is left out. Items outside it are neither legs nor
+    skipped: the video does not concern them.
     """
     geometry = geometry or {}
+    by_item = item_days(project)
     legs: List[Leg] = []
     skipped: List[Skipped] = []
     for item in project.items:
+        if days is not None:
+            if item.item_type == "activity":
+                key: ItemKey = ("activity", item.activity_id)
+            elif item.item_type == "segment" and item.segment is not None:
+                key = ("segment", item.segment.id)
+            else:
+                continue
+            if by_item.get(key) not in days:
+                continue
         if item.item_type == "activity" and item.activity_id is not None:
             activity = project.activity_by_id(item.activity_id)
             if activity is None:
@@ -321,4 +367,4 @@ def build_legs(project: Project,
             pts = unwrap_lons(coords, _last_lon(legs))
             del coords
             legs.append(_segment_leg(len(legs), item.segment, pts))
-    return LegSet(legs=tuple(_fill_dates(legs)), skipped=tuple(skipped))
+    return LegSet(legs=tuple(_date_legs(legs, by_item)), skipped=tuple(skipped))

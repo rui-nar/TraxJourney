@@ -333,3 +333,120 @@ def test_run_android_accepts_and_prefers_the_ci_jdk():
     script = RUN_ANDROID.read_text(encoding="utf-8")
     assert "android\.java-version" in script
     assert "$_.Major -eq $JDK_CI" in script
+
+
+# ---------------------------------------------------------------------------
+# One Flutter version for CI and the local test container
+# ---------------------------------------------------------------------------
+# `channel: stable` alone installs whatever stable is newest on the day. When a
+# new stable raised the Android Gradle Plugin minimum and deprecated
+# material.dart (2026-12-01), every PR and release build broke overnight with
+# no change in the repo. CI now names the version the local test container
+# runs; upgrading is a deliberate change to both (#665).
+
+FLUTTER_TEST_DOCKERFILE = ROOT / "tools" / "flutter-test" / "Dockerfile"
+
+
+def _flutter_test_container_tag() -> str:
+    match = re.search(r"^ARG FLUTTER_TAG=(\S+)\s*$",
+                      FLUTTER_TEST_DOCKERFILE.read_text(encoding="utf-8"), re.M)
+    assert match, "tools/flutter-test/Dockerfile no longer sets ARG FLUTTER_TAG"
+    return match.group(1)
+
+
+def test_every_flutter_setup_pins_the_test_containers_flutter():
+    expected = _flutter_test_container_tag()
+    found = [
+        (path.name, job, step)
+        for path in WORKFLOWS
+        for job, step in _steps(_load(path.name))
+        if str(step.get("uses", "")).startswith("subosito/flutter-action@")
+    ]
+    assert found, "no workflow sets up Flutter any more; drop this test"
+    for name, job, step in found:
+        assert str(step.get("with", {}).get("flutter-version")) == expected, (name, job)
+
+
+# ---------------------------------------------------------------------------
+# The release workflow proves the App Bundle and checks the APK's identity
+# ---------------------------------------------------------------------------
+# A validation release builds the App Bundle too, so a toolchain change that
+# breaks `bundleRelease` fails there and not on the next real tag. Only a real
+# vX.Y.Z tag may attach or upload it: the validation versionCode would block
+# the next real Play upload (docs/plans/STORE_DISTRIBUTION_PLAN.md D8). The
+# built APK must install over the current release, so its package and
+# versionCode are read back from the file itself (#665).
+
+BUNDLE_STEP = "Build signed App Bundle"
+ATTACH_STEP = "Attach the APK to the release"
+IDENTITY_STEP = "Check the APK's package and versionCode"
+PLAY_STEPS = ["Set up uv", "Upload the App Bundle to Play's internal track"]
+PLAY_RELEASE = "steps.version.outputs.play_release == 'true'"
+
+
+def _release_job() -> dict:
+    return _load("android-release.yml")["jobs"]["build-apk"]
+
+
+def test_the_app_bundle_is_built_on_every_tag():
+    assert "if" not in _step(_release_job(), BUNDLE_STEP)
+
+
+def test_only_a_play_release_attaches_the_app_bundle():
+    step = _step(_release_job(), ATTACH_STEP)
+    assert step["env"].get("PLAY_RELEASE") == \
+        "${{ steps.version.outputs.play_release }}"
+    lines = step["run"].splitlines()
+    uploads = [i for i, line in enumerate(lines)
+               if "gh release upload" in line and ".aab" in line]
+    assert len(uploads) == 1, uploads
+    # Walk back from the upload to the `if` that opens its block, skipping any
+    # nested block that closed in between.
+    depth = 0
+    for line in reversed(lines[:uploads[0]]):
+        words = line.split()
+        if words[:1] == ["fi"]:
+            depth += 1
+        elif words[:1] == ["if"]:
+            if depth == 0:
+                condition = line
+                break
+            depth -= 1
+    else:
+        raise AssertionError("the .aab upload is not inside an if")
+    assert '[ "$PLAY_RELEASE" = "true" ]' in condition, condition
+    assert ".aab" in condition, condition
+
+
+def test_the_apk_is_still_attached_on_every_tag():
+    run = _step(_release_job(), ATTACH_STEP)["run"]
+    upload = [line for line in run.splitlines()
+              if "gh release upload" in line and ".apk" in line]
+    assert len(upload) == 1
+    assert not upload[0].startswith((" ", "\t")), "the APK upload must not be conditional"
+
+
+@pytest.mark.parametrize("name", PLAY_STEPS)
+def test_the_play_steps_run_only_on_a_play_release(name):
+    assert _step(_release_job(), name)["if"] == PLAY_RELEASE
+
+
+def test_the_apk_identity_is_checked_before_anything_ships():
+    job = _release_job()
+    names = [step.get("name") for step in job["steps"]]
+    assert IDENTITY_STEP in names
+    position = names.index(IDENTITY_STEP)
+    assert position > names.index("Verify the APK is release-signed")
+    for later in [ATTACH_STEP, *PLAY_STEPS]:
+        assert position < names.index(later), later
+    step = _step(job, IDENTITY_STEP)
+    assert "if" not in step
+    assert step["env"]["EXPECTED_PACKAGE"] == "com.traxjourney.app"
+    assert step["env"]["EXPECTED_VERSION_CODE"] == \
+        "${{ steps.version.outputs.build_number }}"
+    run = step["run"]
+    assert "dump badging" in run
+    assert '[ "$PACKAGE" != "$EXPECTED_PACKAGE" ]' in run
+    assert '[ "$VERSION_CODE" != "$EXPECTED_VERSION_CODE" ]' in run
+    assert run.count("::error::") == 2
+    assert run.count("exit 1") == 2

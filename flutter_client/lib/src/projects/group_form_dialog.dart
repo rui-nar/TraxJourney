@@ -3,7 +3,7 @@
 /// existing people or create one on the fly.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/design_tokens.dart';
 import 'nationality_field.dart';

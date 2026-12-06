@@ -21,7 +21,7 @@ import api.video as video_api
 import src.video.job_runner as runner
 from api.deps import get_current_user
 from api.router import app
-from models.project_db import DBVideoJob
+from models.project_db import DBProject, DBVideoJob
 from src.video import paths
 from tests.test_video_api import (  # noqa: F401 — env and fake_broker are fixtures
     SECRET_ENDPOINTS,
@@ -41,8 +41,9 @@ def _fake_preview_renderer(monkeypatch, *, raises=None):
     seen = []
 
     def render_preview(*, job_id, user_info_id, project_id, request, out_path,
-                       geometry, progress):
-        seen.append(dict(geometry=geometry, request=request, project_id=project_id))
+                       geometry, progress, trip_bounds=None):
+        seen.append(dict(geometry=geometry, request=request, project_id=project_id,
+                         trip_bounds=trip_bounds))
         progress(0.5, "rendering")
         Path(out_path).write_bytes(WEBP)
         if raises is not None:
@@ -103,8 +104,9 @@ def test_happy_path_queues_on_default_renders_and_serves_the_webp(env, monkeypat
     queue, func, args, kw = env.enqueued[0]
     assert (queue, func, args) == ("default", runner.run_video_preview_job, (job_id,))
     assert kw == {"max_retries": 0, "allow_inline": False, "job_timeout": 300}
+    # Today's keys, plus the default pacing (VIDEO_LENGTH_OPTIONS_PLAN D10).
     assert seen[0]["request"] == {"length_s": 30, "camera": "overview",
-                                  "width": 1920, "height": 1080}
+                                  "width": 1920, "height": 1080, "pacing": "fit"}
     assert seen[0]["geometry"] is None
 
     [job] = _jobs(env)
@@ -141,6 +143,87 @@ def test_an_invalid_body_is_422_with_nothing_written(env, body):
 def test_nothing_to_animate_is_422(env):
     assert _post(env, trip="Empty").status_code == 422
     assert _jobs(env) == []
+
+
+# ── lengths, pacing and selection (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md) ──
+
+def test_a_10_s_preview(env, monkeypatch):
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    r = _post(env, length_s=10)
+    assert r.status_code == 201, r.text
+    assert seen[0]["request"] == {"length_s": 10, "pacing": "fit", "camera": "variable",
+                                  "width": 1280, "height": 720}
+
+
+# ── format (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1, D2) ───────────────────
+
+@pytest.mark.parametrize("height, width, frame_height", [(720, 720, 1280), (1080, 1080, 1920)])
+def test_a_mobile_preview_is_stored_like_its_video(env, monkeypatch, height, width, frame_height):
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    assert _post(env, height=height, format="mobile").status_code == 201
+    assert env.client.post("/api/projects/Trip/video", json={
+        "length_s": 30, "height": height, "format": "mobile"}).status_code == 201
+    preview, video = _jobs(env)
+    expected = {"length_s": 30, "pacing": "fit", "camera": "variable",
+                "width": width, "height": frame_height, "format": "mobile"}
+    assert json.loads(preview.request_json) == json.loads(video.request_json) == expected
+    assert seen[0]["request"] == expected
+
+
+def test_a_wide_preview_stores_no_format(env, monkeypatch):
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    assert _post(env, format="wide").status_code == 201
+    assert seen[0]["request"] == {"length_s": 30, "pacing": "fit", "camera": "variable",
+                                  "width": 1280, "height": 720}
+
+
+@pytest.mark.parametrize("fmt", ["", "Mobile", "portrait", 1, None])
+def test_an_unknown_preview_format_is_422_with_nothing_written(env, fmt):
+    assert _post(env, format=fmt).status_code == 422
+    assert _jobs(env) == [] and env.enqueued == []
+
+
+def test_a_real_time_selection_preview_is_stored_like_its_video(env, monkeypatch):
+    """The preview's request_json is the video's: the computed length, the
+    pacing and the days (D10, D11)."""
+    from src.video.options import real_time_length
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    with Session(env.engine) as sess:                  # 13 June is a rest day of the trip
+        proj = sess.get(DBProject, env.trip_id)
+        proj.trip_end = "2026-06-13"
+        sess.add(proj); sess.commit()
+    body = {"pacing": "per_day", "seconds_per_day": 2.5, "days": ["2026-06-10", "2026-06-13"]}
+    assert env.client.post("/api/projects/Trip/video", json=body).status_code == 201
+    r = env.client.post("/api/projects/Trip/video/preview", json=body)
+    assert r.status_code == 201, r.text
+    video, preview = _jobs(env)
+    expected = {"length_s": real_time_length(2, 2.5), "pacing": "per_day",
+                "seconds_per_day": 2.5, "days": ["2026-06-10", "2026-06-13"],
+                "camera": "variable", "width": 1280, "height": 720}
+    assert seen[0]["request"] == expected
+    assert json.loads(preview.request_json) == json.loads(video.request_json) == expected
+
+
+def test_a_selection_preview_asks_and_keeps_only_its_days_geometry(env, monkeypatch):
+    from tests.test_video_api import _secret_week
+    _secret_week(env)
+    r = env.client.post("/api/projects/SecretWeek/video/preview",
+                        json={"length_s": 30, "days": ["2026-06-11"]})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["consent_required"] == [502]
+    assert "previews_left" in r.json()["detail"]
+
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    r = env.client.post("/api/projects/SecretWeek/video/preview", json={
+        "length_s": 30, "days": ["2026-06-11"],
+        "decrypted_geometry": {"501": SECRET_TRACK, "502": SECRET_ENDPOINTS}})
+    assert r.status_code == 201, r.text
+    assert seen[0]["geometry"] == {502: SECRET_ENDPOINTS}
 
 
 # ── free, and never a video (D3, D7) ─────────────────────────────────────────
@@ -466,3 +549,45 @@ def test_video_routes_404_on_a_preview_and_preview_routes_on_a_video(env, monkey
     app.dependency_overrides.pop(get_current_user, None)
     assert env.client.get("/api/video/preview-token").status_code == 404
     assert env.client.get("/api/video/preview-token/download").status_code == 404
+
+
+# ── overview framing (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md D5, D7) ───────
+
+def test_a_whole_trip_preview_gets_its_bounds_once_and_never_in_its_row(env, monkeypatch):
+    from src.video.options import TripBounds
+    from tests.test_video_api import BOUNDS, OVERVIEW, _bounds_leaks, _secret_week
+
+    _secret_week(env)
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    body = {**OVERVIEW, "days": ["2026-06-11", "2026-06-12"], "overview_framing": "trip",
+            "decrypted_geometry": {"502": SECRET_TRACK}}
+
+    r = env.client.post("/api/projects/SecretWeek/video/preview", json=body)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["bounds_required"] == [501]
+    assert r.json()["detail"]["previews_left"] == 10
+
+    r = env.client.post("/api/projects/SecretWeek/video/preview",
+                        json={**body, "trip_bounds": BOUNDS})
+    assert r.status_code == 201, r.text
+    [job] = _previews(env)
+    assert job.status == "done"
+    assert seen[0]["trip_bounds"] == TripBounds(**BOUNDS)
+    assert seen[0]["request"]["overview_framing"] == "trip"
+    assert not _bounds_leaks(job.request_json)
+    assert not paths.bounds_path(env.owner, job.id).exists()
+
+
+def test_an_enqueue_failure_deletes_the_bounds(env, monkeypatch):
+    from tests.test_video_api import BOUNDS, OVERVIEW, _secret_week
+
+    _secret_week(env)
+    monkeypatch.setattr(video_api, "enqueue", lambda *a, **k: False)
+    body = {**OVERVIEW, "days": ["2026-06-12"], "overview_framing": "trip",
+            "trip_bounds": BOUNDS}
+    for url in ("/api/projects/SecretWeek/video/preview", "/api/projects/SecretWeek/video"):
+        assert env.client.post(url, json=body).status_code == 503
+    for job in _jobs(env):
+        assert job.status == "failed"
+        assert not paths.bounds_path(env.owner, job.id).exists()

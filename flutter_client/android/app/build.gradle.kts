@@ -4,8 +4,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
-    id("kotlin-android")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    // The Flutter Gradle Plugin must be applied after the Android Gradle plugin.
+    // Kotlin needs no plugin of its own: AGP 9 compiles it (built-in Kotlin).
     id("dev.flutter.flutter-gradle-plugin")
 }
 
@@ -75,8 +75,9 @@ android {
 }
 
 // Replaces the android.kotlinOptions block, which the Kotlin Gradle plugin
-// deprecates from 2.x and AGP 9 rejects outright. Must stay in step with
-// compileOptions above.
+// deprecated from 2.x and AGP 9 rejects outright. With built-in Kotlin this is
+// AGP's own Kotlin compiler configuration, the form Flutter's built-in Kotlin
+// guide keeps (#665). Must stay in step with compileOptions above.
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_21

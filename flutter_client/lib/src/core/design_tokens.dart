@@ -1,6 +1,6 @@
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 // ── Typefaces ─────────────────────────────────────────────────────────────────
 /// The app's typeface, bundled in pubspec.yaml with every weight it uses

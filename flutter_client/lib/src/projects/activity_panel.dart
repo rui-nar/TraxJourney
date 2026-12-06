@@ -1,7 +1,7 @@
 library;
 
 import 'package:flutter/foundation.dart' show setEquals;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:latlong2/latlong.dart';
@@ -74,9 +74,9 @@ class ActivityPanel extends StatefulWidget {
 
   /// Effective day-bucket date for the segment [segIdStr], mirroring the forward
   /// date-propagation in `_buildDisplayList`: a dateless segment inherits the
-  /// date of the most recent preceding *activity* (only activities advance the
-  /// running date there). Returns null if the segment isn't found or nothing
-  /// dated precedes it.
+  /// date of the most recent preceding dated activity or segment (memories,
+  /// journals and encounters don't advance the running date there). Returns
+  /// null if the segment isn't found or nothing dated precedes it.
   ///
   /// Bucketing keys a dateless segment under this *inherited* date, while its
   /// raw `segment['date']` is null — so matching on the raw date (as the old
@@ -98,6 +98,8 @@ class ActivityPanel extends StatefulWidget {
       } else if (type == 'segment' &&
           item['segment']?['id']?.toString() == segIdStr) {
         return item['segment']?['date'] as String? ?? lastDate;
+      } else if (type == 'segment') {
+        lastDate = item['segment']?['date'] as String? ?? lastDate;
       }
     }
     return null;
@@ -393,6 +395,7 @@ class _ActivityPanelState extends State<ActivityPanel> {
         d = item['encounter']?['date'] as String? ?? lastDate;
       } else {
         d = item['segment']?['date'] as String? ?? lastDate;
+        lastDate = d; // a dated segment carries its date on too (plan D8)
       }
       itemDates.add(d);
     }

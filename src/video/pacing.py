@@ -4,13 +4,18 @@ Legs are grouped into clips until the clip count fits the length the user
 picked, then a :class:`PacingPolicy` shares the clip time between them. Every
 trip fits every offered length: a long trip gets fewer, longer-spanning
 clips, never a refusal.
+
+Real-time pacing (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D3-D5) times the
+days instead: :func:`day_spans` gives every day the same share of the budget,
+and :func:`per_day_clips` cuts those spans into the camera's clips.
 """
 from __future__ import annotations
 
 import heapq
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Protocol, Sequence, Tuple
+from datetime import date
+from typing import Dict, List, Optional, Protocol, Sequence, Tuple
 
 from src.video.legs import Leg
 
@@ -29,15 +34,44 @@ _MODE_WEIGHT: Dict[str, float] = {"flight": 0.5}
 _MIN_WEIGHT = 1e-6
 
 
+def card_times(budget_s: float) -> Tuple[float, float]:
+    """``(title_s, end_s)`` for a clip budget: the cards shrink with it.
+
+    Full size (2.5 s, 3.0 s) from a 18.75 s budget up; a 7.5 s budget (the
+    10 s video) gets 1.0 s and 1.5 s.
+    """
+    return min(TITLE_S, budget_s / 7.5), min(END_S, budget_s / 5.0)
+
+
+def budget_for_length(total_s: float) -> float:
+    """The clip budget ``B`` with ``B + title(B) + end(B) == total_s``.
+
+    The exact inverse of :func:`card_times`, which is piecewise linear:
+    both cards scaled up to a 20 s video, the end card full from there to
+    24.25 s, both full above (``B = total_s - FIXED_S``).
+    """
+    if total_s <= 20.0:
+        return total_s * 0.75
+    if total_s <= FIXED_S + 18.75:
+        return (total_s - END_S) * 7.5 / 8.5
+    return total_s - FIXED_S
+
+
+def length_for_budget(budget_s: float) -> float:
+    """The video length of a clip budget: *budget_s* plus its cards."""
+    title_s, end_s = card_times(budget_s)
+    return budget_s + title_s + end_s
+
+
 def clip_budget_s(total_s: float) -> float:
     """The time left for clips once the title and end cards are paid for."""
-    return total_s - FIXED_S
+    return budget_for_length(total_s)
 
 
 def max_clips(total_s: float) -> int:
     """``N_max``: how many clips of at least :data:`MIN_CLIP_S` fit.
 
-    30 s → 16, 60 s → 36, 90 s → 56.
+    10 s → 5, 30 s → 16, 60 s → 36, 90 s → 56.
     """
     return max(0, math.floor(clip_budget_s(total_s) / MIN_CLIP_S + 1e-9))
 
@@ -225,3 +259,75 @@ class SqrtBudgetPolicy:
         if free_w > 0:
             lam = (total_s - pinned) / free_w
         return [min(hi_s, max(lo_s, lam * w)) for w in weights]
+
+
+# ── real-time pacing ─────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Span:
+    """A stretch of a real-time video's clip budget: *leg* travelling on
+    *day*, or, with no leg, *day* as a rest day (an idle span)."""
+    day: date
+    duration_s: float
+    leg: Optional[Leg] = None
+
+
+def day_spans(legs: Sequence[Leg], axis: Sequence[date], budget_s: float) -> List[Span]:
+    """*budget_s* shared evenly between the days of *axis*, then within each
+    day between its legs in proportion to their real duration (D4); a day
+    with no leg is one idle span. *legs* must be in day order and each one
+    dated on *axis*."""
+    day_s = budget_s / len(axis)
+    by_day: Dict[date, List[Leg]] = {}
+    for leg in legs:
+        by_day.setdefault(leg.date, []).append(leg)
+    if not set(by_day) <= set(axis):
+        raise ValueError("a leg is dated off the day axis")
+    out: List[Span] = []
+    for day in axis:
+        on = by_day.get(day)
+        if not on:
+            out.append(Span(day, day_s))
+            continue
+        shares = [max(leg.real_s, 0.0) for leg in on]
+        total = sum(shares)
+        if total <= 0:
+            shares, total = [1.0] * len(on), float(len(on))
+        out.extend(Span(day, day_s * share / total, leg) for leg, share in zip(on, shares))
+    return out
+
+
+def per_day_clips(legs: Sequence[Leg], spans: Sequence[Span],
+                  n_max: int) -> List[Tuple[Clip, Tuple[Span, ...]]]:
+    """The camera's clips of a real-time video, each with its spans (D5).
+
+    Legs are grouped by :func:`group_clips` as in fit pacing; an idle span
+    joins the clip before it, or the first clip when it comes first. Then
+    the shortest clip under :data:`MIN_CLIP_S` merges into its shorter
+    neighbour (the left one on a tie), until none is left or one clip
+    remains.
+    """
+    clips = group_clips(legs, n_max)
+    clip_of = {id(leg): i for i, clip in enumerate(clips) for leg in clip.legs}
+    parts: List[List[Span]] = [[] for _ in clips]
+    c = 0
+    for span in spans:
+        if span.leg is not None:
+            c = clip_of[id(span.leg)]
+        parts[c].append(span)
+    groups = [(list(clip.legs), part) for clip, part in zip(clips, parts)]
+    while len(groups) > 1:
+        durations = [sum(span.duration_s for span in part) for _, part in groups]
+        i = min(range(len(groups)), key=durations.__getitem__)
+        if durations[i] >= MIN_CLIP_S - 1e-9:
+            break
+        if i == 0:
+            j = 1
+        elif i == len(groups) - 1:
+            j = i - 1
+        else:
+            j = i - 1 if durations[i - 1] <= durations[i + 1] else i + 1
+        a, b = min(i, j), max(i, j)
+        groups[a] = (groups[a][0] + groups[b][0], groups[a][1] + groups[b][1])
+        del groups[b]
+    return [(Clip(tuple(clip_legs)), tuple(part)) for clip_legs, part in groups]

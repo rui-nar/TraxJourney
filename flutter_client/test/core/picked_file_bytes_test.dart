@@ -31,7 +31,10 @@ final class _FakePlatformFile extends PlatformFile {
   XFile get xFile => XFile.fromData(_bytes, name: name);
 
   @override
-  Future<int> length() async => _bytes.length;
+  Future<int?> length() async => _bytes.length;
+
+  @override
+  int? lengthSync() => _bytes.length;
 
   @override
   Future<Uint8List> readAsBytes() async {

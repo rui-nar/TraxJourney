@@ -4,7 +4,7 @@ library;
 
 import 'dart:async' show TimeoutException, Timer, StreamSubscription;
 import 'dart:typed_data' show Uint8List;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart' show LatLngBounds, MapEvent;
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:go_router/go_router.dart';
@@ -46,6 +46,7 @@ import 'social_share_dialog.dart';
 import 'sync_import_notifier.dart';
 import 'sync_import_dialog.dart';
 import 'video_config_dialog.dart';
+import 'video_selection.dart';
 import 'video_status_card.dart';
 import 'viewport_sync.dart';
 
@@ -330,6 +331,60 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     _videoStatusNotifier.resume(widget.projectRef);
   }
 
+  // The trip's name changed in the URL — a rename this screen followed
+  // (issue #679, D3). The State is kept, so what initState keyed on the old
+  // name moves to the new one here.
+  @override
+  void didUpdateWidget(AppScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.projectName == oldWidget.projectName ||
+        widget.ownerId != oldWidget.ownerId) {
+      return;
+    }
+    final notifier = context.read<ProjectNotifier>();
+    final userId = context.read<AuthNotifier>().user?.id;
+    // A name change the notifier does not know about (R1-2): logged only.
+    if (notifier.ref?.name != widget.projectName) {
+      debugPrint('AppScreen: trip name changed from "${oldWidget.projectName}" '
+          'to "${widget.projectName}", notifier holds "${notifier.ref?.name}"');
+    }
+    saveLastOpenedProject(
+        userId, notifier.ref ?? widget.projectRef.resolveRoleFor(userId));
+    _videoStatusNotifier.retarget(oldWidget.projectRef, widget.projectRef);
+    _posterStatusNotifier.retarget(oldWidget.projectRef, widget.projectRef);
+  }
+
+  // Set while a _followRename() is scheduled, so a rebuild before it runs
+  // does not schedule a second one.
+  bool _followRenameScheduled = false;
+
+  /// Moves this screen's URL to the new name of a rename made from it
+  /// (issue #679, D2). Only while this screen is on top: a page opened from
+  /// it meanwhile is left alone, and the rename followed once it closes.
+  void _followRename() {
+    _followRenameScheduled = false;
+    if (!mounted || GoRouter.maybeOf(context) == null) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    final to = context.read<ProjectNotifier>().takeRename(widget.projectRef);
+    if (to == null) return;
+    // Same guard as the view toggle: the map may not have attached yet.
+    double? lat, lng, zoom;
+    try {
+      final cam = _mapController.mapController.camera;
+      lat = cam.center.latitude;
+      lng = cam.center.longitude;
+      zoom = cam.zoom;
+    } catch (_) {}
+    context.replace(viewportSyncPath(
+      basePath: '/app',
+      projectName: to.name,
+      ownerId: widget.ownerId,
+      lat: lat,
+      lng: lng,
+      zoom: zoom,
+    ));
+  }
+
   @override
   void dispose() {
     _mapEventSub?.cancel();
@@ -483,11 +538,23 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     if (!mounted) return;
     final notifier = context.read<ProjectNotifier>();
     final messenger = ScaffoldMessenger.of(context);
+    // "Selection only" shows the days the map highlights now
+    // (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, D7).
+    final s = notifier.selectionFacet;
+    final selection = videoSelection(
+      items: notifier.itemsFacet.items,
+      activities: notifier.itemsFacet.activities,
+      selectedDay: s.selectedDay,
+      selectedDays: s.selectedDays,
+      selectedActivityId: s.selectedActivityId,
+      selectedSegmentId: s.selectedSegmentId,
+    );
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => VideoConfigDialog(
         projectRef: widget.projectRef,
+        selection: selection,
         activities: () => notifier.itemsFacet.activities,
         onStarted: (jobId) {
           _videoStatusNotifier.start(ref: widget.projectRef, jobId: jobId);
@@ -793,6 +860,20 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     // The notifier itself, so an account change (a new notifier, with new
     // facets) rebuilds the facet listeners below. Its notifies do not.
     final notifier = context.select<ProjectNotifier, ProjectNotifier>((n) => n);
+    // A rename made from this trip (issue #679, D2), followed once this
+    // screen is on top: read here so either change rebuilds it, however
+    // settings was left and whenever the rename answered.
+    final renamedFrom =
+        context.select<ProjectNotifier, ProjectRef?>((n) => n.pendingRenameFrom);
+    final isCurrent = ModalRoute.of(context)?.isCurrent ?? false;
+    if (isCurrent &&
+        !_followRenameScheduled &&
+        renamedFrom != null &&
+        renamedFrom.name == widget.projectName &&
+        renamedFrom.ownerId == widget.ownerId) {
+      _followRenameScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _followRename());
+    }
 
     final isNarrow = MediaQuery.sizeOf(context).width < 720;
 
@@ -886,7 +967,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           ListenableBuilder(
             listenable: Listenable.merge(
                 [notifier.selectionFacet, notifier.itemsFacet]),
-            builder: (_, __) {
+            builder: (_, _) {
               final active = notifier.selectionFacet.hasActiveFilter;
               return IconButton(
                 icon: Badge(
@@ -945,6 +1026,8 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                   );
                   case 5: context.push('/settings');
                   case 6: context.go('/projects');
+                  case 7: context.push(
+                      _route('/photo-upgrade'));
                 }
               },
               itemBuilder: (_) => [
@@ -965,6 +1048,13 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                   child: ListTile(
                     leading: Icon(Icons.explore_outlined),
                     title: Text('Import steps from Polarsteps'),
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 7,
+                  child: ListTile(
+                    leading: Icon(Icons.photo_library_outlined),
+                    title: Text('Upgrade photos from Immich…'),
                   ),
                 ),
                 const PopupMenuItem(
@@ -1029,6 +1119,12 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                   _route('/polarsteps-import')),
             ),
             IconButton(
+              icon: const Icon(Icons.photo_library_outlined),
+              tooltip: 'Upgrade photos from Immich…',
+              onPressed: () => context.push(
+                  _route('/photo-upgrade')),
+            ),
+            IconButton(
               icon: const Icon(Icons.upload_file),
               tooltip: 'Import GPX file',
               onPressed: () => _openGpxImportDialog(context),
@@ -1071,7 +1167,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           // ── Auto-sync banner ───────────────────────────────────────────
           Selector<ProjectNotifier, bool>(
             selector: (_, n) => n.pendingSync != null,
-            builder: (context, hasSync, __) {
+            builder: (context, hasSync, _) {
               if (!hasSync) return const SizedBox.shrink();
               final n = context.read<ProjectNotifier>();
               final strava = n.pendingSync!.strava.length;
@@ -1100,7 +1196,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           // ── Offline / stale-cache banner ──────────────────────────────────
           Selector<ProjectNotifier, bool>(
             selector: (_, n) => n.offlineFromCache,
-            builder: (context, offline, __) {
+            builder: (context, offline, _) {
               if (!offline) return const SizedBox.shrink();
               final n = context.read<ProjectNotifier>();
               return MaterialBanner(
@@ -1133,7 +1229,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           // ── Degraded-route upgrade banner (issue #207) ───────────────────
           Selector<ProjectNotifier, bool>(
             selector: (_, n) => n.degradedRouteUpgradeAvailable,
-            builder: (context, hasUpgrade, __) {
+            builder: (context, hasUpgrade, _) {
               if (!hasUpgrade) return const SizedBox.shrink();
               final n = context.read<ProjectNotifier>();
               return MaterialBanner(
@@ -1171,7 +1267,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                 SizedBox(
                   width: _panelWidth,
                   child: Consumer<ProjectNotifier>(
-                    builder: (_, n, __) => ActivityPanel(
+                    builder: (_, n, _) => ActivityPanel(
                       notifier: n,
                       mapController: _mapController,
                       scrollController: _activityScrollController,
@@ -1193,7 +1289,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                       RepaintBoundary(child: kPerfNoMap
                           ? const ColoredBox(color: Color(0xFF334155))
                           : Consumer<ProjectNotifier>(
-                        builder: (_, n, __) => ManageMapPanel(
+                        builder: (_, n, _) => ManageMapPanel(
                           key: _mapPanelKey,
                           notifier: n,
                           mapController: _mapController,
@@ -1223,7 +1319,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                               notifier.selectionFacet,
                               notifier.styleFacet,
                             ]),
-                            builder: (ctx, __) {
+                            builder: (ctx, _) {
                               final selection = notifier.selectionFacet;
                               final selActId = selection.selectedActivityId;
                               final selDay = selection.selectedDay;
@@ -1284,7 +1380,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                 RepaintBoundary(child: kPerfNoMap
                     ? const ColoredBox(color: Color(0xFF334155))
                     : Consumer<ProjectNotifier>(
-                  builder: (_, n, __) => ManageMapPanel(
+                  builder: (_, n, _) => ManageMapPanel(
                     key: _mapPanelKey,
                     notifier: n,
                     mapController: _mapController,
@@ -1316,7 +1412,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                         notifier.selectionFacet,
                         notifier.styleFacet,
                       ]),
-                      builder: (ctx, __) {
+                      builder: (ctx, _) {
                         final selActId =
                             notifier.selectionFacet.selectedActivityId;
                         final selDay = notifier.selectionFacet.selectedDay;
@@ -1344,7 +1440,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                   child: Align(
                     alignment: Alignment.topLeft,
                     child: Consumer<ProjectNotifier>(
-                      builder: (_, n, __) => MobileActivityPanelOverlay(
+                      builder: (_, n, _) => MobileActivityPanelOverlay(
                         notifier: n,
                         mapController: _mapController,
                         height: mapHeight,

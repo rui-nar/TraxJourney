@@ -6,7 +6,7 @@
 // again. The page is laid out in the real fonts (test/helpers/real_fonts.dart),
 // so an overflow anywhere on it fails the test as well.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/core/theme.dart';
 import 'package:traxjourney_client/src/auth/welcome_screen.dart';

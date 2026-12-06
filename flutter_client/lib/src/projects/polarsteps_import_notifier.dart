@@ -337,11 +337,11 @@ class PolarstepsImportNotifier extends ChangeNotifier {
         'project_name': ref.name,
         'date': date,
         'geo_mode': (lat != null && lon != null) ? 'custom' : 'start_of_day',
-        if (encName != null) 'name': encName,
-        if (encDescription != null) 'description': encDescription,
-        if (lat != null) 'lat': lat,
-        if (lon != null) 'lon': lon,
-        if (stepId != null) 'polarsteps_step_id': stepId,
+        'name': ?encName,
+        'description': ?encDescription,
+        'lat': ?lat,
+        'lon': ?lon,
+        'polarsteps_step_id': ?stepId,
       };
       final result = await _postWithRetry(ref.withOwner('/api/memories/'), body);
       final memId = result['id']?.toString();

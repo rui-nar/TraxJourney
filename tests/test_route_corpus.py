@@ -398,7 +398,7 @@ def test_a_leg_expected_to_miss_fails_when_the_stores_find_a_route(
                    [ferry_leg(expect={"local_miss": True})]) == 1
     status, line = status_of(capsys, "West -> East")
     assert status == rc.FAIL
-    assert "resolved locally (relation), expected a local miss" in line
+    assert "resolved locally (ferry_relation), expected a local miss" in line
 
 
 def test_a_known_bad_ferry_leg_that_starts_resolving_fails_the_run(

@@ -85,7 +85,7 @@ $adb = Sdk-Tool 'platform-tools\adb.exe' 'adb'
 $emulator = Sdk-Tool 'emulator\emulator.exe' 'emulator'
 
 # ── JDK ───────────────────────────────────────────────────────────────────────
-# Gradle 9.3.1 (flutter_client/android/gradle/wrapper) runs on JDK 17-25; AGP
+# Gradle 9.5.0 (flutter_client/android/gradle/wrapper) runs on JDK 17-26; AGP
 # needs 17+. Revisit $JDK_MAX when the wrapper moves. The JDK CI builds with is
 # flutter_client/android/.java-version (setup-java reads the same file), and is
 # preferred here so a local build matches CI. A JAVA_HOME left pointing at an
@@ -93,7 +93,7 @@ $emulator = Sdk-Tool 'emulator\emulator.exe' 'emulator'
 # path — fails the build with a message that says nothing about JAVA_HOME, so
 # check it explicitly.
 $JDK_MIN = 17
-$JDK_MAX = 25
+$JDK_MAX = 26
 $JDK_CI = [int](Get-Content (Join-Path $CLIENT 'android\.java-version') -TotalCount 1).Trim()
 
 function Get-JavaMajor([string]$javaHome) {

@@ -261,6 +261,12 @@ admin seed, and the scheduled jobs. Only the API container owns those: two
 containers racing `alembic upgrade head` at boot, or each taking its own nightly
 backup and 60 s WAL checkpoint, is the failure that guards against.
 
+`worker-poster` also consumes the `photos` queue (Immich photo upgrades, #33).
+Its command is `["/worker-entrypoint.sh", "poster", "photos", "default", "resolve"]`
+and it sets `HEIF_DECODE_MEMORY_MIB: "896"` in its own `environment`, as
+`docker-compose.yml.example` shows. Without a worker on `photos`, scans and
+applies answer 503.
+
 Keep all three worker services on the **same image tag** as the API. They share
 one image and only the API runs migrations, so a worker left on an older tag
 would run stale job code against a schema it does not know about.
@@ -1182,9 +1188,11 @@ is harmless.
       theoretical one (issue #209): a route resolution alone measured over
       512M in the API process. Sizing the per-container memory limits in
       `docker-compose.yml.example` generously enough to survive a real
-      resolve/poster/video peak (~4.2 GB for one full stack, now that
-      `worker-video`'s 896M limit is in the total — sized from docs/VIDEO.md's
-      measured peak RSS of 363 MB for the renderer plus 318 MB for ffmpeg at
-      1080p) leaves too little headroom for a second full stack plus the OS on
-      this 4 GB host — unresolved; needs either more host RAM or not running
-      both stacks' workers at full concurrency simultaneously.
+      resolve/poster/video peak (4224 MiB, i.e. 4.125 GiB, for one full
+      stack, now that `worker-video`'s 896M limit is in the total — sized
+      from docs/VIDEO.md's measured peak RSS of 363 MB for the renderer plus
+      318 MB for ffmpeg at 1080p) is already more than this 4 GB host has,
+      for one stack, before the OS and before val (#642: Docker reads "M" as
+      MiB, so the earlier "~4.2 GB" understated it). Unresolved; needs more
+      host RAM. Not running val's workers at full concurrency only helps
+      while prod's own containers do not peak together.

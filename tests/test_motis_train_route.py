@@ -14,11 +14,15 @@ of it, so it was unfindable. Matching now happens on a departure board.
 from __future__ import annotations
 
 import json
+import logging
 import math
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
+import requests
 
 import src.services.hafas_service as svc
 from src.services.hafas_service import HafasError, get_train_route
@@ -64,15 +68,27 @@ def _geocodes() -> dict:
     }
 
 
+class _Body:
+    """A ``path_statuses`` item served as a 200 response with this payload."""
+
+    def __init__(self, payload):
+        self.payload = payload
+
+
 class _Motis:
     """Stand-in for the live MOTIS API, recording every request it serves."""
 
-    def __init__(self, geocode=None, boards=None, trip=None, trips=None, statuses=None):
+    def __init__(self, geocode=None, boards=None, trip=None, trips=None, statuses=None,
+                 path_statuses=None):
         self.geocode = geocode if geocode is not None else _geocodes()
         self.boards = boards if boards is not None else [_fx("motis_stoptimes_hamburg.json")]
         self.trip = trip if trip is not None else _fx("motis_trip_ice75.json")
         self.trips = trips           # tripId -> payload, when the board is ambiguous
         self.statuses = list(statuses or [])   # queued HTTP statuses to serve first
+        # Per-path queues, served after ``statuses``: an int (HTTP status), an
+        # exception instance (raised) or a _Body. Keyed by the last path part,
+        # with "?arriveBy" appended for the backward board probe.
+        self.path_statuses = {k: list(v) for k, v in (path_statuses or {}).items()}
         self.calls: list[tuple[str, dict]] = []
         self._board_i = 0
 
@@ -80,6 +96,15 @@ class _Motis:
         self.calls.append((url, dict(params or {})))
         if self.statuses:
             return _Resp(None, self.statuses.pop(0))
+        key = url.rsplit("/", 1)[-1] + ("?arriveBy" if "arriveBy" in (params or {}) else "")
+        queued = self.path_statuses.get(key)
+        if queued:
+            item = queued.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            if isinstance(item, _Body):
+                return _Resp(item.payload)
+            return _Resp(None, item)
         if url.endswith("/reverse-geocode"):
             if isinstance(self.geocode, dict):
                 return _Resp(self.geocode.get(params["place"], []))
@@ -308,6 +333,101 @@ class TestServiceDayWindow:
         assert second["pageCursor"] == "LATER|1788300000"
         assert "time" not in second
         assert route.stops[-1]["name"] == "Offenburg Bahnhof"
+
+
+# ---------------------------------------------------------------------------
+# A date before Transitous's timetable data (issue #669)
+# ---------------------------------------------------------------------------
+
+# Transitous holds only its current feeds. Asked for 2026-08-24, the live
+# Hamburg board's first entry was weeks later, and a backward probe from the
+# day's end came back empty.
+_PRE_DATA_DATE = "2026-08-24"
+
+
+def _board_after_the_day() -> dict:
+    """The Hamburg board with every entry moved 62 days on, into November."""
+    board = _fx("motis_stoptimes_hamburg.json")
+    for entry in board["stopTimes"]:
+        place = entry["place"]
+        for field in ("departure", "arrival"):
+            if place.get(field):
+                moved = datetime.fromisoformat(place[field].replace("Z", "+00:00"))
+                place[field] = (moved + timedelta(days=62)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return board
+
+
+def _first_local_date(board) -> str:
+    first = board["stopTimes"][0]["place"]["departure"]
+    when = datetime.fromisoformat(first.replace("Z", "+00:00"))
+    return when.astimezone(ZoneInfo("Europe/Berlin")).strftime("%Y-%m-%d")
+
+
+class TestDateBeforeTheTimetableData:
+    def test_pre_data_date_says_so_and_names_the_first_date(self):
+        board = _board_after_the_day()
+        api = _Motis(boards=[board, {"stopTimes": []}])
+        with patch("src.services.hafas_service.requests.get", api):
+            with pytest.raises(HafasError) as raised:
+                _resolve(date=_PRE_DATA_DATE)
+
+        message = str(raised.value)
+        assert "No timetable data" in message
+        assert _first_local_date(board) == "2026-11-01"
+        assert "2026-11-01" in message
+        assert _PRE_DATA_DATE in message
+        assert "not found departing" not in message
+
+        boards = [p for u, p in api.calls if u.endswith("/stoptimes")]
+        assert len(boards) == 2
+        assert "arriveBy" not in boards[0]
+        probe = boards[1]
+        assert probe["arriveBy"] == "true"
+        assert probe["n"] == 1
+        # The probe looks back from the end of the local service day.
+        assert probe["time"] == "2026-08-24T22:00:00Z"
+        assert probe["stopId"] == boards[0]["stopId"]
+        assert probe["radius"] == boards[0]["radius"]
+        assert probe["mode"] == boards[0]["mode"]
+
+    def test_empty_forward_board_is_not_a_date_problem(self):
+        """No rail departure at all from the requested day on is what a pin far
+        from any indexed station produces: no probe, the old message."""
+        api = _Motis(boards=[{"stopTimes": []}])
+        with patch("src.services.hafas_service.requests.get", api):
+            with pytest.raises(HafasError, match="not found departing"):
+                _resolve(date=_PRE_DATA_DATE)
+        assert api.paths().count("stoptimes") == 1
+
+    def test_empty_day_with_earlier_data_is_still_not_found(self):
+        """A seasonal line or a quiet station: the day is empty, but the feed
+        does have departures before it, so the date is not the cause."""
+        board = _board_after_the_day()
+        earlier = {"stopTimes": [_fx("motis_stoptimes_hamburg.json")["stopTimes"][0]]}
+        api = _Motis(boards=[board, earlier])
+        with patch("src.services.hafas_service.requests.get", api):
+            with pytest.raises(HafasError, match="not found departing"):
+                _resolve(date=_PRE_DATA_DATE)
+        assert api.paths().count("stoptimes") == 2
+
+    @pytest.mark.parametrize("failure", [
+        pytest.param([503, 503, 503], id="retries-exhausted"),
+        pytest.param([404], id="non-retryable-4xx"),
+        pytest.param([requests.Timeout("read timed out")], id="timeout"),
+        pytest.param([_Body([])], id="list-body"),
+    ])
+    def test_failed_probe_keeps_the_not_found_message(self, failure, caplog):
+        api = _Motis(boards=[_board_after_the_day()],
+                     path_statuses={"stoptimes?arriveBy": failure})
+        with patch("src.services.hafas_service.requests.get", api):
+            with caplog.at_level(logging.INFO, logger="src.services.hafas_service"):
+                with pytest.raises(HafasError, match="not found departing"):
+                    _resolve(date=_PRE_DATA_DATE)
+
+        probes = [p for u, p in api.calls
+                  if u.endswith("/stoptimes") and "arriveBy" in p]
+        assert len(probes) == len(failure)
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 # ---------------------------------------------------------------------------

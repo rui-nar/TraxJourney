@@ -52,7 +52,7 @@ Map<String, dynamic> _meta({List<List<num>>? profile}) => {
       'name': 'Trip',
       'lock_version': 1,
       'activities': [
-        {'id': '1', if (profile != null) 'elevation_profile': profile}
+        {'id': '1', 'elevation_profile': ?profile}
       ],
       'items': [
         {'item_type': 'activity', 'activity_id': '1'}

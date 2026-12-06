@@ -96,3 +96,4 @@ vps.txt
 # fixture belongs in the repo.
 *.osm.pbf
 !tests/fixtures/*.osm.pbf
+graphify-out/GRAPH_REPORT.md

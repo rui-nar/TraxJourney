@@ -240,6 +240,20 @@ def _check_pacing(decoded):
     assert sum(d for _, d, _ in decoded) == LENGTH_S * 1000
 
 
+# libwebp's animation encoder treats a pixel as unchanged when it moves by less
+# than a quality-derived margin, about 10 levels per channel at quality 50
+# (renderer.PREVIEW_KEY_FRAMES), and merges a frame with no other change into
+# the one before. Bit-identical frames merged until the marker was halved
+# (2026-12-04): its 7 px sprite moving less than a pixel in overview mode now
+# changes 1-3 pixels by at most 5 levels, and libwebp merges those frames too.
+# A merge may only hide a change within that margin, never a visible one.
+WEBP_MERGE_MAX_LEVEL = 10
+
+
+def _max_level_diff(a, b) -> int:
+    return max(hi for _, hi in ImageChops.difference(a, b).getextrema())
+
+
 def _distance(a, b) -> float:
     return sum(ImageStat.Stat(ImageChops.difference(a, b)).mean) / 3
 
@@ -248,8 +262,8 @@ def _distance(a, b) -> float:
 def test_the_webp_decodes_to_its_pre_encode_frames(mode, tmp_path, monkeypatch):
     """Each decoded frame is nearest to the pre-encode frame at its own start
     time and within the codec tolerance of it; every pre-encode frame libwebp
-    merged into a longer one is bit-identical to the one kept, so a merge
-    never hides a real change."""
+    merged into a longer one is within libwebp's margin of the one kept
+    (WEBP_MERGE_MAX_LEVEL), so a merge never hides a visible change."""
     _, pre, out = _write(mode, tmp_path, monkeypatch)
     assert len(pre) == PREVIEW_FRAMES
     decoded = _decode(out)
@@ -264,11 +278,15 @@ def test_the_webp_decodes_to_its_pre_encode_frames(mode, tmp_path, monkeypatch):
     for start, duration, image in decoded:
         k = start // renderer.PREVIEW_FRAME_MS
         span = range(k, k + duration // renderer.PREVIEW_FRAME_MS)
-        assert all(raw[j] == raw[k] for j in span), f"{mode}: merge over {span}"
+        assert all(_max_level_diff(pre[j], pre[k]) <= WEBP_MERGE_MAX_LEVEL for j in span), \
+            f"{mode}: merge over {span}"
 
         own = _distance(image, pre[k])
+        # Frames within libwebp's margin of pre[k] are the same frame to it.
         others = min((_distance(image, pre[j]) for data, j in distinct.items()
-                      if data != raw[k]), default=math.inf)
+                      if data != raw[k]
+                      and _max_level_diff(pre[j], pre[k]) > WEBP_MERGE_MAX_LEVEL),
+                     default=math.inf)
         assert own <= others, f"{mode} frame at {start} ms is nearer another frame"
         mean, far = _differs(image, pre[k])
         assert mean <= WEBP_CODEC_MEAN_TOLERANCE, f"{mode} frame {k}: codec mean {mean:.2f}"
@@ -431,3 +449,67 @@ def test_bench_preview_writes_the_webp_and_logs_the_summary(db, tmp_path, monkey
     lines = [r.getMessage() for r in caplog.records if "video render summary" in r.getMessage()]
     assert len(lines) == 1 and "kind=preview" in lines[0] and "camera=variable" in lines[0]
     assert "output:" in capsys.readouterr().out
+
+
+# ── portrait frames (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D5) ──────────────
+
+TARGET_PORTRAIT = (720, 1280)
+
+
+def test_the_preview_size_follows_the_frame_orientation():
+    assert renderer.preview_size((1280, 720)) == (320, 180) == renderer.PREVIEW_SIZE
+    assert renderer.preview_size((1920, 1080)) == (320, 180)
+    assert renderer.preview_size((720, 1280)) == (180, 320)
+    assert renderer.preview_size((1080, 1920)) == (180, 320)
+
+
+def test_a_portrait_frame_has_the_zoom_offset_of_its_wide_twin():
+    assert renderer.preview_zoom_offset((720, 1280)) == pytest.approx(2.0)
+    assert renderer.preview_zoom_offset((1080, 1920)) == renderer.preview_zoom_offset((1920, 1080))
+    assert renderer.preview_zoom_offset((1280, 720)) == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+def test_a_portrait_preview_draws_180x320_with_the_video_shots_two_zoom_levels_lower(
+        mode, tmp_path, monkeypatch):
+    tl = preview_timeline()
+    calls = _spy_on_webp_encoder(monkeypatch)
+    frames = renderer._preview_frame_renderer(tl, TARGET_PORTRAIT, mode, "Four-leg trip",
+                                              fake_tile)
+    assert frames.size == (180, 320)
+    video = camera_path(tl, 30, TARGET_PORTRAIT, mode)
+    assert len(frames.shots) == PREVIEW_FRAMES
+    for k, shot in enumerate(frames.shots):
+        v = video[_video_index(k)]
+        assert math.isclose(shot.lon, v.lon, abs_tol=1e-9)
+        assert math.isclose(shot.lat, v.lat, abs_tol=1e-9)
+        assert math.isclose(shot.zoom, v.zoom - 2.0, abs_tol=1e-9)
+    if mode == "variable":
+        out = renderer._write_preview_webp(frames, tmp_path / "portrait.webp")
+        assert all(image.size == (180, 320) for image in calls[0])
+        assert Image.open(out).size == (180, 320)
+
+
+def test_render_preview_of_a_portrait_request_is_180x320(db, tmp_path):
+    out = render_preview(
+        job_id=1, user_info_id=db["owner"], project_id=db["trip"],
+        request={"length_s": 10, "height": 1280, "width": 720, "format": "mobile",
+                 "camera": "variable"},
+        out_path=tmp_path / "preview.webp", geometry=None, progress=lambda f, s: None,
+        tile_fetcher=fake_tile)
+    assert Image.open(out).size == (180, 320)
+
+
+def test_bench_preview_of_the_mobile_format_is_180x320(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(tile_stitcher, "_default_tile_fetcher", lambda: fake_tile)
+    targets = []
+    real = bench._preview_frame_renderer
+    monkeypatch.setattr(bench, "_preview_frame_renderer",
+                        lambda tl, size, *a, **kw: targets.append(size) or real(tl, size, *a, **kw))
+    out_dir = tmp_path / "out"
+    rc = bench.main(["--project", "Ride trip", "--owner", str(db["owner"]),
+                     "--length", "10", "--height", "720", "--format", "mobile",
+                     "--preview", "--out", str(out_dir)])
+    assert rc == 0
+    assert targets == [(720, 1280)]
+    assert Image.open(out_dir / "bench.webp").size == (180, 320)

@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -139,14 +139,26 @@ class _TraxJourneyAppState extends State<TraxJourneyApp> {
     final themeMode = context.watch<ThemeNotifier>().mode;
     // Router is created once and reused — recreating it would destroy nav stack.
     _router ??= buildRouter(context);
-    return MaterialApp.router(
+    return buildAppShell(routerConfig: _router!, themeMode: themeMode);
+  }
+}
+
+/// The app's [MaterialApp.router] around [routerConfig].
+///
+/// Apart from [TraxJourneyApp] only so a test can pump this exact
+/// configuration with routes of its own (test/app/third_party_widgets_test.dart).
+MaterialApp buildAppShell({
+  required RouterConfig<Object> routerConfig,
+  required ThemeMode themeMode,
+}) =>
+    MaterialApp.router(
       title: kAppName,
       scaffoldMessengerKey: scaffoldMessengerKey,
       theme: lightTheme,
       darkTheme: darkTheme,
       themeMode: themeMode,
-      routerConfig: _router!,
-      // Wraps every page: SplashGate holds the brand splash over the app until
+      routerConfig: routerConfig,
+      // Wraps every page. SplashGate holds the brand splash over the app until
       // the persisted session has been restored; VersionGate detects a stale
       // cached web bundle (client APP_VERSION != deployed /api/version) and
       // surfaces a Reload prompt.
@@ -157,5 +169,3 @@ class _TraxJourneyAppState extends State<TraxJourneyApp> {
       showPerformanceOverlay: kPerfTiming,
       debugShowCheckedModeBanner: false,
     );
-  }
-}

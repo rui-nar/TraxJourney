@@ -17,7 +17,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlmodel import Session, select
 
 from models.project_db import (
@@ -28,6 +28,7 @@ from models.project_db import (
     DBMemoryTranslation,
     DBPerson,
     DBPersonGroup,
+    DBPhotoUpgradeScan,
     DBProject,
     DBProjectInvite,
     DBProjectItem,
@@ -45,6 +46,7 @@ from models.project_db import (
     DBDeviceKey,
     DBJournalEntry,
     DBRecoveryWrap,
+    delete_photo_upgrade_scans,
 )
 from models.billing import StoreSubscription, Subscription, SubscriptionRefund, UserUsage
 from models.user import (
@@ -887,6 +889,14 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     _delete_all(DBPosterJob, DBPosterJob.user_info_id == user_info_id)
     _delete_all(DBVideoJob, DBVideoJob.user_info_id == user_info_id)
     _delete_all(DBRouteJob, DBRouteJob.user_info_id == user_info_id)
+    # Photo-upgrade scans (issue #33, D8): this user's own, on any trip, and
+    # every scan of this user's trips, which go with the trips. Their album
+    # photos and suggestions with them.
+    scan_owned = DBPhotoUpgradeScan.user_info_id == user_info_id
+    if project_ids:
+        scan_owned = or_(scan_owned,
+                         DBPhotoUpgradeScan.project_id.in_(project_ids))
+    delete_photo_upgrade_scans(sess, scan_owned)
 
     if project_ids:
         _delete_all(DBMemory, DBMemory.project_id.in_(project_ids))

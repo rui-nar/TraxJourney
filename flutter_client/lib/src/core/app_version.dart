@@ -7,7 +7,7 @@
 /// is the whole reason [VersionGate] exists.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Set by `--dart-define=APP_VERSION` at build time; already carries its `v`
 /// prefix from the release tag, so it is shown verbatim.
@@ -72,7 +72,7 @@ class VersionText extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<String?>(
         valueListenable: serverVersion,
-        builder: (_, server, __) => Text(
+        builder: (_, server, _) => Text(
           '$prefix${versionLabel(kClientVersion, server, omitUnknownServer: omitUnknownServer)}',
           style: style,
           textAlign: textAlign,

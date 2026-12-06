@@ -7,7 +7,7 @@
 /// Pumped under the real app theme throughout — see billing_section_test.dart.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/billing/billing_section.dart';
 import 'package:traxjourney_client/src/billing/billing_service.dart';
@@ -142,7 +142,7 @@ Map<String, dynamic> _me({
     'withdrawal_open': withdrawalOpen,
     'purchase_channels': channels,
     'store_account_token': 'token-1',
-    if (portal != null) 'portal_available': portal,
+    'portal_available': ?portal,
     'limits': {
       'max_projects': 1,
       'max_storage_bytes': 500 * _mb,

@@ -188,8 +188,12 @@ class ConnectingSegment:
     #   before the stamp existed — see RESOLVER_VERSION in src/jobs/route_jobs.py
     #   for what a bump means, what it costs, and why 0 means "re-resolve me".
     route_strategy: Optional[str] = None    # how the geometry was obtained:
-    #   relation_uic | relation_endpoints | coordinate_dijkstra | straight |
-    #   motis_trip | ferry | bus | manual. RailGeometry.strategy was computed
+    #   rail: relation_uic | relation_endpoints | coordinate_dijkstra |
+    #   straight | motis_trip; ferry: ferry_relation | ferry_way_dijkstra |
+    #   ferry_yes_dijkstra | straight; bus: bus_relation | bus_way_dijkstra |
+    #   straight; manual. "straight" is shared by every mode (the route corpus
+    #   keys on it), so read it with segment_type. Rows resolved before #653
+    #   hold plain "ferry" or "bus" instead. RailGeometry.strategy was computed
     #   and logged on every resolve and then discarded, so "which trips does
     #   this resolver bug affect" was unanswerable; persisting it costs nothing
     #   and makes it one query.

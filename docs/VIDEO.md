@@ -34,6 +34,161 @@ core, and each one buffers frames. On a 10-core host that took about 560 MB
 at 1080p on its own, and four threads still keep up with the frames Python
 draws.
 
+## Lengths, pacing and selection
+
+(docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md.) A request carries three choices,
+parsed into one `VideoOptions` (`src/video/options.py`). The API and the worker
+both build the timeline with `timeline_for_options`, so the length the API
+stores is the one the worker renders (D10).
+
+- **Fit pacing** (`pacing: "fit"`, the default): `length_s` is 10, 30, 60 or
+  90 s, and the clips share it by √(real duration). The title and end cards
+  scale with the clip budget *B*: title `min(2.5, B / 7.5)`, end
+  `min(3.0, B / 5)`. A 10 s video has a 1.0 s title, a 1.5 s end card and up
+  to 5 clips. 30, 60 and 90 s are unchanged (D1, D2).
+- **Real-time** (`pacing: "per_day"`, `seconds_per_day` from 0.5 to 10 in
+  steps of 0.5): every day of the **day axis** gets exactly that many seconds.
+  The axis is every day from the first dated leg to the last, or the selected
+  days. Legs play in day order. Inside a day they share its time in
+  proportion to their real duration. A day with no leg is a rest day: the
+  marker holds, the date ticker shows the day, and the speed badge is hidden.
+  The length is computed (`real_time_length`): days × *s* plus the cards, at
+  least 10 s and at most **180 s** (D3–D6). The camera's clips are grouped as in
+  fit pacing, then merged to at least `MIN_CLIP_S`, on a linear clock.
+- **Selection** (`days`, a list of ISO dates, at most 1,000): only the items
+  whose day is one of them are drawn. An item's day follows the map's rule,
+  `item_days` (D7, D8). Days not in the list are jumped. "Day N" still counts
+  from the trip's day 1, as the app does (`trip_day_one`).
+
+**Plan, create and preview.** `POST …/video/plan` answers both pacings at
+once: `clip_counts` for 10/30/60/90 s, `days` (the axis length, 0 when no leg
+is dated) and `real_time_lengths` (`{"0.5": 12.0, …, "10.0": null}`, `null`
+over 180 s). It never refuses a real-time choice. Create and preview return
+422 `video_too_long` over 180 s and 422 `no_dates` with no dated leg. Both
+checks run before any row is written or any quota is used. `request_json`
+stores `length_s` (the computed total in real-time), `pacing`,
+`seconds_per_day`, sorted `days`, and the size and camera. A row without
+`pacing` (written before these options existed) renders as fit pacing, the
+full trip.
+
+**Consent for a selection (D9).** On an encrypted trip, the 409 lists only
+the encrypted activities on the selected days. A decrypted line sent for any
+other activity of the trip is checked as usual. It is then dropped before
+`geometry.json` is written, so it is neither drawn nor stored.
+
+**Preview.** A preview renders the same options. It stops after the video's
+first **90 s** (720 frames at 8 fps), so a 180 s video's preview costs a 90 s
+preview's time, memory and tile budget (D11).
+
+**Tile budget.** `max_tiles_for(length_s)` (`camera.py`) is 3,000 up to 90 s
+and grows in proportion above: 6,000 at 180 s. A long video keeps a 90 s
+video's basemap detail and fixed zoom (D13). The renderer and the bench pass
+it to `plan_bands`, and `fixed_zoom` uses it.
+
+The bench and `python -m src.video` take `--length`, `--seconds-per-day` and
+`--days 2026-07-04,2026-07-05`.
+
+## Overview framing and the rest of the trip
+
+(docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md.) With the `overview` camera and a
+selection, two more choices say how the selected days sit in the trip:
+
+- **`overview_framing`**: `"selection"` (default) fits the camera to the
+  selected days' route; `"trip"` fits it to the whole trip, everything a
+  full-trip video would draw (D2).
+- **`overview_context`**: `"none"` (default) draws nothing outside the
+  selection; `"faded"` draws the rest of the trip as a still white line at
+  alpha 64, under the selection's own route (D4).
+
+Both are accepted only with `camera: "overview"` and `days`: a non-default
+value otherwise is a 422 (D1). They are stored in `request_json` only when not
+the default, so a request without them stores and renders exactly as before.
+`timeline_for_options` puts the result on the timeline (`Timeline.frame_box`,
+`Timeline.context`), so the camera, the overlay, the preview and the bench
+need no new argument (D3). The plan response has `overview_options: true`; a
+client that doesn't see it hides both choices (D8).
+
+**Encrypted trips.** The faded trip draws every activity, so every encrypted
+activity of the trip needs its decrypted line: the 409 lists them all, and
+`geometry.json` keeps them all (D6). The whole-trip framing without the faded
+trip needs less: the 409's `bounds_required` lists the encrypted activities
+outside the selection, and the client sends `trip_bounds`
+(`{west, south, east, north}`, degrees, longitudes unwrapped so `west ≤ east`,
+at most 360° wide), the box that contains them, computed on the device (D5).
+`consent_required` still lists the selection's own encrypted activities. The
+409 body always has `bounds_required`, empty when no box is needed. An invalid
+box is a 422 whose detail names the field, never a value. A box that isn't
+needed is checked, then ignored.
+
+The box is derived from encrypted data, so it is handled like consent geometry
+(D7): it goes only to the job's `bounds.json` beside `geometry.json` (mode
+0600, written only when used), never to the row, a log line or an error.
+`delete_job_geometry` and the hourly sweep remove both files, so every path
+that deletes one deletes the other.
+
+The bench and `python -m src.video` take `--framing trip` and
+`--context faded` (the bench refuses them without `--camera overview`, as the
+API does). The CLI also takes `--trip-bounds W,S,E,N`, for testing, and prints
+the box it frames and the number of faded legs after the clips.
+
+## Formats: Wide and Mobile
+
+(docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, #621.) A request carries a `format`:
+
+| Format | Shape | Free (720) | Paid (1080) |
+|---|---|---|---|
+| `wide` (default) | 16:9 landscape | 1280×720 | 1920×1080 |
+| `mobile` | 9:16 portrait, for phones and vertical feeds | 720×1280 | 1080×1920 |
+
+- **`height` stays the quality tier**, 720 or 1080, and is the frame's
+  **short side** in both formats. `frame_size(height, format)` (`api/video.py`)
+  derives the frame, so the 1080p paywall, the plan's `resolutions` and the
+  `max_video_height` limit apply to Mobile exactly as to Wide: Mobile at 1080
+  is refused on the free plan like Wide at 1080 (D1).
+- **Stored request.** `request_json` keeps the real `width` and `height` in
+  pixels. It gains `"format": "mobile"` for a Mobile job only, so a Wide job
+  stores what it always did. Everything below the API reads the frame, not the
+  format: a portrait frame is one where `width < height`. A row without
+  `format` is Wide (D2). No migration.
+- **Plan response.** `VideoPlanOut.formats` is `["wide", "mobile"]`. The client
+  shows the Format control only when the plan lists `"mobile"`, so a new client
+  talking to an older server never offers a format the server would ignore.
+- **Overlay sizes follow the short side** (D3). Line widths, marker, margins
+  and HUD fonts come from `min(width, height)`, so a 720×1280 frame is drawn at
+  the same visual size as 1280×720, and Wide output is unchanged. Every line of
+  the title and end cards is fitted to 0.85 of the width (D4).
+- **Portrait safe area** (D4). Vertical feeds draw their own UI over a video, so
+  in a portrait frame the HUD and the cards (`Overlay.content_rect`) keep out of
+  the top 10 % and the bottom 20 % of the height, and the bottom-right panel
+  out of the right 12 % of the width. Wide frames have none. Only
+  TraxJourney's overlays are kept clear: the route and the marker may pass
+  under the feed's UI. The overview camera's corner search uses the same
+  rectangles.
+- **The camera stays inside the world** (D6). Only longitude wraps, so a tall
+  frame fitting a long east–west span would show black above and below the
+  map. For portrait frames, `_keep_in_world` keeps the view's centre within
+  half a frame of the top and bottom edges, and the follow and fixed modes
+  also never zoom out past the point where the frame is as tall as the world.
+  The overview camera's held shot gets the centre clamp only, so it still shows
+  the whole route, so a trip wider than about 172° of longitude (the overview
+  fits it to 0.85 of the width, and a 9:16 frame is then taller than the
+  world) keeps black bands at the top and bottom. The zoom floor would only
+  hide part of the route from about 202.5°, which is why the overview doesn't
+  get it. Wide
+  frames are not clamped.
+- **Preview.** `preview_size` gives `(320, 180)` for a Wide video and
+  `(180, 320)` for a Mobile one. The zoom offset is `log2(width / preview
+  width)`, 4× in both (1280/320, 720/180), so the preview shows the video's
+  area (D5). The dialog's preview box takes the shape of the preview it shows,
+  not of the format now selected.
+- **Budgets.** A Mobile frame has the same pixel count as its Wide twin and tile
+  planning is area-based, so the memory and render-time budgets are unchanged
+  (D8).
+
+Only the bench (`python -m src.video.bench`) takes `--format wide|mobile`
+(default `wide`); `--height` is the tier, so `--height 1080 --format mobile`
+renders 1080×1920. `python -m src.video` takes neither flag.
+
 ## Camera (`src/video/camera.py`)
 
 `camera_path(timeline, fps, size, mode)` offers four camera values
@@ -59,7 +214,8 @@ returned frame by frame:
   cross-fade), the highest `z` at which (a) `z` is at most the floor of the
   median `CLIP_FILL` fit zoom of the relevant followed sub-legs — every one of
   them for `fixed_strict`, only those not fast at `z` for `fixed` — and (b)
-  the path's estimated tiles stay within `MAX_TILES`, else the floor.
+  the path's estimated tiles stay within `max_tiles_for` the video's length,
+  else the floor.
   `fixed`'s floor is 4; `fixed_strict`'s is 2, raised so a frame never spans
   more than 180° of longitude: `max(2, ceil(log2(width / 256)))` (3 at
   1920 px, 2 at 320 px).
@@ -84,7 +240,7 @@ returned frame by frame:
   and dropped after its last, so memory depends on a few frames of map, not
   on the trip's extent.
 - **Tile budget.** The planned tile count is checked before frame 1 against
-  `MAX_TILES` (3000). If the plan is over budget, the highest band is lowered
+  `max_tiles_for` the video's length (3000 up to 90 s). If the plan is over budget, the highest band is lowered
   one level at a time until the plan fits: coarser tiles, scaled up. The
   camera's framing never changes, and the render never fails for the budget.
 - **Prefetching.** Because every sheet is planned before frame 1, the order
@@ -174,7 +330,8 @@ a track in Fiji) is animated, framed and drawn along its short way.
   (`_panel`) are rounded rectangles drawn the same way, at 4× and scaled down.
 - **HUD** (clips only). The date ticker is top left, the speed badge bottom
   left, and the per-mode distance counters bottom right, in the order the
-  modes first appear in the trip.
+  modes first appear in the trip. In a Mobile frame the panels sit inside the
+  portrait safe area (see [Formats](#formats-wide-and-mobile)).
 - **Cards.** The title card shows the trip name, date range and total
   distance, and fades out over its last 0.5 s. The end card shows per-mode
   totals and fades in over 0.5 s. Text falls back to the emoji face, as the
@@ -210,6 +367,10 @@ ffmpeg 7.1) under Docker Desktop, 10 CPUs, with `--memory 896m` (the
   cores than this one, expect a slower render.
 - **Mapbox cost.** 1479 tiles for one 60 s trip is the real per-render
   Mapbox cost; `MAX_TILES` bounds it.
+- **Portrait twin.** `test_benchmark_1080p_portrait_60s` renders the same trip
+  at 1080×1920 (Mobile), gated by `VIDEO_BENCH=1` like the original and held
+  to the same gates, since the frame has the same pixel count (D8). The
+  one-frame memory test has a 1080×1920 twin too.
 
 ## Stage timings
 
@@ -256,9 +417,9 @@ summary line, without going through a job row, quota or the queue:
 
 ```
 python -m src.video.bench --project "Tour de France" --owner 3 \
-    --length 90 --height 1080 [--camera variable] [--preview] [--crf 20] \
-    [--tune animation] [--dump-frames 450,1350,2250] [--out DIR] \
-    [--profile FILE]
+    --length 90 --height 1080 [--format mobile] [--camera variable] \
+    [--preview] [--crf 20] [--tune animation] \
+    [--dump-frames 450,1350,2250] [--out DIR] [--profile FILE]
 ```
 
 - `--camera` is passed to the renderer as-is: `variable` (default),

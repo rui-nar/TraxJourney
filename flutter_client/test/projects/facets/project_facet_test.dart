@@ -138,7 +138,8 @@ void main() {
     n.dispose();
 
     for (final f in facets) {
-      expect(() => ChangeNotifier.debugAssertNotDisposed(f), throwsFlutterError);
+      // Flutter 3.50 moved ChangeNotifier to package:listen: with no binding, use after dispose throws StateError.
+      expect(() => ChangeNotifier.debugAssertNotDisposed(f), throwsStateError);
     }
   });
 

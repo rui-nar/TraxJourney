@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
@@ -261,7 +261,7 @@ class _StravaImportScreenState extends State<StravaImportScreen> {
           Selector<StravaImportNotifier, (int, int, int)>(
             selector: (_, n) =>
                 (n.selectedIds.length, n.activities.length, n.totalCount),
-            builder: (ctx, counts, __) {
+            builder: (ctx, counts, _) {
               final (selectedLen, activitiesLen, total) = counts;
               if (activitiesLen == 0) return const SizedBox.shrink();
               final notifier = ctx.read<StravaImportNotifier>();
@@ -425,7 +425,7 @@ class _StravaImportScreenState extends State<StravaImportScreen> {
       // ── Bottom bar ────────────────────────────────────────────────────────
       bottomNavigationBar: Selector<StravaImportNotifier, (int, bool)>(
         selector: (_, n) => (n.newCount, n.isLoading),
-        builder: (ctx, state, __) {
+        builder: (ctx, state, _) {
           final (newCount, isLoading) = state;
           return SafeArea(
             child: Padding(
@@ -498,7 +498,7 @@ class _ActivityTileState extends State<_ActivityTile> {
 
     return Selector<StravaImportNotifier, bool>(
       selector: (_, n) => n.selectedIds.contains(id),
-      builder: (context, selected, __) {
+      builder: (context, selected, _) {
         final theme = Theme.of(context);
         return ListTile(
           leading: Checkbox(

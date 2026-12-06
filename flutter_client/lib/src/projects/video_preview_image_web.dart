@@ -7,7 +7,7 @@ library;
 import 'dart:js_interop';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:web/web.dart' as web;
 
 class VideoPreviewImage extends StatefulWidget {

@@ -29,7 +29,7 @@ use `flutter run`, so `r` hot-reloads.
 
 Three things it handles that otherwise waste an afternoon:
 
-- **JDK.** The script finds a JDK 17–25 (the range Gradle 9.3.1 runs on) and
+- **JDK.** The script finds a JDK 17–26 (the range Gradle 9.5.0 runs on) and
   uses it for that run, preferring the version CI builds with. That version is
   in `flutter_client/android/.java-version`, which CI's `setup-java` reads too,
   so change it there only. If `JAVA_HOME` points at a directory that no longer
@@ -274,6 +274,15 @@ Owner steps, in the Play and Google Cloud consoles:
    in step 2.
 5. **Closed test.** Recruit 12 or more closed testers early; the 14-day closed
    test starts once the in-app purchase work (#581) ships.
+
+An install below the server's `MIN_CLIENT_VERSION` (docs/RELEASING.md) shows
+"Update required", whose button opens this Play listing: the Play Store app
+through `market://details?id=com.traxjourney.app`, or
+`https://play.google.com/store/apps/details?id=com.traxjourney.app` on a device
+without it. That includes sideloaded APKs: Play signs with the same key (PEPK,
+step 1), so its build installs over them. Below the button, "Or download the
+APK" opens the latest GitHub release, for devices without Play and while Play
+only has the internal track (#634).
 
 ## Changing the icon
 

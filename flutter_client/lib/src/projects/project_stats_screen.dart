@@ -2,7 +2,7 @@
 library;
 
 import 'package:fl_chart/fl_chart.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../auth/auth_notifier.dart';
@@ -333,7 +333,7 @@ class _ProjectStatsScreenState extends State<ProjectStatsScreen> {
                     context.select<ProjectNotifier, ProjectNotifier>((n) => n);
                 return ListenableBuilder(
                   listenable: notifier.itemsFacet,
-                  builder: (_, __) => _StatsBody(
+                  builder: (_, _) => _StatsBody(
                     stats: s,
                     projectName: widget.projectName,
                     sleepingOptionGroups:

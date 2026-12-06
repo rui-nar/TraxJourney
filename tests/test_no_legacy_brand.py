@@ -55,8 +55,13 @@ ALLOWED: dict[str, tuple[str, str]] = {
     "tests/test_no_legacy_brand.py": ("this file", r"."),
 }
 
+# Generated from the tracked sources, which this test already scans: the graph
+# report quotes their docstrings, including allowlisted old-name lines, so
+# scanning it again only flags text already approved at its source.
+GENERATED_PREFIXES = ("graphify-out/",)
 
-def _tracked_files() -> list[str]:
+
+def _git_ls_files() -> list[str]:
     try:
         out = subprocess.run(
             ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True,
@@ -64,6 +69,10 @@ def _tracked_files() -> list[str]:
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("needs a git checkout")
     return [p for p in out.decode("utf-8").split("\0") if p]
+
+
+def _tracked_files() -> list[str]:
+    return [p for p in _git_ls_files() if not p.startswith(GENERATED_PREFIXES)]
 
 
 def _unexpected(files: list[str], root: Path) -> list[str]:
@@ -109,3 +118,15 @@ def test_scanner_flags_an_unlisted_mention(tmp_path):
 
     assert found == ["a.py:2: TITLE = 'ViewTrip'", "view_trip.txt: path",
                      "README.md:2: new View Trip copy"]
+
+
+def test_generated_output_is_left_out_of_the_scan():
+    """The graph report is tracked but generated: it is skipped, and nothing
+    else is."""
+    every = _git_ls_files()
+    scanned = _tracked_files()
+
+    assert any(p.startswith("graphify-out/") for p in every)
+    assert not any(p.startswith("graphify-out/") for p in scanned)
+    assert set(every) - set(scanned) == {
+        p for p in every if p.startswith(GENERATED_PREFIXES)}

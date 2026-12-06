@@ -197,7 +197,7 @@ class TestLocalHit:
         configure(whole_crossing)
         result = ov.get_ferry_geometry(*WEST, *EAST)
         assert (result.strategy, result.source, result.degraded) == (
-            "relation", "local", False)
+            "ferry_relation", "local", False)
         assert _reaches(result.polyline, WEST, EAST)
         assert no_network.call_count == 0
 
@@ -224,7 +224,7 @@ class TestLocalHit:
 
         configure(split_crossing)
         result = ov.get_ferry_geometry(*WEST, *EAST)
-        assert (result.strategy, result.source) == ("relation", "local")
+        assert (result.strategy, result.source) == ("ferry_relation", "local")
         assert _reaches(result.polyline, WEST, EAST)
         assert no_network.call_count == 0
 
@@ -282,7 +282,7 @@ class TestLocalHit:
         configure(tmp_path)
 
         result = ov.get_bus_geometry(*WEST, *EAST)
-        assert (result.strategy, result.source) == ("relation", "local")
+        assert (result.strategy, result.source) == ("bus_relation", "local")
         assert _reaches(result.polyline, WEST, EAST, km=0.01)
 
         answer = overpass_relation(800, ways, PORT_STOPS)
@@ -347,7 +347,7 @@ class TestWaySelection:
         monkeypatch.setattr(ov, "_overpass", transport)
 
         result = ov.get_ferry_geometry(*WEST, *EAST)
-        assert (result.strategy, result.source) == ("relation", "overpass")
+        assert (result.strategy, result.source) == ("ferry_relation", "overpass")
         assert transport.call_count == 1
 
 
@@ -373,7 +373,7 @@ class TestLocalMiss:
         configure(whole_crossing)
 
         result = ov.get_ferry_geometry(*far[1], *far[2])
-        assert (result.strategy, result.source) == ("relation", "overpass")
+        assert (result.strategy, result.source) == ("ferry_relation", "overpass")
         assert transport.call_count == 1
 
     def test_no_route_anywhere_still_raises(self, whole_crossing, configure, monkeypatch):
@@ -510,7 +510,7 @@ class TestResolveCounter:
         polyline, _, degraded, strategy = _compute_segment_geometry(
             _segment("boat", WEST, EAST), {})
         assert metric(_RESOLVES, **labels) == before + 1
-        assert (degraded, strategy) == (False, "ferry")
+        assert (degraded, strategy) == (False, "ferry_relation")
         assert _reaches(polyline, WEST, EAST)
 
     def test_a_ferry_resolve_that_falls_back_counts_overpass(

@@ -8,7 +8,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
@@ -272,8 +272,8 @@ void main() {
     Future<void> pumpScreen(WidgetTester tester, SettingsService service,
         {AuthNotifier Function()? auth}) async {
       final router = GoRouter(routes: [
-        GoRoute(path: '/', builder: (_, __) => SettingsScreen(service: service)),
-        GoRoute(path: '/login', builder: (_, __) => const Text('login page')),
+        GoRoute(path: '/', builder: (_, _) => SettingsScreen(service: service)),
+        GoRoute(path: '/login', builder: (_, _) => const Text('login page')),
       ]);
       await tester.pumpWidget(MultiProvider(
         providers: [

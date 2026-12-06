@@ -11,7 +11,7 @@
 /// Paste can still be refused by the browser — say so rather than doing nothing.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 /// Inserts [pasted] into [value] at the cursor, replacing any selection, and

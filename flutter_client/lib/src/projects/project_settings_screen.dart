@@ -1,6 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_colorpicker/flutter_colorpicker.dart';
+import 'package:flex_color_picker/flex_color_picker.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
@@ -505,11 +505,27 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
-        content: SingleChildScrollView(
-          child: HueRingPicker(
-            pickerColor: current,
-            onColorChanged: (c) => temp = c,
-            enableAlpha: false,
+        // flex's ColorPicker is controlled: it follows `color`, so every
+        // change must be fed back or the hex field drifts from what Select applies.
+        content: StatefulBuilder(
+          builder: (_, setDialogState) => SingleChildScrollView(
+            child: ColorPicker(
+              color: temp,
+              onColorChanged: (c) => setDialogState(() => temp = c),
+              pickersEnabled: const {
+                ColorPickerType.wheel: true,
+                ColorPickerType.primary: false,
+                ColorPickerType.accent: false,
+              },
+              enableShadesSelection: false,
+              enableOpacity: false,
+              showColorCode: true,
+              colorCodeReadOnly: false,
+              colorCodeHasColor: true,
+              copyPasteBehavior: const ColorPickerCopyPasteBehavior(
+                copyFormat: ColorPickerCopyFormat.numHexRRGGBB,
+              ),
+            ),
           ),
         ),
         actions: [
@@ -1848,7 +1864,7 @@ class _SectionCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (action != null) action!,
+                ?action,
               ],
             ),
           ),

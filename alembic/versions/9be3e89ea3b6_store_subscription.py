@@ -27,7 +27,7 @@ only. **App Store and Play rows are lost**, and so is every Stripe row but the
 governing one; how many is logged. The tokens are dropped.
 
 Revision ID: 9be3e89ea3b6
-Revises: e5c3a7b91d24
+Revises: d7e2a9c4b158
 Create Date: 2026-10-18 00:00:00.000000
 
 """
@@ -42,7 +42,7 @@ import sqlalchemy as sa
 
 
 revision: str = '9be3e89ea3b6'
-down_revision: Union[str, Sequence[str], None] = 'e5c3a7b91d24'
+down_revision: Union[str, Sequence[str], None] = 'd7e2a9c4b158'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

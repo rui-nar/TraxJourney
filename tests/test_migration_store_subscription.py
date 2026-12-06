@@ -18,7 +18,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_BEFORE = "e5c3a7b91d24"
+_BEFORE = "d7e2a9c4b158"
 _REVISION = "9be3e89ea3b6"
 _MOVED = {"plan", "status", "provider", "provider_subscription_id",
           "current_period_end", "cancel_at_period_end", "pending_plan",

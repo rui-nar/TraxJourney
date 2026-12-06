@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
@@ -132,7 +132,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                     width: 32,
                     height: 32,
                     fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) =>
+                    errorBuilder: (_, _, _) =>
                         const Icon(Icons.person, size: 20),
                   ),
                 ),
@@ -183,7 +183,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 const PendingInvitesCard(),
                 // ── Error banner ──────────────────────────────────────────
                 Consumer<ProjectsNotifier>(
-                  builder: (_, notifier, __) {
+                  builder: (_, notifier, _) {
                     if (notifier.error == null) return const SizedBox.shrink();
                     return Container(
                       margin: const EdgeInsets.only(bottom: 16),
@@ -218,7 +218,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       ),
                       const SizedBox(width: 12),
                       Consumer<ProjectsNotifier>(
-                        builder: (_, notifier, __) => ElevatedButton(
+                        builder: (_, notifier, _) => ElevatedButton(
                           onPressed:
                               notifier.isLoading ? null : _createProject,
                           style: ElevatedButton.styleFrom(
@@ -245,7 +245,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                   title: 'My Trips',
                   icon: Icons.folder_open_outlined,
                   child: Consumer<ProjectsNotifier>(
-                    builder: (_, notifier, __) {
+                    builder: (_, notifier, _) {
                       if (notifier.isLoading && notifier.projects.isEmpty) {
                         return const Padding(
                           padding: EdgeInsets.symmetric(vertical: 24),
@@ -283,7 +283,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
                 // ── Shared with me (issue #106) ─────────────────────────────
                 Consumer<ProjectsNotifier>(
-                  builder: (_, notifier, __) {
+                  builder: (_, notifier, _) {
                     final shared = notifier.projects
                         .where((p) => p.isSharedWithMe)
                         .toList();
@@ -315,7 +315,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                   title: 'Import',
                   icon: Icons.upload_file_outlined,
                   child: Consumer<ProjectsNotifier>(
-                    builder: (_, notifier, __) => Column(
+                    builder: (_, notifier, _) => Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(

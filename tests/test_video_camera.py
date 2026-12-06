@@ -27,14 +27,16 @@ from src.video.camera import (
     frame_count,
     is_followed,
     lonlat_to_world,
+    max_tiles_for,
     mode_min_zoom,
     viewport_bounds,
     world_to_lonlat,
 )
 from src.models.project import ConnectingSegment, Project, ProjectItem, SegmentEndpoint
 from src.video.legs import Leg, LegSet, build_legs, flat_coords, prefix_km
-from src.video.pacing import Clip, clip_budget_s
-from src.video.timeline import Timeline, build_timeline
+from src.video.options import real_time_length
+from src.video.pacing import Clip, clip_budget_s, day_spans, per_day_clips
+from src.video.timeline import Timeline, build_per_day_timeline, build_timeline, day_axis
 
 FPS = 30
 HD = (1920, 1080)
@@ -593,6 +595,121 @@ def test_overview_mode_holds_the_whole_trip_on_every_frame(trip, size):
     assert camera_path(tl, FPS, size)[0] == path[0]
 
 
+# ── real-time rest days and 10 s videos (VIDEO_LENGTH_OPTIONS_PLAN U4) ───────
+
+D_REST = date(2026, 5, 1)
+REST_DAYS = {D_REST + timedelta(days=3), D_REST + timedelta(days=4)}
+
+
+def _rest_days() -> LegSet:
+    """Six joined walks, on days 1-3 and 6-8: days 4 and 5 are rest days."""
+    specs = []
+    for i, k in enumerate((0, 1, 2, 5, 6, 7)):
+        lon, lat = 6.0 + 0.02 * i, 45.0 + 0.01 * i
+        specs.append(("hike", (lon, lat), (lon + 0.02, lat + 0.01), 3600,
+                      D_REST + timedelta(days=k)))
+    return _legset(specs)
+
+
+def _real_time(legset, s) -> Timeline:
+    """The real-time timeline of *legset* at *s* seconds a day."""
+    axis = day_axis(legset.legs)
+    return build_per_day_timeline(legset, axis, real_time_length(len(axis), s), fps=FPS)
+
+
+def _real_time_one_clip(legset, s) -> Timeline:
+    """:func:`_real_time` with every day in one clip, as a trip with more
+    legs than clips groups them: the rest days fall inside the clip."""
+    axis = day_axis(legset.legs)
+    total = real_time_length(len(axis), s)
+    spans = day_spans(legset.legs, axis, clip_budget_s(total))
+    [(clip, part)] = per_day_clips(legset.legs, spans, 1)
+    return Timeline(legset.legs, [clip], [clip_budget_s(total)], total, fps=FPS, spans=[part])
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+@pytest.mark.parametrize("s", [0.5, 1.0, 2.0])
+def test_the_camera_holds_on_rest_days(mode, s):
+    """On a rest day the marker holds and so does the camera, except in the
+    fly-to the next clip that ends it (the marker still, the rest day is
+    when the camera moves on); no cut falls inside a rest day; and while
+    following, the centre never pans faster than the fixed modes' bound, on
+    either axis — at 0.5 s a day too."""
+    tl = _real_time(_rest_days(), s)
+    path = camera_path(tl, FPS, HD, mode)
+    assert len(path) == frame_count(tl, FPS)
+    states = [tl.sample(n / FPS) for n in range(len(path))]
+    rest = {n for n, st in enumerate(states) if st.idle}
+    assert {states[n].date for n in rest} == REST_DAYS
+    held = [n for n in sorted(rest) if n - 1 in rest
+            and not (path[n].flying or path[n - 1].flying)]
+    assert len(held) >= 0.5 * len(rest)
+    for n in held:
+        assert (path[n].lon, path[n].lat, path[n].zoom) == \
+            (path[n - 1].lon, path[n - 1].lat, path[n - 1].zoom), n
+    for n in rest:
+        assert _marker_offset(path[n], states[n], HD) < 0.5, n
+    # A cut is the first frame after a fly-to: never a rest day's.
+    cuts = [n for n in range(1, len(path)) if path[n - 1].flying and not path[n].flying]
+    assert bool(cuts) == (mode != "overview")          # overview never cuts
+    assert not any(states[n].idle for n in cuts)
+    for a, b in zip(path, path[1:]):
+        if a.flying or b.flying:
+            continue
+        (ax, ay), (bx, by) = _world(a), _world(b)
+        px = 512 * 2 ** min(a.zoom, b.zoom)
+        assert abs(bx - ax) * px / HD[0] * FPS <= FIXED_MAX_PAN_PER_S + 1e-9
+        assert abs(by - ay) * px / HD[1] * FPS <= FIXED_MAX_PAN_PER_S + 1e-9
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+def test_rest_days_inside_a_clip_keep_the_camera_still(mode):
+    """Rest days in the middle of a clip: the centre doesn't move on any of
+    their frames, the marker stays within LEASH of it, and the camera picks
+    the next walk up from there without a cut."""
+    tl = _real_time_one_clip(_rest_days(), 2.0)
+    assert len(tl.clips) == 1 and not tl.clips[0].subs[-1].idle
+    path = camera_path(tl, FPS, HD, mode)
+    states = [tl.sample(n / FPS) for n in range(len(path))]
+    rest = [n for n, st in enumerate(states) if st.idle]
+    assert {states[n].date for n in rest} == REST_DAYS
+    assert rest == list(range(rest[0], rest[-1] + 1))
+    still = {(path[n].lon, path[n].lat) for n in rest}
+    assert len(still) == 1
+    for n in rest:
+        assert not path[n].flying
+        assert _marker_offset(path[n], states[n], HD) <= LEASH + 1e-9, n
+    after = range(rest[-1] + 1, rest[-1] + 1 + RAMP)
+    assert not any(path[n].flying for n in after)
+    assert max(m for m, _, _ in _steps(path[rest[0]: after[-1] + 1], HD)) * FPS \
+        <= FIXED_MAX_PAN_PER_S + 1e-9
+
+
+def test_a_rest_day_is_not_followed_and_adds_no_pan_speed():
+    """A rest day is no sub-leg to follow: it neither counts towards the
+    fixed zoom's median nor has a pan speed."""
+    tl = _real_time_one_clip(_rest_days(), 2.0)
+    idle = [k for k, sub in enumerate(tl.clips[0].subs) if sub.idle]
+    assert len(idle) == 2
+    assert not any(is_followed(tl.clips[0].subs[k]) for k in idle)
+    assert not any((0, k) in cam._pan_speeds(tl, HD) for k in idle)
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+@pytest.mark.parametrize("trip", sorted(TRIPS))
+def test_a_ten_second_video_has_a_shot_for_every_frame(trip, mode):
+    """10 s (1.0 s title, 5 clips, 1.5 s end card): a shot for each of its
+    300 frames, within the zoom clamps, with no jump between frames."""
+    tl = build_timeline(TRIPS[trip](), 10)
+    assert (tl.title_s, tl.end_s, len(tl.clips)) == (1.0, 1.5, 5)
+    path = camera_path(tl, FPS, HD, mode)
+    assert len(path) == frame_count(tl, FPS) == 300
+    assert all(MIN_ZOOM - 1e-9 <= s.zoom <= MAX_ZOOM + 1e-9 for s in path)
+    steps = _steps(path, HD)
+    assert max(m for m, _, _ in steps) <= 0.25
+    assert max(z for _, z, _ in steps) <= 1.0
+
+
 # ── fixed zoom (#518 D3) ─────────────────────────────────────────────────────
 
 def _days(*specs) -> LegSet:
@@ -849,6 +966,39 @@ def test_a_year_long_trip_stays_within_the_tile_budget(mode, total):
     assert plan_bands(path, HD).max_band is None       # no band lowered to fit
 
 
+# ── the tile budget of long videos (VIDEO_LENGTH_OPTIONS_PLAN D13) ───────────
+
+def test_the_tile_budget_grows_only_past_ninety_seconds():
+    for length in (10, 30, 47.5, 60, 90):
+        assert max_tiles_for(length) == MAX_TILES == 3000
+    assert max_tiles_for(135) == 4500
+    assert max_tiles_for(180) == 6000
+
+
+def test_basemap_bands_takes_the_budget_from_the_camera():
+    from src.video import basemap_bands as bb
+    assert bb.max_tiles_for is max_tiles_for
+
+
+# A frame this large makes the year-long trip's 180 s path need more than
+# MAX_TILES tiles at the zoom its 90 s path uses.
+BIG = (2560, 1440)
+
+
+@pytest.mark.parametrize("mode", FIXED_MODES)
+def test_a_long_video_keeps_the_fixed_zoom_of_a_ninety_second_one(mode):
+    """D13: at 180 s the trip is followed at the same zoom as at 90 s, though
+    that path needs more than MAX_TILES tiles — within the 180 s budget, and
+    planned without lowering a band."""
+    from src.video.basemap_bands import plan_bands
+    short, long = build_timeline(_scattered(), 90), build_timeline(_scattered(), 180)
+    z = fixed_zoom(short, BIG, mode)
+    assert fixed_zoom(long, BIG, mode) == z
+    path = camera_path(long, FPS, BIG, mode)
+    assert MAX_TILES < estimate_tiles(path, BIG) <= max_tiles_for(180)
+    assert plan_bands(path, BIG, max_tiles_for(180)).max_band is None
+
+
 # ── the tile estimate ────────────────────────────────────────────────────────
 
 def test_the_tile_estimate_uses_the_basemap_constants():
@@ -882,3 +1032,117 @@ def test_camera_imports_no_framework():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          check=True)
     assert out.stdout.strip() == ""
+
+
+# ── portrait frames stay inside the world (MOBILE_VIDEO_FORMAT_PLAN U6, D6) ──
+
+PORTRAIT = [(720, 1280), (1080, 1920)]
+WIDE_TWINS = [(1280, 720), (1920, 1080)]
+LAT_EPS = 1e-6
+
+
+def _flight_trip(*stops) -> LegSet:
+    """One flight leg per consecutive pair of (lon, lat) *stops*, a day each;
+    longitudes may be unwrapped (past ±180) as the legs' are."""
+    d = date(2026, 5, 1)
+    return _legset([("flight", a, b, 4 * 3600, d + timedelta(days=i))
+                    for i, (a, b) in enumerate(zip(stops, stops[1:]))])
+
+
+WORLD_TRIPS = {
+    "paris-tokyo": lambda: _flight_trip((2.35, 48.85), (139.78, 35.55)),
+    "london-la": lambda: _flight_trip((-0.12, 51.5), (-118.41, 33.94)),
+    "150-degrees": lambda: _flight_trip((-60.0, 40.0), (0.0, 50.0), (90.0, 30.0)),
+}
+ROUND_THE_WORLD = lambda: _flight_trip((0.0, 50.0), (100.0, 35.0), (200.0, 40.0), (300.0, 45.0))
+
+
+def _within_world(shot, size):
+    box = viewport_bounds(shot.lon, shot.lat, shot.zoom, size)
+    return box["south"] >= -cam.MAX_LAT - LAT_EPS and box["north"] <= cam.MAX_LAT + LAT_EPS
+
+
+def _unclamped(monkeypatch):
+    """Make the clamp a no-op, with the path cache cleared either side."""
+    cam._path.cache_clear()
+    monkeypatch.setattr(cam, "_keep_in_world", lambda view, size, floor: view)
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+@pytest.mark.parametrize("size", PORTRAIT)
+@pytest.mark.parametrize("trip", sorted(WORLD_TRIPS))
+def test_a_portrait_shot_never_leaves_the_world_vertically(trip, size, mode):
+    tl = build_timeline(WORLD_TRIPS[trip](), 30)
+    for n, shot in enumerate(camera_path(tl, FPS, size, mode)):
+        assert _within_world(shot, size), n
+
+
+@pytest.mark.parametrize("size", PORTRAIT)
+def test_round_the_world_portrait_shows_the_route_and_keeps_the_marker(size):
+    tl = build_timeline(ROUND_THE_WORLD(), 30)
+    xs, ys = zip(*cam._world_points(tl.legs))
+    held = camera_path(tl, FPS, size, "overview")[0]
+    hx, hy = lonlat_to_world(held.lon, held.lat)
+    hw = size[0] / 2.0 / cam._world_px(held.zoom)
+    hh = size[1] / 2.0 / cam._world_px(held.zoom)
+    assert hx - hw <= min(xs) and max(xs) <= hx + hw
+    assert hy - hh <= min(ys) and max(ys) <= hy + hh
+    for mode in ("variable", "fixed", "fixed_strict"):
+        for n, shot in enumerate(camera_path(tl, FPS, size, mode)):
+            assert _within_world(shot, size), (mode, n)
+            state = tl.sample(n / FPS)
+            if state.kind == "clip" and not shot.flying:   # no marker is drawn on a card
+                assert _marker_offset(shot, state, size) < 0.5, (mode, n)
+
+
+@pytest.mark.parametrize("mode", ("variable", "fixed", "fixed_strict"))
+@pytest.mark.parametrize("size", PORTRAIT)
+def test_the_floor_does_not_make_the_zoom_jump(monkeypatch, size, mode):
+    tl = build_timeline(ROUND_THE_WORLD(), 30)
+
+    def worst(path):
+        return max(abs(b.zoom - a.zoom) for a, b in zip(path, path[1:]))
+
+    cam._path.cache_clear()
+    clamped = worst(camera_path(tl, FPS, size, mode))
+    _unclamped(monkeypatch)
+    try:
+        assert clamped <= worst(camera_path(tl, FPS, size, mode)) + 1e-9
+    finally:
+        cam._path.cache_clear()
+
+
+@pytest.mark.parametrize("size", PORTRAIT)
+@pytest.mark.parametrize("make", [ROUND_THE_WORLD, *WORLD_TRIPS.values()])
+def test_the_portrait_overview_is_the_overview_cameras_shot(make, size):
+    tl = build_timeline(make(), 30)
+    x, y, z = cam.overview(tl, size)
+    held = camera_path(tl, FPS, size, "overview")[0]
+    assert (held.lon, held.lat, held.zoom) == (*world_to_lonlat(x, y), z)
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+@pytest.mark.parametrize("size", WIDE_TWINS)
+@pytest.mark.parametrize("make", [ROUND_THE_WORLD, *WORLD_TRIPS.values()])
+def test_wide_shots_are_not_clamped(monkeypatch, make, size, mode):
+    tl = build_timeline(make(), 30)
+    cam._path.cache_clear()
+    with_clamp = camera_path(tl, FPS, size, mode)
+    _unclamped(monkeypatch)
+    try:
+        assert camera_path(tl, FPS, size, mode) == with_clamp
+    finally:
+        cam._path.cache_clear()
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+@pytest.mark.parametrize("size", PORTRAIT)
+def test_a_short_trip_in_portrait_is_not_changed_by_the_clamp(monkeypatch, size, mode):
+    tl = build_timeline(_tour(), 30)
+    cam._path.cache_clear()
+    with_clamp = camera_path(tl, FPS, size, mode)
+    _unclamped(monkeypatch)
+    try:
+        assert camera_path(tl, FPS, size, mode) == with_clamp
+    finally:
+        cam._path.cache_clear()

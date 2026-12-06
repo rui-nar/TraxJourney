@@ -13,6 +13,7 @@ provider backends these cases used to exercise — ``db``, ``obb``, ``dsb``,
 they stood for are the same and are covered here against the new one.
 """
 import logging
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -76,6 +77,30 @@ class TestTrainNotOnTheBoard:
                     _lookup()
         assert any(r.levelno == logging.WARNING for r in caplog.records)
         assert "Berlin Hbf" in caplog.text
+
+
+class TestDateBeforeTheTimetableData:
+    def test_logs_a_distinct_warning_naming_station_and_date(self, caplog):
+        """A pre-data date is not a missing train: the log says so (#669)."""
+        def _scan_saw_only_later_days(*args, scan=None, **kwargs):
+            scan.day_had_departures = False
+            scan.first_after = datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc)
+            return iter([])
+
+        with patch("src.services.hafas_service._nearest_stop",
+                   return_value={"id": "x", "name": "Berlin Hbf", "tz": "Europe/Berlin"}), \
+             patch("src.services.hafas_service._iter_trip_ids",
+                   side_effect=_scan_saw_only_later_days), \
+             patch("src.services.hafas_service._has_data_before", return_value=False):
+            with caplog.at_level(logging.WARNING, logger="src.services.hafas_service"):
+                with pytest.raises(HafasError, match="No timetable data"):
+                    _lookup()
+
+        warnings = [r.getMessage() for r in caplog.records
+                    if r.levelno == logging.WARNING]
+        assert any("before the timetable data" in m and "Berlin Hbf" in m
+                   and "2026-06-01" in m and "2026-11-01" in m for m in warnings)
+        assert "departure board" not in caplog.text
 
 
 class TestUnexpectedNetworkFailure:

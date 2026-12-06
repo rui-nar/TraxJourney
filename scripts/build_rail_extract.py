@@ -392,8 +392,24 @@ def source_url(region: str) -> str:
 # Steps
 # ---------------------------------------------------------------------------
 
-DOWNLOAD_ATTEMPTS = 4
-DOWNLOAD_BACKOFF_SECONDS = 5.0
+DOWNLOAD_ATTEMPTS = 6
+DOWNLOAD_BACKOFF_SECONDS = 15.0
+DOWNLOAD_BACKOFF_MAX_SECONDS = 240.0
+
+
+def download_backoff(attempt: int) -> float:
+    """Seconds to wait after failed attempt *attempt* (1-based): doubling from
+    DOWNLOAD_BACKOFF_SECONDS, capped at DOWNLOAD_BACKOFF_MAX_SECONDS.
+
+    The retries have to outlast an outage, not just a dropped request. The
+    December 2026 scheduled run lost Ireland to ``[Errno 101] Network is
+    unreachable`` on all four attempts of the old linear 5/10/15 s schedule:
+    30 seconds of retrying, then one missing region and no release at all
+    that month (#670). Doubling from 15 s spends about 7.5 minutes before
+    giving up, which a job building for tens of minutes can afford.
+    """
+    return min(DOWNLOAD_BACKOFF_SECONDS * 2 ** (attempt - 1),
+               DOWNLOAD_BACKOFF_MAX_SECONDS)
 
 
 def _fetch_md5(get: Callable, url: str) -> str:
@@ -445,7 +461,8 @@ def download(
 
     Geofabrik runs on donated bandwidth and this workflow asks it for 49 files
     an hour, six at a time, so a transient failure is expected rather than
-    exceptional: retry with a linear backoff, and only give up after that.
+    exceptional: retry with a doubling backoff (``download_backoff``), and only
+    give up after that.
     """
     if get is None:
         import requests  # noqa: PLC0415 — CI-only, see the note beside the imports
@@ -466,7 +483,7 @@ def download(
             if attempt == attempts:
                 raise
             print(f"[{url}] attempt {attempt}/{attempts} failed: {exc}", flush=True)
-            sleep(DOWNLOAD_BACKOFF_SECONDS * attempt)
+            sleep(download_backoff(attempt))
 
 
 def prefilter(source: Path, dest: Path) -> Path:

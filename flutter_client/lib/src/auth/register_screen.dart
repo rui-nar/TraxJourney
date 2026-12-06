@@ -5,7 +5,7 @@
 /// last name are combined into the display name by the server.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
@@ -120,7 +120,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                       // ── Error banner ──────────────────────────────────────
                       Consumer<AuthNotifier>(
-                        builder: (_, auth, __) {
+                        builder: (_, auth, _) {
                           if (auth.error == null) return const SizedBox.shrink();
                           return _ErrorBanner(
                             message: auth.error!,
@@ -244,7 +244,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                             // Submit button
                             Consumer<AuthNotifier>(
-                              builder: (_, auth, __) {
+                              builder: (_, auth, _) {
                                 if (auth.isLoading) {
                                   return const SizedBox(
                                     height: 44,

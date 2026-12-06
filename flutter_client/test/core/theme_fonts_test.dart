@@ -11,7 +11,7 @@
 // on theme text draws the real face. Under google_fonts the theme family held
 // only the Regular file and bold was synthesised from it (#601).
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/core/design_tokens.dart';

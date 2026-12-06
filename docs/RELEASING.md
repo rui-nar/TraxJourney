@@ -30,16 +30,23 @@ The tag also uploads an iOS build to TestFlight: see [IOS.md](IOS.md).
 
 The server reports `min_client_version` on `GET /api/version`, from the
 `MIN_CLIENT_VERSION` environment variable (default `0.0.0`, which blocks
-nobody). A build below it is stopped: the Android app shows an "Update
-required" screen with a link to the latest GitHub release, and the web app
-shows a reload bar that cannot be dismissed.
+nobody). A build below it is stopped: the Android and iOS apps show an
+"Update required" screen, and the web app shows a reload bar that cannot be
+dismissed. The screen's button opens the app's store page: Google Play on
+Android (the Play Store app, else the web listing, with a second link to the
+APK on the latest GitHub release), the App Store on iOS (its
+page once `kAppStoreId` is set in `flutter_client/lib/src/core/brand.dart`, an
+App Store search for the app's name until then). Desktop builds get the latest
+GitHub release (#634).
 
 - **When.** Only when an older build would do harm against the new server, for
   example by saving data the server now rejects. Not for ordinary releases:
   builds lag the server routinely.
 - **How.** Set `MIN_CLIENT_VERSION` (plain `x.y.z`, no `v`) in the server's
   runtime environment and redeploy. Raise it only after the release that
-  carries the fix is published, so the update link leads somewhere. Setting it
+  carries the fix is live in both stores (promoted past Play's internal track,
+  released on the App Store), so the update link leads to a build that clears
+  the minimum. Setting it
   back to `0.0.0` lifts the block on the next check (app start or resume).
 - **Pre-gate builds are never prompted.** A build installed before this gate
   existed does not know to check, so the release page is the only notice its
@@ -205,6 +212,36 @@ subsection can go.
 Commands below are for prod (`/opt/traxjourney`). For val, run the same from
 `/opt/traxjourney-val`: the container paths are identical, since each stack
 mounts its own `./db` and `./data` at `/app/db` and `/app/data`.
+
+### Upgrade photos from Immich (#33)
+
+Until this is done, starting a scan or an apply answers 503 ("No worker is
+processing photo jobs"): no worker consumes the `photos` queue yet.
+
+**1. Update `worker-poster`** in the compose file of val and prod, to match
+`docker-compose.yml.example`. Its command gains the `photos` queue, and it gets
+its own decode limit (in MiB, set here and not in `.env`, which the API shares;
+anything but a positive whole number stops the worker at start):
+
+```yaml
+  worker-poster:
+    command: ["/worker-entrypoint.sh", "poster", "photos", "default", "resolve"]
+    environment:
+      TRAXJOURNEY_ROLE: worker
+      HEIF_DECODE_MEMORY_MIB: "896"
+```
+
+**2. Recreate it**, from the stack's directory:
+
+```bash
+cd /opt/traxjourney
+docker compose up -d
+```
+
+**3. Check on val.** Run a scan from a project's "Upgrade photos from Immich…"
+menu item on an Immich album; it must reach "ready" instead of answering 503.
+The Immich key needs `album.read`, `asset.read`, `asset.view`, `asset.download`
+and `server.about`, and the server Immich v5.9.0 or later.
 
 ### Photo order and thumbnail orientation (#237, #511)
 

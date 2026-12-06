@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import time
 from pathlib import Path
 
@@ -22,6 +23,7 @@ import src.video.job_runner as runner
 from models.project_db import DBProject, DBVideoJob
 from models.user import UserInfo
 from src.video import paths
+from src.video.options import TripBounds
 
 SECRET_LINE = polyline_lib.encode([(48.123456, 2.654321), (48.2, 2.7)])
 
@@ -74,8 +76,9 @@ def _fake_renderer(monkeypatch, *, raises=None, during=None):
     calls = []
 
     def render_video(*, job_id, user_info_id, project_id, request, out_path,
-                     geometry, progress):
-        calls.append(dict(job_id=job_id, geometry=geometry, request=request))
+                     geometry, progress, trip_bounds=None):
+        calls.append(dict(job_id=job_id, geometry=geometry, request=request,
+                          trip_bounds=trip_bounds))
         progress(0.5, "frames")
         Path(out_path).write_bytes(b"\x00" * 2048)
         if during is not None:
@@ -392,9 +395,9 @@ def _fake_preview_renderer(monkeypatch, *, raises=None, during=None):
     calls = []
 
     def render_preview(*, job_id, user_info_id, project_id, request, out_path,
-                       geometry, progress):
+                       geometry, progress, trip_bounds=None):
         calls.append(dict(job_id=job_id, geometry=geometry, request=request,
-                          out_path=Path(out_path)))
+                          out_path=Path(out_path), trip_bounds=trip_bounds))
         progress(0.5, "rendering")
         Path(out_path).write_bytes(b"RIFF" + b"\x00" * 60)
         if during is not None:
@@ -564,3 +567,96 @@ def test_the_video_runner_still_emails_for_a_video(env, monkeypatch):
     assert subjects.count("Your video of My Trip is ready") == 1
     assert subjects.count("Your video of My Trip could not be made") == 3
     assert env.job(stale).status == "failed"
+
+
+# ── trip bounds (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md D7) ─────────────────
+
+TRIP_BOUNDS = TripBounds(west=1.25, south=40.5, east=3.75, north=42.25)
+
+
+def _bounds_exists(env, job_id) -> bool:
+    return paths.bounds_path(env.uid, job_id).exists()
+
+
+def _with_bounds(env, job_id) -> int:
+    paths.write_job_bounds(env.uid, job_id, TRIP_BOUNDS)
+    return job_id
+
+
+def test_bounds_round_trip_0600_and_delete_is_idempotent(env):
+    path = paths.write_job_bounds(env.uid, 5, TRIP_BOUNDS)
+    assert path.parent == paths.video_dir(env.uid, 5)
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert paths.read_job_bounds(env.uid, 5) == TRIP_BOUNDS
+    paths.delete_job_geometry(5)
+    paths.delete_job_geometry(5)
+    assert paths.read_job_bounds(env.uid, 5) is None
+    assert paths.read_job_bounds(env.uid, 6) is None
+
+
+def test_the_bounds_reach_the_renderer_and_are_deleted_with_the_geometry(env, monkeypatch):
+    calls = _fake_renderer(monkeypatch)
+    with_bounds = _with_bounds(env, env.make_job())
+    without = env.make_job()
+
+    runner.run_video_job(with_bounds)
+    runner.run_video_job(without)
+
+    assert env.job(with_bounds).status == "done"
+    assert calls[0]["trip_bounds"] == TRIP_BOUNDS
+    assert calls[1]["trip_bounds"] is None
+    assert not _bounds_exists(env, with_bounds) and not _geometry_exists(env, with_bounds)
+
+
+def test_a_preview_gets_its_bounds_and_deletes_them(env, monkeypatch):
+    calls = _fake_preview_renderer(monkeypatch)
+    job_id = _with_bounds(env, _preview(env))
+
+    runner.run_video_preview_job(job_id)
+
+    assert env.job(job_id).status == "done"
+    assert calls[0]["trip_bounds"] == TRIP_BOUNDS
+    assert not _bounds_exists(env, job_id)
+
+
+def test_every_terminal_path_deletes_the_bounds(env, monkeypatch):
+    _fake_renderer(monkeypatch, raises=ValueError("boom"))
+    failed = _with_bounds(env, env.make_job())
+    runner.run_video_job(failed)
+
+    swept_first = _with_bounds(env, env.make_job())
+    runner.mark_video_job_interrupted(swept_first, runner.REASON_NEVER_STARTED)
+    runner.run_video_job(swept_first)          # its row is failed: not started
+
+    interrupted = _with_bounds(env, env.make_job(status="running", started_at=time.time()))
+    runner.mark_video_job_interrupted(interrupted, "killed")
+
+    unqueued = _with_bounds(env, env.make_job())
+    runner.fail_unqueued_video_job(unqueued)
+
+    killed = _with_bounds(env, env.make_job(status="running", started_at=time.time()))
+    worker_mod._work_horse_killed_handler(
+        _FakeRQJob((runner.run_video_job, killed)), 123, 9, None)
+
+    for job_id in (failed, swept_first, interrupted, unqueued, killed):
+        assert env.job(job_id).status == "failed"
+        assert not _bounds_exists(env, job_id), job_id
+
+
+def test_hourly_sweep_deletes_stray_bounds_and_keeps_a_live_jobs(env):
+    now = time.time()
+    done = _with_bounds(env, env.make_job(status="done", geometry=False))
+    orphan = paths.write_job_bounds(env.uid, 999_999, TRIP_BOUNDS)
+    pending = _with_bounds(env, env.make_job(status="pending", created_at=now - 23 * 3600))
+    running = _with_bounds(env, env.make_job(status="running", started_at=now - 60))
+    stale = _with_bounds(env, env.make_job(status="running",
+                                           started_at=now - runner.STALE_RUNNING_S - 1))
+
+    result = runner.sweep_video_jobs(now=now)
+
+    assert result["geometry_deleted"] == 2                 # done's and the orphan's bounds
+    assert not _bounds_exists(env, done) and not orphan.exists()
+    assert not _bounds_exists(env, stale)                  # failed by the sweep's step 1
+    assert _bounds_exists(env, pending) and _bounds_exists(env, running)
+    assert _geometry_exists(env, pending) and _geometry_exists(env, running)

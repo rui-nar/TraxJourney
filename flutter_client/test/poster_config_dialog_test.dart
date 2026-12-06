@@ -2,7 +2,7 @@
 // pumpWidget/showDialog/tap style): confirm each checkbox toggles its own
 // field and the confirm callback receives the expected options object.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/projects/poster_config_dialog.dart';
 
