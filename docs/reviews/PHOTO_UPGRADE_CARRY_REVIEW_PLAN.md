@@ -91,4 +91,21 @@ Floor F3 with a plausible trigger, so D3 decides it. No envelope questions.
 - Revisit when: —
 - Guard: —
 - Override: —
+- Outcome: fixed (3cd585ad, unit F1); narrowed, see U1-R2-1
+
+## Unit review — U1 — round 2 — 2026-12-06, reviewed at 3cd585ad (fixes since c08d0376)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+Floor F3 with a plausible trigger, so D3 decides it. No envelope questions.
+
+Orchestrator default, owner to confirm: "Retry failed" keeps each row's tick
+(it no longer re-ticks a failed row the person unticked).
+
+### U1-R2-1 — "Retry failed" still re-ticks rows the person unticked after the apply, and they keep selected_by_person
+- Trigger: a person applies while Immich fails on and off; they press "Clear" (or untick a failed row), then "Retry failed", then rescan, and the rescan proposes the same asset as `low` → the row arrives ticked as the person's, and Apply replaces the trip photo with a frame the matcher is unsure of.
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (D3, floor F3)
+- Revisit when: —
+- Guard: —
+- Override: —
 - Outcome: open
