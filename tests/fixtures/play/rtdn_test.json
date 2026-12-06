@@ -1,0 +1,8 @@
+{
+  "version": "1.0",
+  "packageName": "com.traxjourney.app",
+  "eventTimeMillis": "1800000000000",
+  "testNotification": {
+    "version": "1.0"
+  }
+}

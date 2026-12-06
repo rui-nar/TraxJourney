@@ -1,0 +1,11 @@
+{
+  "version": "1.0",
+  "packageName": "com.traxjourney.app",
+  "eventTimeMillis": "1800000000000",
+  "subscriptionNotification": {
+    "version": "1.0",
+    "notificationType": 2,
+    "purchaseToken": "token-renewed-12345678",
+    "subscriptionId": "traxjourney.tier_2"
+  }
+}

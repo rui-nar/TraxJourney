@@ -11,6 +11,7 @@ done in a browser, from Windows, or by the workflow.
 |---|---|
 | Bundle id | `com.traxjourney.app`, permanent |
 | Devices | iPhone only (`TARGETED_DEVICE_FAMILY = 1`); iPad can come later |
+| Minimum iOS | 15.0 (`IPHONEOS_DEPLOYMENT_TARGET`), see [In-app purchase](#in-app-purchase) |
 | Distribution | TestFlight, from every `vX.Y.Z` and `validation` tag |
 | API endpoint | Baked at build time: `--dart-define=API_BASE_URL=https://traxjourney.com` |
 | Signing | Cloud-managed by Xcode, with an App Store Connect API key |
@@ -78,6 +79,31 @@ Apple only forwards mail from registered senders. In the Developer portal,
 Sign in with Apple for Email Communication: register the sending domain and
 address used through Brevo, and check that SPF passes. Until then, verification
 and password e-mails to those users never arrive.
+
+### A5: In-app purchase
+
+The app sells the three plans as auto-renewable subscriptions (#581). The server
+verifies each purchase itself; the App Store Connect steps (subscription group,
+three products, Family Sharing off, In-App Purchase key, Server Notifications v2
+URLs, both pointing at the production server) and the sandbox test script are in
+[BILLING.md](BILLING.md#in-app-purchase). The key is the server's
+`APPLE_IAP_*` variables, separate from the Sign in with Apple key (A1) and from
+the CI key (A2).
+
+**iOS 15 is the minimum.** The app uses the `in_app_purchase` plugin with
+StoreKit 2, whose signed transaction (a JWS) the server verifies. StoreKit 2 does
+not exist before iOS 15, and the plugin would fall back to StoreKit 1 receipts,
+which the server refuses: a user on iOS 13 or 14 would pay and get no plan. The
+deployment target is 15.0 in `Runner.xcodeproj`.
+
+The app's purchase screens carry the subscription disclosure App Review (3.1.2)
+checks, with links to `/terms` and `/privacy`. A subscription bought in the
+sandbox (TestFlight, a sandbox tester) is recorded as `sandbox` and verified by
+the same server.
+
+Deleting an account does not cancel an App Store subscription: only the user can.
+The delete dialog says so and offers **Manage subscription**, which opens the
+App Store's subscriptions page.
 
 ## Secrets
 

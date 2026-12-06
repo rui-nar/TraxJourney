@@ -15,7 +15,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 import models.db as db_module
 import src.admin.storage as storage_mod
-from models.billing import Subscription
+from models.billing import StoreSubscription
 from models.project_db import DBVideoJob
 from models.user import UserInfo
 from src.billing.entitlements import (
@@ -164,7 +164,9 @@ class TestEnsureVideoQuota:
 
     def test_paid_plan_uses_its_own_limit(self, engine, enforced):
         with Session(engine) as sess:
-            sess.add(Subscription(user_info_id=1, plan=TIER_1, status="active"))
+            sess.add(StoreSubscription(user_info_id=1, store="stripe",
+                                       external_id="sub_1", plan=TIER_1,
+                                       status="active"))
             sess.commit()
         for _ in range(9):
             _job(engine)

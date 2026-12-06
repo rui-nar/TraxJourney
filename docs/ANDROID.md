@@ -262,7 +262,17 @@ Owner steps, in the Play and Google Cloud consoles:
    account deletion (`/delete-account`), the data-safety form (from
    `privacy.html`), content rating, target audience (18+ per the terms), and the
    store listing.
-4. **Closed test.** Recruit 12 or more closed testers early; the 14-day closed
+4. **In-app purchase.** Three subscriptions with base plan `monthly`, a service
+   account with financial permissions, the real-time developer notifications
+   topic and its push subscription (OIDC authentication, **acknowledgement
+   deadline 60 s**, production only), and license testers. Every step, the
+   environment variables and the sandbox test script are in
+   [BILLING.md](BILLING.md#in-app-purchase), including enabling the Google Play
+   Android Developer API in the service account's Cloud project before granting
+   it access in Play Console. The service account is the
+   server's (`GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`), separate from the CI upload one
+   in step 2.
+5. **Closed test.** Recruit 12 or more closed testers early; the 14-day closed
    test starts once the in-app purchase work (#581) ships.
 
 An install below the server's `MIN_CLIENT_VERSION` (docs/RELEASING.md) shows
@@ -304,3 +314,8 @@ The mark's geometry lives in three places that must move together:
   (`image_download_stub.dart`, `download_stub.dart` are no-ops on native);
   sharing works, saving to the device does not.
 - No Play Store listing (the owner steps above).
+
+Deleting an account cancels its Play subscription (renewal stops; the period
+already paid for runs out), and the server checks afterwards that it was not
+restored. The Android delete dialog warns that it must not be restored. An App
+Store subscription is not cancelled by the deletion.

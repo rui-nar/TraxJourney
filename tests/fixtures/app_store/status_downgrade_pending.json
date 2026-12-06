@@ -1,0 +1,35 @@
+{
+  "status": 1,
+  "transaction": {
+    "transactionId": "2000000987654321",
+    "originalTransactionId": "2000000123456789",
+    "webOrderLineItemId": "2000000011111111",
+    "bundleId": "com.traxjourney.app",
+    "productId": "traxjourney.tier_3.monthly",
+    "subscriptionGroupIdentifier": "21500000",
+    "purchaseDate": 1799136000000,
+    "originalPurchaseDate": 1793952000000,
+    "expiresDate": 1801728000000,
+    "quantity": 1,
+    "type": "Auto-Renewable Subscription",
+    "appAccountToken": "7e3fb20b-4cdb-47cc-936d-99d65f608138",
+    "inAppOwnershipType": "PURCHASED",
+    "signedDate": 1800000000000,
+    "environment": "Production",
+    "transactionReason": "PURCHASE",
+    "storefront": "FRA",
+    "storefrontId": "143442",
+    "price": 9990,
+    "currency": "EUR"
+  },
+  "renewal": {
+    "originalTransactionId": "2000000123456789",
+    "autoRenewProductId": "traxjourney.tier_1.monthly",
+    "productId": "traxjourney.tier_3.monthly",
+    "autoRenewStatus": 1,
+    "signedDate": 1800000000000,
+    "environment": "Production",
+    "recentSubscriptionStartDate": 1793952000000,
+    "renewalDate": 1801728000000
+  }
+}

@@ -158,6 +158,10 @@ revokes Strava access in the same way. Polarsteps and Immich offer no
 revocation we can trigger, so manage the Polarsteps session or the Immich API
 key in that service if you want it invalidated.</p>
 
+<!-- DRAFT, not yet approved by the owner (billing stores plan #581, Open
+     decision 1): the text about App Store and Google Play purchases is a
+     proposal. Not legal advice. Review it and update the "Last updated" date
+     before the release that ships in-app purchase. -->
 <h3>Payments</h3>
 <p>If you buy a paid plan, payment is handled by Stripe. We send Stripe your
 email address, your TraxJourney account ID and the plan you chose, and we store the
@@ -171,6 +175,19 @@ amounts and when you asked for it. Where VAT applies, Stripe asks for your billi
 for your name, to work it out; Stripe keeps them and we do not store them.
 Your card details are entered on Stripe's own pages and never reach our
 servers.</p>
+<p>If you buy a paid plan in the iOS or Android app, the payment is handled by
+Apple or Google. They send us, about your subscription: its identifier (Apple's
+original transaction ID, or Google's purchase token), the product, its status,
+when the current period ends, whether it renews, whether the purchase was made
+in a test environment, and notices of renewals, refunds and cancellations. We
+store those with our plan data as above, and we ask Apple or Google again for
+the subscription's current status when they notify us. We never receive your
+payment details from them. To tie a purchase to your TraxJourney account, the
+app gives the store a random identifier we created for your account (it is not
+your account ID or your email address), and the store returns it with the
+purchase. For a Google Play subscription we also ask Google to cancel it when
+you delete your account. Apple and Google keep their own records of your
+purchases under their own privacy policies.</p>
 <p>If we owe you a refund that could not be made automatically (for example
 because the payment is disputed, the refund failed after it was made, or
 part of it was paid from your Stripe balance), we keep a minimal record of it: the Stripe customer, subscription,
@@ -311,8 +328,15 @@ network address and the usual information your browser or phone sends.</p>
   <tr><td>Apple App Store and Google Play</td>
     <td>The mobile apps are distributed through these stores. They handle the
       download under their own terms and privacy policies. We do not send
-      them your journey data</td>
-    <td>When you install or update the app</td></tr>
+      them your journey data. If you buy a paid plan in the app, they handle
+      the payment and send us your subscription's identifier, product, status,
+      period, and renewal, refund and cancellation notices (never your payment
+      details). From our server, we send them the subscription's identifier to
+      read its status, and ask Google Play to cancel it when you delete your
+      account. The app gives them a random identifier of your TraxJourney
+      account with the purchase</td>
+    <td>When you install or update the app; when you buy, restore or manage a
+      paid plan in it</td></tr>
   <tr><td>Strava</td>
     <td>Authorisation requests and requests for your activities, made with
       your token</td>
@@ -388,8 +412,10 @@ network. We may also disclose data where the law requires it.</p>
     with your account. If you have a paid plan, deleting your account first cancels it at
     Stripe immediately, so you are not charged again, and refunds the unused
     part of the current period if you are still within your withdrawal period
-    (see the terms). If the cancellation cannot be completed, your account is
-    not deleted and nothing is removed. If the refund cannot be made
+    (see the terms). If you have a Google Play subscription, deleting your
+    account also cancels it at Google. A subscription bought in the App Store
+    cannot be cancelled by us: cancel it in the App Store. If a cancellation
+    cannot be completed, your account is not deleted and nothing is removed. If the refund cannot be made
     automatically, your account is still deleted, and we keep only the
     minimal record of the refund we owe you described under Payments, until
     it is settled.</li>

@@ -39,7 +39,7 @@ from dataclasses import dataclass
 
 from sqlmodel import Session, select
 
-from models.billing import Subscription, SubscriptionRefund
+from models.billing import StoreSubscription, Subscription, SubscriptionRefund
 from models.db import get_session
 from models.user import UserInfo
 from src.billing.gateway import (
@@ -439,13 +439,23 @@ def finish_pending(gateway: BillingGateway, *, user_info_id: int, customer_id: s
 
 
 def owner_account(sess: Session, customer_id: str) -> int:
-    """The account holding a Stripe customer, or 0 when it is gone."""
+    """The account holding a Stripe customer, or 0 when it is gone.
+
+    On the account row, or on one of its Stripe subscription rows (#482): an
+    older customer may be on the subscription it bought only.
+    """
     if not customer_id:
         return 0
     found = sess.exec(
         select(Subscription.user_info_id).where(
             Subscription.provider_customer_id == customer_id)
     ).first()
+    if found is None:
+        found = sess.exec(
+            select(StoreSubscription.user_info_id).where(
+                StoreSubscription.store == "stripe",
+                StoreSubscription.customer_id == customer_id)
+        ).first()
     return int(found or 0)
 
 

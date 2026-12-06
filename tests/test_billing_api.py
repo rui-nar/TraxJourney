@@ -17,7 +17,7 @@ import api.billing as billing_mod
 import models.db as db_module
 from api.deps import get_current_user
 from api.router import app
-from models.billing import Subscription
+from models.billing import StoreSubscription, Subscription
 from models.user import UserInfo
 from src.billing.gateway import GatewayError, set_gateway
 from src.billing.plans import FREE, PLAN_ORDER, TIER_1, TIER_2, TIER_3, TOP_PLAN
@@ -33,6 +33,18 @@ class FakeGateway:
         self.portal_calls: list[dict] = []
         self.change_calls: list[dict] = []
         self.webhook_calls: list[tuple[bytes, str]] = []
+        self.customer_calls: list[tuple[int, str]] = []
+        self.expire_calls: list[str] = []
+
+    def ensure_customer(self, user_info_id, email):
+        self.customer_calls.append((user_info_id, email))
+        if self.fail:
+            raise GatewayError("provider down")
+        return "cus_new"
+
+    def expire_open_checkouts(self, customer_id):
+        self.expire_calls.append(customer_id)
+        return []
 
     def create_checkout_session(self, **kwargs):
         self.checkout_calls.append(kwargs)
@@ -57,6 +69,10 @@ class FakeGateway:
         if signature != "good":
             raise GatewayError("bad signature")
         return self.event
+
+    def pending_change(self, subscription_id):
+        # No schedule at the provider (U1R3).
+        return None
 
 
 @pytest.fixture
@@ -96,9 +112,21 @@ def gateway():
     set_gateway(None)
 
 
+#: Fields of the account row; every other one is the subscription's (#482).
+_ACCOUNT_FIELDS = {"provider_customer_id", "admin_override_plan"}
+
+
 def _subscription(engine, **kw) -> None:
+    """The account row, and a Stripe subscription row when a status is given."""
+    account = {k: v for k, v in kw.items() if k in _ACCOUNT_FIELDS}
+    state = {k: v for k, v in kw.items() if k not in _ACCOUNT_FIELDS}
     with Session(engine) as sess:
-        sess.add(Subscription(user_info_id=1, **kw))
+        sess.add(Subscription(user_info_id=1, **account))
+        if state.get("status", "none") != "none":
+            sess.add(StoreSubscription(
+                user_info_id=1, store="stripe",
+                external_id=state.pop("provider_subscription_id", "sub_1"),
+                customer_id=account.get("provider_customer_id", ""), **state))
         sess.commit()
 
 

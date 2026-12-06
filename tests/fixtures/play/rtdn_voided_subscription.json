@@ -1,0 +1,11 @@
+{
+  "version": "1.0",
+  "packageName": "com.traxjourney.app",
+  "eventTimeMillis": "1800000000000",
+  "voidedPurchaseNotification": {
+    "purchaseToken": "token-voided-12345678",
+    "orderId": "GPA.3372-2441-8826-01234",
+    "productType": 1,
+    "refundType": 1
+  }
+}
