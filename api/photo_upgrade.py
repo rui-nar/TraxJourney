@@ -763,8 +763,7 @@ def select_photo_upgrade_suggestions(
             stmt = update(S).where(
                 S.scan_id == scan.id, S.state == "failed", S.asset_id.is_not(None),
                 S.error_code.in_(RETRYABLE_ERRORS)
-            ).values(state="proposed", selected=True, error_code=None,
-                     selected_by_person=True)
+            ).values(state="proposed", selected=True, error_code=None)
         elif body.which == "none":
             # Every proposed row, ticked or not, so that none comes back
             # ticked by itself after a rescan (#657, D2).
