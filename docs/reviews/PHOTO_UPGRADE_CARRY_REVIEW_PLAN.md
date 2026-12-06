@@ -129,4 +129,21 @@ One floor finding (F3, plausible) → Fix now by D3. No envelope questions.
 - Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified (traced)
 - Evidence: scan_job.py C2 branch sets the earlier confidence before comparing with the match's own proposal; `_carried_tick` ticks a `high` default; matching.py rates rivals within AMBIGUITY_MARGIN `low`.
 - Decision: Fix now (D3, floor F3). Fix: when the tick was not the person's and the new match proposes another asset, carry A as `low`, unticked, B first among the alternatives (plan D3 C2 amended; orchestrator default, owner to confirm).
+- Outcome: fixed in ff80e669; widened, see I2-1
+
+## Integrated review — round 2 — 2026-12-06, reviewed at ff80e669 (fixes since 963a90ba)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+Floor F3 with a plausible trigger: Fix now by D3 whatever the triage, so the
+decision is the floor's. No envelope questions.
+
+| id | title | decision | rule | reason |
+|---|---|---|---|---|
+| I2-1 | The I1-1 rule misses a rival the rescan read but rejected or rated `already_original` | Fix now | D3 (F3) | silent-wrong, plausible; contradicts matching rule 5 |
+
+### I2-1 — The I1-1 rule only sees a rival the match proposes and that is not rejected
+- Trigger: scan 1 cannot read A, proposes twin B, the person turns B down; scan 2 cannot read B, proposes A `high`, ticked by default; scan 3 cannot read A and reads B → B is excluded, the match is `no_match`, C2 carries A `high` and ticked. Variants: B rejected during the match (`late`), or B rated `already_original`.
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified (traced)
+- Evidence: scan_job.py's I1-1 condition needs `s.state == PROPOSED` and `(key, B)` not barred; matching.py rule 5 rates a proposal `low` when a rejected frame scores within the margin, pinned by an existing test.
+- Decision: Fix now (D3, floor F3). Fix: any rival B the scan read for that photo (proposed, `already_original`, or a rejected pair with B read) downgrades a non-person C2 carry to `low`, unticked (plan D3 C2 amended).
 - Outcome: open
