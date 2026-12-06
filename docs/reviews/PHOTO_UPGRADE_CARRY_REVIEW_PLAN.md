@@ -146,4 +146,30 @@ decision is the floor's. No envelope questions.
 - Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified (traced)
 - Evidence: scan_job.py's I1-1 condition needs `s.state == PROPOSED` and `(key, B)` not barred; matching.py rule 5 rates a proposal `low` when a rejected frame scores within the margin, pinned by an existing test.
 - Decision: Fix now (D3, floor F3). Fix: any rival B the scan read for that photo (proposed, `already_original`, or a rejected pair with B read) downgrades a non-person C2 carry to `low`, unticked (plan D3 C2 amended).
+- Outcome: fixed in 9d73ad2d; superseded, see I3-1
+
+## Integrated review — round 3 — 2026-12-06, reviewed at 9d73ad2d (fixes since 4a8881bf)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+Floor F3 with a plausible trigger: Fix now by D3. No envelope questions.
+
+Third variant of the same class (I1-1, I2-1): detecting a rival case by case
+keeps missing ones the match result does not name. The fix changes the rule
+instead: an unread carry whose tick was the matcher's always arrives `low`
+and unticked (plan D3 C2 amended; orchestrator default, owner to confirm).
+
+**Round cap.** This is round 3 of the integrated review; the fix gets a round
+4, past REVIEW.md §6's cap. The owner's 2026-12-06 delegation asked for silent
+work, so the orchestrator proceeds and flags it in the final report rather
+than stopping to ask.
+
+| id | title | decision | rule | reason |
+|---|---|---|---|---|
+| I3-1 | The widened rival rule misses rivals the match result does not name | Fix now | D3 (F3) | silent-wrong, plausible; same class as I1-1, I2-1 |
+
+### I3-1 — The widened rival rule still misses a rival the rescan read but the match names only as an alternative, or not at all
+- Trigger: A unread, untouched `high` and ticked; on the rescan B is read but scores just over MAX_SCORE within AMBIGUITY_MARGIN (or was given to another trip photo) → `no_match` with no asset, neither arm fires, A arrives `high` and ticked; Apply replaces the photo with a frame the matcher would rate `low` had it read both.
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/shared, confidence=verified (traced)
+- Evidence: matching.py returns NO_MATCH with no asset for a unit with no pick; matching rule 5 counts a frame just over MAX_SCORE as a rival.
+- Decision: Fix now (D3, floor F3). Fix: drop the rival detection; a C2 carry whose tick was not the person's is always `low`, unticked.
 - Outcome: open
