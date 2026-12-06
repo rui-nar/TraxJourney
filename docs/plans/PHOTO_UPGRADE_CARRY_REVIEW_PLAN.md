@@ -92,11 +92,22 @@ the earlier review.
     new scan but `fetch_failed`, the new row becomes `proposed` with A, the
     earlier confidence and the earlier `selected`. The matcher could not
     judge A this time, so the last judgement that could stands. This is what
-    ends loss 1.
+    ends loss 1. (With the earlier confidence carried, the earlier default
+    and the new one are the same, so the tick rule below gives the same
+    answer.)
   - **C3, the same match.** If the earlier row is not chosen and the new
-    match proposes the same A, the new row keeps the earlier `selected`, so
-    an untick or a tick survives. Its score and confidence are the new
-    scan's.
+    match proposes the same A, the new row keeps the person's tick, so an
+    untick or a tick survives. Its score and confidence are the new scan's.
+  - **Whose tick it is.** Nothing records a tick, so it is read from the row:
+    a non-chosen row's `selected` is the person's only when it differs from
+    the matcher's default for that row, `selected != (confidence == 'high')`
+    (#33 D2: confident rows are ticked by default, rows to check are not).
+    A tick that matches the default is the matcher's, and the new row takes
+    the new scan's default instead. Otherwise an untouched high row that the
+    rescan rates `low` would arrive ticked, and Apply takes every ticked row
+    whatever its confidence (review R1-2). The one case this misreads is a
+    person who unticks and re-ticks a row: that is the default again, and is
+    treated as such.
   - Otherwise the new scan's own result stands. That covers A missing from
     the album, A read but no longer the best match, and the matcher
     proposing another asset while A was read.
@@ -104,10 +115,17 @@ the earlier review.
     row for A. They come from the listing, so they exist for unread photos
     too.
 - **D4 — Rejections still win.** The carry runs after the rejection handling
-  that is already in the transaction, and never touches a pair in `still`.
-  A carried pick or proposal of a rejected pair does not happen: the row
-  keeps its rejection. The precedence is unchanged: rejection, then carry,
-  then the matcher.
+  that is already in the transaction, and never carries a pair in `still` or
+  `late`. A carried pick or proposal of a rejected pair does not happen: the
+  row keeps its rejection. The precedence is unchanged: rejection, then
+  carry, then the matcher.
+  The test is on the pair (photo key, A), never on the row's state. When the
+  person rejected another asset A′ for the same photo and the matcher found
+  nothing else, the existing code makes the row `rejected` with A′; C1 and C2
+  still apply to it, because (key, A) is not rejected, and replace that row.
+  Gating on the row's state instead would lose exactly the pick made with
+  "Choose another" after a rejection, which the client offers on rejected
+  rows (review R1-1).
 - **D5 — Read inside the ready transaction.** The earlier rows are read inside
   `_match`'s one transaction, after `_hold`, exactly as `still` is. A tick or
   pick the person makes on the earlier review while the new scan matches is
@@ -224,9 +242,11 @@ delivery does not wait on it.
   2. In `_match`'s transaction, after `still` and `late` are known, read
      `earlier = _earlier_review(sess, scan)` and the new scan's listed asset
      rows (all, read or not). While building each suggestion, after the
-     existing rejection overrides and only for rows that are not `rejected`,
-     apply C1, then C2, then C3. Set `chosen` on C1 rows. For a carried
-     asset, take the `asset_*` values from that asset's row.
+     existing rejection overrides, apply C1, then C2, then C3, to every row
+     whose carried pair (key, A) is not in `still` or `late`, including a
+     row the overrides made `rejected` for another asset (D4). Set `chosen`
+     on C1 rows. Decide the carried tick with D3's "whose tick it is" rule.
+     For a carried asset, take the `asset_*` values from that asset's row.
   3. Log at INFO the number of rows carried by each rule.
   4. Tests, each on top of the existing fixtures:
      - **C1:** a pick survives a rescan. It is ticked or not as it was, it is
@@ -236,8 +256,18 @@ delivery does not wait on it.
      - **C2:** an earlier proposal whose asset is unread in the new scan is
        carried, with its earlier tick. This is the #657 scenario: the new row
        would otherwise be "No match".
+     - **C1 after a rejection:** the person rejects A′, picks B with "Choose
+       another" on that row, and rescans; the matcher finds nothing but A′.
+       The new row is B, `proposed`, `chosen`, not "You turned this one
+       down" (R1-1).
+     - **C2 after a rejection:** A′ rejected on scan 1, scan 2 proposes A,
+       scan 3 cannot read A. The new row keeps A (R1-1).
      - **C3:** an untick, and a tick of a medium-confidence row, survive a
        rescan that proposes the same asset.
+     - **C3, an untouched row:** an earlier high row, ticked by default and
+       never touched, that the rescan proposes again as `low` arrives
+       unticked; an earlier low row, unticked by default, that the rescan
+       rates high arrives ticked (R1-2).
      - **No carry:** an earlier proposal whose asset was read and not proposed
        again gives way to the new match.
      - The newest earlier scan decides when two earlier scans disagree.
