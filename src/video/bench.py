@@ -3,7 +3,7 @@ candidate encoder settings — and dump frames for the sharpness comparison
 (docs/plans/VIDEO_CAMERA_QUALITY_PLAN.md, D4; U1)::
 
     python -m src.video.bench --project "Tour de France" --owner 3 \\
-        --length 90 --height 1080 [--camera variable] [--crf 20] \\
+        --length 90 --height 1080 [--format mobile] [--camera variable] [--crf 20] \\
         [--tune animation] [--dump-frames 450,1350,2250] [--out DIR] \\
         [--profile FILE] [--seconds-per-day 1.5] [--days 2026-07-04,2026-07-05] \\
         [--framing trip] [--context faded]
@@ -56,9 +56,12 @@ from src.video.renderer import (
 )
 
 
-def _frame_size(height: int) -> Tuple[int, int]:
-    """16:9 (api/video.py's ``WIDTH_FOR_HEIGHT`` ratio) for an arbitrary height."""
-    return (round(height * 16 / 9), height)
+def _frame_size(height: int, format: str = "wide") -> Tuple[int, int]:
+    """16:9 (api/video.py's ``WIDTH_FOR_HEIGHT`` ratio) for an arbitrary
+    height; ``mobile`` is the portrait frame whose short side is that height
+    (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1)."""
+    long_side = round(height * 16 / 9)
+    return (height, long_side) if format == "mobile" else (long_side, height)
 
 
 def _parse_frame_numbers(value: str) -> List[int]:
@@ -91,7 +94,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--project", required=True, help="trip name")
     ap.add_argument("--owner", required=True, type=int, help="owner's user_info id")
     add_option_args(ap)
-    ap.add_argument("--height", type=int, default=720, help="video height in pixels (width: 16:9)")
+    ap.add_argument("--height", type=int, default=720,
+                    help="the quality tier: the frame's short side in pixels (long side: 16:9)")
+    ap.add_argument("--format", choices=("wide", "mobile"), default="wide",
+                    help="wide (16:9, the default) or mobile (9:16 portrait)")
     ap.add_argument("--camera", choices=CAMERA_MODES, default="variable")
     ap.add_argument("--preview", action="store_true",
                     help="render the low-resolution animated WebP preview (docs/plans/VIDEO_PREVIEW_PLAN.md "
@@ -142,9 +148,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.preview:
         # The video's own camera path is built at --height's target
-        # resolution (D1); the preview itself is always 320x180 at 8 fps.
-        frames = _preview_frame_renderer(timeline, _frame_size(args.height), args.camera,
-                                         project.name)
+        # resolution (D1); the preview itself is always 320x180 (180x320 for
+        # mobile) at 8 fps.
+        frames = _preview_frame_renderer(timeline, _frame_size(args.height, args.format),
+                                         args.camera, project.name)
         _write_preview_webp(frames, out_dir / "bench.webp")
         if profiler:
             profiler.disable()
@@ -163,7 +170,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         encode_kwargs["tune"] = args.tune
 
     # The tile budget render_video gives this length (D13).
-    frames = FrameRenderer(timeline, _frame_size(args.height), project.name,
+    frames = FrameRenderer(timeline, _frame_size(args.height, args.format), project.name,
                            max_tiles=max_tiles_for(timeline.total_s), camera=args.camera)
     encode(frames, video_path, **encode_kwargs)
     if profiler:
