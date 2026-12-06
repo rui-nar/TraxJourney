@@ -264,3 +264,25 @@ Table approved as presented (owner, 2026-12-06).
 - Guard: —
 - Override: —
 - Outcome: —
+
+Table approved as presented (owner, 2026-12-06).
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Permanent trip id, its migration, `resolve_trip`, `trip_id` in responses | Opus | S4 | 1 (+ fix pass) | X3: six test files comparing whole bodies | yes | U1R1-1, I1-2 |
+| U2 | Client trip reference by id, `?trip=` routes, old-link redirect | Opus | S4 | 1 | X3: one-line load guard in `project_notifier.dart`, obsolete #679 rename tests deleted | yes (first run cut off by a restart, re-run) | — |
+| U3 | Server caches, jobs and data access by id; `routejob.project_name` dropped | Opus | S4 | 1 (+ fix unit, two passes) | X3: video dev tools to `--trip-id` | no — environmental only (SAC blocks osmium natively; rail modules green in Linux) | U3R1-1..3, U3R2-1, U3R2-2, I1-2 |
+| U4 | Trip in request bodies and queries; ownership from the server before encrypting imports | Opus | S5 | 1 (+ fix pass) | — | yes | U4R1-1 |
+| U5 | Client device keys by id, cache store v2, #679 rename code removed | Opus | S4 | 1 | — | no — unconfirmed (Docker hung on a full disk); full client suite green on re-run | I1-1, I2-1 |
+| U6 | Every trip route by id, server tests, log allowlist, docs | Opus | S4 | 1 | — | yes | — |
+| U7 | Remove the name resolver and owner parameter; end-to-end rename test | Opus | S5 | 1 | X3: call sites in `repo_transfer.py`, `project_transfer.py`; step 4 dropped (`delete_memories.py` is untracked) | yes | U7R1-1 |
+| UF1 | Client leftovers: video download name, `withOwner`, unused dev dependency | Sonnet | — | 1 | — | yes | — |
+| F1 | I1-1: a 404 on /meta is not served from the offline cache | Sonnet | — | 1 | — | yes | I1-1, I2-1 |
+
+- Split approved as proposed ("Go"); no route overrides. UF1 and F1 were added by the orchestrator (leftovers; the approved I1-1 fix).
+- No X1 or X2 escalations; every escalation was X3, resolved by widening Scope.
+- `origin/main` merged at a4d7b4e5: d7f2a4c9e1b6 re-parented onto main's d7e2a9c4b158 (one alembic head); main's new video tests, bench docs and two Flutter tests moved to `trip_id`.
+- Final checks at a7a03fd0 (code) — server: 8627 passed in the Linux container (vlo-pytest), plus `test_shell_script_line_endings.py` (9) and `test_no_raw_extract_is_tracked_in_the_repo` natively (both need git, absent in the container); native collection is blocked by Smart App Control on `_pillow_heif`. Client: `flutter analyze` clean, `flutter test` 3022 passed.
+- Integrated review: round 1 (I1-1 fixed, I1-2 deferred), round 2 (I2-1 deferred); no open Fix now.
