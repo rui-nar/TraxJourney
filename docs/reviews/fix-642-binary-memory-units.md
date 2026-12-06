@@ -33,3 +33,7 @@ confirm:
 - Guard: test_every_memory_limited_service_is_in_the_budget — the services with a memory limit in docker-compose.yml.example must equal _LIMITED_SERVICES.
 - Override: —
 - Outcome: guard added
+
+## Round 2 — 2026-12-06, reviewed at 2b443475 (fixes only)
+
+No findings.
