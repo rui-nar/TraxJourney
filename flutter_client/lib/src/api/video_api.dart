@@ -17,14 +17,25 @@
 /// server's status maps to; [VideoConsentRequired.fromApiException] reads a
 /// 409, `QuotaError.fromApiException` a 402 and
 /// [VideoPreviewRateLimited.fromApiException] a preview's 429.
+///
+/// A selection's overview framing and faded rest of the trip
+/// (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, U4) go with the length
+/// options; [tripBoundsOf] builds the box an encrypted trip's whole-trip
+/// framing sends instead of tracks (D5).
+///
+/// The format, Wide or Mobile (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4),
+/// goes with the plan, create and preview, and only to a server whose plan
+/// lists it in [VideoPlan.formats] (D1).
 library;
 
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
 import '../core/project_ref.dart';
+import '../map/polyline_decoder.dart';
 import 'client.dart';
 
 /// The lengths every plan may pick (D11; 10 s from
@@ -53,6 +64,10 @@ String realTimeKey(double secondsPerDay) => secondsPerDay.toStringAsFixed(1);
 /// The server's camera modes (docs/plans/VIDEO_CAMERA_QUALITY_PLAN.md, D1):
 /// `variable` (default), `overview`, `fixed` and `fixed_strict`.
 const kVideoCameraDefault = 'variable';
+
+/// The default `format` (MOBILE_VIDEO_FORMAT_PLAN D1, D7): 16:9 landscape.
+/// `mobile` is 9:16 portrait at the same resolution tier.
+const kVideoFormatDefault = 'wide';
 
 /// Planning and creating run the server's timeline over the whole trip, which
 /// for a long trip takes longer than a plain JSON call.
@@ -108,6 +123,17 @@ class VideoPlan {
   /// (and charge) a full-trip video, and refuse 10 s (review U6R1-4).
   final bool lengthOptions;
 
+  /// The server takes `overview_framing`, `overview_context` and
+  /// `trip_bounds` (VIDEO_OVERVIEW_FRAMING_PLAN D8). False when its plan
+  /// has no `overview_options`: an older server, which would drop them and
+  /// frame the selection alone without saying so.
+  final bool overviewOptions;
+
+  /// The `format` values the server makes (MOBILE_VIDEO_FORMAT_PLAN D1).
+  /// Only `wide` when its plan has no `formats`: an older server, which
+  /// would ignore the field and make (and charge) a Wide video.
+  final List<String> formats;
+
   /// Trip items that can't be animated (no line, no date…).
   final int skipped;
   final VideoQuota quota;
@@ -122,6 +148,8 @@ class VideoPlan {
     this.days = 0,
     this.realTimeLengths = const {},
     this.lengthOptions = true,
+    this.overviewOptions = true,
+    this.formats = const ['wide', 'mobile'],
     required this.skipped,
     required this.quota,
     required this.resolutions,
@@ -143,6 +171,10 @@ class VideoPlan {
         },
         lengthOptions:
             json.containsKey('days') && json.containsKey('real_time_lengths'),
+        overviewOptions: json['overview_options'] == true,
+        formats: json['formats'] is List
+            ? [for (final f in json['formats'] as List) f.toString()]
+            : const [kVideoFormatDefault],
         skipped: (json['skipped'] as List?)?.length ?? 0,
         quota: VideoQuota.fromJson(
             ((json['quota'] as Map?) ?? const {}).cast<String, dynamic>()),
@@ -155,6 +187,9 @@ class VideoPlan {
   /// The lengths this server takes: [kVideoLengths], without 10 s on an
   /// older server.
   List<int> get lengths => lengthOptions ? kVideoLengths : _kOlderServerLengths;
+
+  /// The server makes Mobile videos, so the format can be chosen.
+  bool get mobileFormat => formats.contains('mobile');
 }
 
 /// A 409 `consent_required`: the trip has encrypted activities the server
@@ -162,6 +197,11 @@ class VideoPlan {
 /// video could be made at all, so consent is never asked for one that can't.
 class VideoConsentRequired {
   final List<int> activityIds;
+
+  /// `bounds_required`: encrypted activities outside the selection whose
+  /// box a whole-trip framing needs (VIDEO_OVERVIEW_FRAMING_PLAN D5), in
+  /// item order. Empty when none, or from a server that doesn't send it.
+  final List<int> boundsIds;
   final String message;
 
   /// The requester's quota; null when the server didn't send it.
@@ -171,7 +211,7 @@ class VideoConsentRequired {
   final bool? available;
 
   const VideoConsentRequired(this.activityIds, this.message,
-      {this.quota, this.available});
+      {this.boundsIds = const [], this.quota, this.available});
 
   /// Parse a 409 consent response, or null for any other failure.
   static VideoConsentRequired? fromApiException(ApiException e) {
@@ -186,6 +226,10 @@ class VideoConsentRequired {
             (id as num).toInt(),
         ],
         detail['message'] as String? ?? '',
+        boundsIds: [
+          for (final id in (detail['bounds_required'] as List?) ?? const [])
+            (id as num).toInt(),
+        ],
         quota: detail['quota'] is Map
             ? VideoQuota.fromJson(
                 (detail['quota'] as Map).cast<String, dynamic>())
@@ -261,6 +305,53 @@ class VideoJobStatus {
   bool get isTerminal => isDone || isFailed || isExpired;
 }
 
+/// The box of a trip's encrypted activities outside the selection, in
+/// degrees (VIDEO_OVERVIEW_FRAMING_PLAN D5): longitudes unwrapped, so
+/// `west <= east`, and at most one world wide. Built on the device by
+/// [tripBoundsOf]; these four numbers are all that is sent.
+class TripBounds {
+  final double west;
+  final double south;
+  final double east;
+  final double north;
+
+  const TripBounds(
+      {required this.west,
+      required this.south,
+      required this.east,
+      required this.north});
+
+  Map<String, double> toJson() =>
+      {'west': west, 'south': south, 'east': east, 'north': north};
+}
+
+/// The [TripBounds] of every point of [polylines] (Google-encoded), taken
+/// in order; null when they hold no point. Each longitude is shifted by a
+/// multiple of 360° to lie within 180° of the one before it, the rule of
+/// the server's `unwrap_lons`, so a line crossing ±180° stays narrow. A box
+/// wider than one world (a round-the-world trip) is clamped to
+/// `east = west + 360` (D5): the server refuses anything wider.
+TripBounds? tripBoundsOf(List<String> polylines) {
+  double? prev, west, south, east, north;
+  for (final line in polylines) {
+    for (final p in decodePolyline(line)) {
+      var lon = p.lon;
+      if (prev != null) lon -= 360.0 * ((lon - prev) / 360.0).round();
+      prev = lon;
+      west = west == null ? lon : math.min(west, lon);
+      east = east == null ? lon : math.max(east, lon);
+      south = south == null ? p.lat : math.min(south, p.lat);
+      north = north == null ? p.lat : math.max(north, p.lat);
+    }
+  }
+  if (west == null) return null;
+  return TripBounds(
+      west: west,
+      south: south!,
+      east: math.min(east!, west + 360.0),
+      north: north!);
+}
+
 /// Consent geometry on the wire: JSON keys are strings, the server reads
 /// them back as activity ids.
 Map<String, String> _geometryJson(Map<int, String> geometry) =>
@@ -268,25 +359,46 @@ Map<String, String> _geometryJson(Map<int, String> geometry) =>
 
 /// The pacing and scope fields of a plan, create or preview body
 /// (VIDEO_LENGTH_OPTIONS_PLAN D3, D7), sent only when chosen: real-time
-/// pacing when [secondsPerDay] is set, a selection when [days] is.
-Map<String, Object> _optionsJson(double? secondsPerDay, List<String>? days) => {
+/// pacing when [secondsPerDay] is set, a selection when [days] is; and a
+/// selection's overview options (VIDEO_OVERVIEW_FRAMING_PLAN D1, D5), each
+/// only when set and not the default.
+Map<String, Object> _optionsJson(
+  double? secondsPerDay,
+  List<String>? days, {
+  String? overviewFraming,
+  String? overviewContext,
+  TripBounds? tripBounds,
+}) =>
+    {
       if (secondsPerDay != null) ...{
         'pacing': 'per_day',
         'seconds_per_day': secondsPerDay,
       },
       'days': ?days,
+      if (overviewFraming != null && overviewFraming != 'selection')
+        'overview_framing': overviewFraming,
+      if (overviewContext != null && overviewContext != 'none')
+        'overview_context': overviewContext,
+      if (tripBounds != null) 'trip_bounds': tripBounds.toJson(),
     };
 
 /// Plans a video of [lengthS] seconds with the [camera] mode. [geometry] is
 /// the consent geometry, sent only once the user agreed to it. With [days]
 /// (YYYY-MM-DD) the plan is for those days only. [secondsPerDay] asks for
 /// real-time pacing; the plan answers for both pacings either way.
+/// [overviewFraming] (`trip`), [overviewContext] (`faded`) and [tripBounds]
+/// are a selection's overview options, sent only when set. [format] is sent
+/// only when set: to a server that lists it (MOBILE_VIDEO_FORMAT_PLAN D1).
 Future<VideoPlan> fetchVideoPlan({
   required ProjectRef ref,
   int lengthS = 60,
   String camera = kVideoCameraDefault,
   double? secondsPerDay,
   List<String>? days,
+  String? overviewFraming,
+  String? overviewContext,
+  TripBounds? tripBounds,
+  String? format,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -295,7 +407,11 @@ Future<VideoPlan> fetchVideoPlan({
     {
       'length_s': lengthS,
       'camera': camera,
-      ..._optionsJson(secondsPerDay, days),
+      'format': ?format,
+      ..._optionsJson(secondsPerDay, days,
+          overviewFraming: overviewFraming,
+          overviewContext: overviewContext,
+          tripBounds: tripBounds),
       if (geometry != null) 'decrypted_geometry': _geometryJson(geometry),
     },
     timeout: _kPlanTimeout,
@@ -305,7 +421,8 @@ Future<VideoPlan> fetchVideoPlan({
 
 /// Starts a render and returns its job id. With [secondsPerDay] the video is
 /// real-time and the server computes its length ([lengthS] is then
-/// ignored); with [days] it shows those days only.
+/// ignored); with [days] it shows those days only. [height] is the
+/// resolution tier, the frame's short side; [format] as for [fetchVideoPlan].
 Future<int> createVideoJob({
   required ProjectRef ref,
   required int lengthS,
@@ -313,6 +430,10 @@ Future<int> createVideoJob({
   String camera = kVideoCameraDefault,
   double? secondsPerDay,
   List<String>? days,
+  String? overviewFraming,
+  String? overviewContext,
+  TripBounds? tripBounds,
+  String? format,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -322,7 +443,11 @@ Future<int> createVideoJob({
       'length_s': lengthS,
       'height': height,
       'camera': camera,
-      ..._optionsJson(secondsPerDay, days),
+      'format': ?format,
+      ..._optionsJson(secondsPerDay, days,
+          overviewFraming: overviewFraming,
+          overviewContext: overviewContext,
+          tripBounds: tripBounds),
       if (geometry != null) 'decrypted_geometry': _geometryJson(geometry),
     },
     timeout: _kPlanTimeout,
@@ -333,7 +458,7 @@ Future<int> createVideoJob({
 /// Starts a low-resolution preview of the video these settings would make
 /// (docs/plans/VIDEO_PREVIEW_PLAN.md) and returns its job id. [height] is the
 /// resolution of that video, which the preview frames like. [secondsPerDay]
-/// and [days] as for [createVideoJob].
+/// [days] and [format] as for [createVideoJob].
 Future<int> createVideoPreview({
   required ProjectRef ref,
   required int lengthS,
@@ -341,6 +466,10 @@ Future<int> createVideoPreview({
   String camera = kVideoCameraDefault,
   double? secondsPerDay,
   List<String>? days,
+  String? overviewFraming,
+  String? overviewContext,
+  TripBounds? tripBounds,
+  String? format,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -350,7 +479,11 @@ Future<int> createVideoPreview({
       'length_s': lengthS,
       'height': height,
       'camera': camera,
-      ..._optionsJson(secondsPerDay, days),
+      'format': ?format,
+      ..._optionsJson(secondsPerDay, days,
+          overviewFraming: overviewFraming,
+          overviewContext: overviewContext,
+          tripBounds: tripBounds),
       if (geometry != null) 'decrypted_geometry': _geometryJson(geometry),
     },
     timeout: _kPlanTimeout,

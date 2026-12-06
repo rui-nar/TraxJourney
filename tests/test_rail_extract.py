@@ -1763,6 +1763,27 @@ def test_a_transient_failure_is_retried(tmp_path):
     assert slept, "a retry with no backoff is a retry into the same failure"
 
 
+def test_the_retries_outlast_a_network_outage(tmp_path):
+    """The December 2026 scheduled run lost Ireland to ``Network is
+    unreachable`` on every attempt of a 30-second retry schedule, and with it
+    the whole monthly release (#670). The default schedule has to keep trying
+    for minutes, growing each time, not seconds."""
+    url = "https://download.geofabrik.de/europe/ireland-and-northern-ireland-latest.osm.pbf"
+
+    def unreachable(*args, **kwargs):
+        raise OSError(101, "Network is unreachable")
+    slept = []
+
+    with pytest.raises(OSError, match="unreachable"):
+        rail.download(url, tmp_path / "ireland.osm.pbf", get=unreachable,
+                      sleep=slept.append)
+
+    assert len(slept) == rail.DOWNLOAD_ATTEMPTS - 1
+    assert sum(slept) >= 5 * 60
+    assert slept == sorted(slept) and slept[0] < slept[-1]
+    assert max(slept) <= rail.DOWNLOAD_BACKOFF_MAX_SECONDS
+
+
 def test_the_download_gives_up_eventually(tmp_path):
     url = "https://download.geofabrik.de/europe/denmark-latest.osm.pbf"
     get, calls = _transport({

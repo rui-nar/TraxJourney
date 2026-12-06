@@ -34,7 +34,7 @@ from src.project.project_io import ProjectIO
 
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_PREV_REV = "c5a1e8d27f40"
+_PREV_REV = "d7e2a9c4b158"
 _REV = "d7f2a4c9e1b6"
 
 

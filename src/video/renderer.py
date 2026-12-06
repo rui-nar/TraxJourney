@@ -31,7 +31,7 @@ from src.utils.logging import get_logger
 from src.video import tile_prefetch
 from src.video.basemap_bands import Basemaps, plan_bands, plan_requests
 from src.video.camera import Shot, camera_path, frame_count, max_tiles_for
-from src.video.options import VideoOptions, timeline_for_options
+from src.video.options import TripBounds, VideoOptions, timeline_for_options
 from src.video.overlay import Overlay
 from src.video.timeline import FrameState, Timeline
 
@@ -461,23 +461,28 @@ def _load_project(project_id: int, requester: int):
 def render_video(job_id: int, user_info_id: int, project_id: int, request: dict,
                  out_path: Path, geometry: Optional[Dict[int, str]],
                  progress: ProgressFn, *,
-                 tile_fetcher: Optional[TileFetcher] = None) -> Path:
+                 tile_fetcher: Optional[TileFetcher] = None,
+                 trip_bounds: Optional[TripBounds] = None) -> Path:
     """Render job *job_id*'s video into *out_path* and return it (Convention 5).
 
     *request* is the job's ``request_json``: its :class:`VideoOptions`
-    (``length_s``, ``pacing``, ``seconds_per_day``, ``days``) plus
+    (``length_s``, ``pacing``, ``seconds_per_day``, ``days``,
+    ``overview_framing``, ``overview_context``) plus
     ``"width", "height", "camera"``. A row written before ``camera``
     existed has no such key and renders in ``"variable"`` mode; one written
     before ``pacing`` existed renders as fit pacing, the full trip. The
     timeline is :func:`timeline_for_options`'s, the API's own (D10), and the
     tile budget its length's (D13). *geometry* the consent geometry of an
-    encrypted trip (D2), used for this render only. ``NothingToAnimate``
-    (and, in real-time, ``NoDates``/``VideoTooLong`` if the trip changed
-    since) propagates for the runner to report.
+    encrypted trip (D2) and *trip_bounds* the box its whole-trip framing
+    needs (VIDEO_OVERVIEW_FRAMING_PLAN D5, D7), both used for this render
+    only. ``NothingToAnimate`` (and, in real-time,
+    ``NoDates``/``VideoTooLong`` if the trip changed since) propagates for
+    the runner to report.
     """
     progress(0.0, "loading trip")
     project = _load_project(project_id, user_info_id)
-    timeline = timeline_for_options(project, VideoOptions.from_request(request), geometry)
+    timeline = timeline_for_options(project, VideoOptions.from_request(request), geometry,
+                                    trip_bounds=trip_bounds)
     size = (int(request["width"]), int(request["height"]))
     camera = request.get("camera", "variable")
     _log.info("Video job %s: %d frames at %dx%d, %d clips, %s camera", job_id,
@@ -516,11 +521,21 @@ def preview_frame_count(timeline: Timeline) -> int:
     return min(frame_count(timeline, PREVIEW_FPS), PREVIEW_MAX_S * PREVIEW_FPS)
 
 
-def preview_zoom_offset(target_width: int) -> float:
+def preview_size(target_size: Size) -> Size:
+    """The preview's frame for a video of *target_size*: :data:`PREVIEW_SIZE`
+    for a wide (or square) one, its transpose ``(180, 320)`` for a portrait
+    one, ``width < height`` (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D2, D5)."""
+    if target_size[0] < target_size[1]:
+        return (PREVIEW_SIZE[1], PREVIEW_SIZE[0])
+    return PREVIEW_SIZE
+
+
+def preview_zoom_offset(target_size: Size) -> float:
     """How much lower a preview shot's zoom is than the video's own frame at
-    *target_width* (Convention 3): ``log2(target_width / 320)``, so a 320 px
-    preview frame shows the same geographic area as the video's."""
-    return math.log2(target_width / PREVIEW_SIZE[0])
+    *target_size* (Convention 3): ``log2(target width / preview width)``, so
+    the preview frame shows the same geographic area as the video's. 4x for
+    both formats: 1280 / 320 and 720 / 180 (D5)."""
+    return math.log2(target_size[0] / preview_size(target_size)[0])
 
 
 def preview_frames(timeline: Timeline, shots: Sequence[Shot],
@@ -540,7 +555,7 @@ def preview_frames(timeline: Timeline, shots: Sequence[Shot],
     fps = timeline.fps
     ratio = fps / PREVIEW_FPS
     n_preview = preview_frame_count(timeline)
-    offset = preview_zoom_offset(target_size[0])
+    offset = preview_zoom_offset(target_size)
     out_shots: List[Shot] = []
     out_states: List[FrameState] = []
     for n in range(n_preview):
@@ -554,7 +569,7 @@ def preview_frames(timeline: Timeline, shots: Sequence[Shot],
 def _preview_frame_renderer(timeline: Timeline, target_size: Size, camera: str, title: str,
                             tile_fetcher: Optional[TileFetcher] = None) -> FrameRenderer:
     """The :class:`FrameRenderer` that draws every preview frame, at
-    :data:`PREVIEW_SIZE`, through the video's own camera path and states
+    :func:`preview_size`, through the video's own camera path and states
     (:func:`preview_frames`) — the same basemap and overlay machinery a full
     video uses. Shared by :func:`render_preview` and the bench's
     ``--preview``.
@@ -566,7 +581,8 @@ def _preview_frame_renderer(timeline: Timeline, target_size: Size, camera: str, 
     shots = camera_path(timeline, timeline.fps, target_size, camera)
     p_shots, p_states = preview_frames(timeline, shots, target_size)
     paths = time.perf_counter() - start
-    frames = FrameRenderer(timeline, PREVIEW_SIZE, title, tile_fetcher=tile_fetcher,
+    frames = FrameRenderer(timeline, preview_size(target_size), title,
+                           tile_fetcher=tile_fetcher,
                            max_tiles=max_tiles_for(len(p_shots) / PREVIEW_FPS),
                            camera=camera, shots=p_shots, states=p_states)
     frames.setup_seconds += paths  # the video's camera path is this preview's (#539)
@@ -622,26 +638,30 @@ def _write_preview_webp(frames: FrameRenderer, out_path: Path, *,
 def render_preview(job_id: int, user_info_id: int, project_id: int, request: dict,
                    out_path: Path, geometry: Optional[Dict[int, str]],
                    progress: ProgressFn, *,
-                   tile_fetcher: Optional[TileFetcher] = None) -> Path:
+                   tile_fetcher: Optional[TileFetcher] = None,
+                   trip_bounds: Optional[TripBounds] = None) -> Path:
     """Render job *job_id*'s preview into *out_path* and return it, an
     animated WebP of the video's own camera path sampled at
-    :data:`PREVIEW_FPS` and drawn at :data:`PREVIEW_SIZE` (Convention 5; D1).
+    :data:`PREVIEW_FPS` and drawn at :func:`preview_size` (Convention 5; D1).
 
     *request* is the job's ``request_json``, read as :func:`render_video`
     reads it — ``width``/``height`` are the *video's* target resolution
     (720p or 1080p), whose camera path this samples; the preview itself is
-    always drawn at :data:`PREVIEW_SIZE`, and stops after the video's first
+    always drawn at :func:`preview_size`, and stops after the video's first
     :data:`PREVIEW_MAX_S` seconds (D11). *geometry* is the consent geometry
-    of an encrypted trip (D2), used for this render only.
-    ``NothingToAnimate`` propagates for the runner to report.
+    of an encrypted trip (D2) and *trip_bounds* the box its whole-trip
+    framing needs (VIDEO_OVERVIEW_FRAMING_PLAN D5), used for this render
+    only. ``NothingToAnimate`` propagates for the runner to report.
     """
     progress(0.0, "loading trip")
     project = _load_project(project_id, user_info_id)
-    timeline = timeline_for_options(project, VideoOptions.from_request(request), geometry)
+    timeline = timeline_for_options(project, VideoOptions.from_request(request), geometry,
+                                    trip_bounds=trip_bounds)
     target_size = (int(request["width"]), int(request["height"]))
     camera = request.get("camera", "variable")
+    p_size = preview_size(target_size)
     _log.info("Video preview job %s: %d frames at %dx%d framed as %dx%d, %d clips, %s camera",
-              job_id, preview_frame_count(timeline), PREVIEW_SIZE[0], PREVIEW_SIZE[1],
+              job_id, preview_frame_count(timeline), p_size[0], p_size[1],
               target_size[0], target_size[1], len(timeline.clips), camera)
     frames = _preview_frame_renderer(timeline, target_size, camera, project.name, tile_fetcher)
     return _write_preview_webp(frames, out_path, progress=progress)

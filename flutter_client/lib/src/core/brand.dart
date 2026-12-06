@@ -28,3 +28,9 @@ const kLicenseUrl = '$kRepoUrl/blob/main/LICENSE';
 /// Linux application id. Map tile requests also name the app by it in their
 /// User-Agent, as tile providers' usage policies ask.
 const kAppPackageId = 'com.traxjourney.app';
+
+/// The app's numeric Apple ID in App Store Connect (App Information, "Apple
+/// ID"), which App Store links are built from. Empty until the app record
+/// exists; the update-required screen then searches the App Store by name
+/// instead (version_gate.dart, #634). Fill it in once, see docs/IOS.md, A2.
+const kAppStoreId = '';

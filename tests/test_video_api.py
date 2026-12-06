@@ -165,8 +165,9 @@ def _fake_renderer(monkeypatch):
     seen = []
 
     def render_video(*, job_id, user_info_id, project_id, request, out_path,
-                     geometry, progress):
-        seen.append(dict(geometry=geometry, request=request, project_id=project_id))
+                     geometry, progress, trip_bounds=None):
+        seen.append(dict(geometry=geometry, request=request, project_id=project_id,
+                         trip_bounds=trip_bounds))
         progress(0.5, "frames")
         out_path.write_bytes(bytes(range(256)) * 8)
         return out_path
@@ -553,6 +554,75 @@ def test_1080p_on_free_is_402(env, monkeypatch):
     assert _jobs(env) == []
     plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={"height": 720}).json()
     assert plan["resolutions"] == [720]
+
+
+# ── format (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1, D2) ───────────────────
+
+def test_format_list_matches_the_request_type():
+    from typing import get_args
+    assert get_args(video_api.VideoFormat) == video_api.FORMATS == ("wide", "mobile")
+
+
+@pytest.mark.parametrize("height, wide, mobile", [
+    (720, (1280, 720), (720, 1280)), (1080, (1920, 1080), (1080, 1920))])
+def test_the_tier_is_the_short_side_of_the_frame(height, wide, mobile):
+    assert video_api.frame_size(height, "wide") == wide
+    assert video_api.frame_size(height, "mobile") == mobile
+
+
+def test_an_explicit_wide_format_stores_todays_request(env, monkeypatch):
+    seen = _fake_renderer(monkeypatch)
+    _run_inline(env, monkeypatch)
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={"length_s": 30, "format": "wide"})
+    assert r.status_code == 201, r.text
+    assert json.loads(_jobs(env)[0].request_json) == seen[0]["request"] == {
+        "length_s": 30, "height": 720, "width": 1280, "camera": "variable", "pacing": "fit"}
+
+
+@pytest.mark.parametrize("height, width, frame_height", [(720, 720, 1280), (1080, 1080, 1920)])
+def test_a_mobile_video_stores_a_portrait_frame_and_its_format(
+        env, monkeypatch, height, width, frame_height):
+    seen = _fake_renderer(monkeypatch)
+    _run_inline(env, monkeypatch)
+    body = {"length_s": 30, "height": height, "format": "mobile"}
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json=body).status_code == 200
+    r = env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json=body)
+    assert r.status_code == 201, r.text
+    expected = {"length_s": 30, "pacing": "fit", "camera": "variable",
+                "width": width, "height": frame_height, "format": "mobile"}
+    assert json.loads(_jobs(env)[0].request_json) == seen[0]["request"] == expected
+
+
+def test_mobile_1080p_on_free_is_402_and_mobile_720p_is_not(env, monkeypatch):
+    """The paywall speaks about the tier: a 720×1280 video is a 720p one."""
+    _free_plan_enforced(monkeypatch)
+    for url in (f"/api/projects/{_trip_id('Trip')}/video", f"/api/projects/{_trip_id('Trip')}/video/plan"):
+        r = env.client.post(url, json={"length_s": 30, "height": 1080, "format": "mobile"})
+        assert r.status_code == 402, r.text
+        assert r.json()["resource"] == "video_height"
+    assert _jobs(env) == []
+    body = {"length_s": 30, "height": 720, "format": "mobile"}
+    plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json=body)
+    assert plan.status_code == 200 and plan.json()["resolutions"] == [720]
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json=body).status_code == 201
+    assert json.loads(_jobs(env)[0].request_json)["width"] == 720
+
+
+@pytest.mark.parametrize("fmt", ["", "Mobile", "portrait", "square", 1, None])
+def test_an_unknown_format_is_422(env, fmt):
+    for url in (f"/api/projects/{_trip_id('Trip')}/video", f"/api/projects/{_trip_id('Trip')}/video/plan"):
+        r = env.client.post(url, json={"length_s": 30, "format": fmt})
+        assert r.status_code == 422, r.text
+    assert _jobs(env) == []
+
+
+def test_the_plan_lists_both_formats(env, monkeypatch):
+    plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={"length_s": 30}).json()
+    assert plan["formats"] == ["wide", "mobile"]
+    # The early answer of an unavailable server lists them too.
+    monkeypatch.setattr(video_api, "queue_has_workers", lambda name: False)
+    plan = env.client.post(f"/api/projects/{_trip_id('Secret')}/video/plan", json={"length_s": 30}).json()
+    assert plan["legs"] == 0 and plan["formats"] == ["wide", "mobile"]
 
 
 def test_a_companions_render_is_charged_to_the_companion(env, monkeypatch):
@@ -1105,3 +1175,227 @@ def test_the_worker_draws_only_the_selected_days_consented_lines(env, monkeypatc
                               VideoOptions.from_request(seen[0]["request"]),
                               seen[0]["geometry"])
     assert [leg.ref for leg in tl.legs] == [501, 503] and tl.skipped == ()
+
+
+# ── overview framing and the rest of the trip (VIDEO_OVERVIEW_FRAMING_PLAN) ──
+
+OVERVIEW = {"length_s": 30, "camera": "overview"}
+# Digits no other value here has, so a leak into a row, a log line or an
+# error detail shows (Convention 2).
+BOUNDS = {"west": 11.987654, "south": 39.876543, "east": 13.765432, "north": 41.654321}
+BOUND_TEXTS = ("11.987654", "39.876543", "13.765432", "41.654321")
+
+
+def _bounds_leaks(text):
+    return [t for t in BOUND_TEXTS if t in text]
+
+
+@pytest.mark.parametrize("body", [
+    {"camera": "variable", "days": ["2026-06-12"], "overview_framing": "trip"},
+    {"camera": "fixed", "days": ["2026-06-12"], "overview_context": "faded"},
+    {"camera": "overview", "overview_framing": "trip"},                  # no days
+    {"camera": "overview", "overview_context": "faded"},
+    {"camera": "overview", "days": ["2026-06-12"], "overview_framing": "whole"},
+    {"camera": "overview", "days": ["2026-06-12"], "overview_context": "dim"},
+])
+def test_overview_options_need_the_overview_camera_and_days(env, body):
+    """A 422 before consent (D1): an encrypted trip answers 422, not 409."""
+    _secret_week(env)
+    for url in URLS:
+        r = env.client.post(url.format(_trip_id("SecretWeek")), json={"length_s": 30, **body})
+        assert r.status_code == 422, (url, r.text)
+    assert _jobs(env) == [] and env.enqueued == []
+    assert not (paths._DATA_DIR / "users").exists()
+
+
+def test_default_overview_options_store_todays_request(env):
+    """Sent or not, the defaults store exactly the request stored before
+    these options existed, with any camera."""
+    _days_trip(env, "Week", [(401, "2026-06-10", False), (402, "2026-06-12", False)])
+    defaults = {"overview_framing": "selection", "overview_context": "none"}
+    for camera in ("overview", "variable"):
+        for extra in ({}, defaults):
+            r = env.client.post(f"/api/projects/{_trip_id('Week')}/video", json={
+                "length_s": 30, "camera": camera, "days": ["2026-06-10"], **extra})
+            assert r.status_code == 201, r.text
+            assert json.loads(_jobs(env)[-1].request_json) == {
+                "length_s": 30, "pacing": "fit", "days": ["2026-06-10"],
+                "height": 720, "width": 1280, "camera": camera}
+
+
+def test_the_plan_says_the_overview_options_are_understood(env, monkeypatch):
+    plan = env.client.post(f"/api/projects/{_trip_id('Trip')}/video/plan", json={"length_s": 30}).json()
+    assert plan["overview_options"] is True
+    monkeypatch.setattr(video_api, "queue_has_workers", lambda name: False)
+    plan = env.client.post(f"/api/projects/{_trip_id('Secret')}/video/plan", json={"length_s": 30}).json()
+    assert plan["legs"] == 0 and plan["overview_options"] is True
+
+
+def test_whole_trip_framing_of_an_encrypted_trip_asks_for_bounds_not_tracks(env, caplog):
+    """The selection's encrypted activities need their tracks; the others,
+    only the box (D5). The box goes to bounds.json alone: never the row,
+    a log line or an error (D7, Convention 2)."""
+    _secret_week(env)
+    body = {**OVERVIEW, "days": ["2026-06-11", "2026-06-12"], "overview_framing": "trip"}
+    track = {"decrypted_geometry": {"502": SECRET_TRACK}}
+    with caplog.at_level(logging.DEBUG):
+        for url in URLS:
+            r = env.client.post(url.format(_trip_id("SecretWeek")), json=body)
+            assert r.status_code == 409, r.text
+            detail = r.json()["detail"]
+            assert detail["code"] == "consent_required"
+            assert detail["consent_required"] == [502] and detail["bounds_required"] == [501]
+            r = env.client.post(url.format(_trip_id("SecretWeek")), json={**body, **track})
+            assert r.status_code == 409, r.text
+            detail = r.json()["detail"]
+            assert detail["consent_required"] == [] and detail["bounds_required"] == [501]
+            # The box without the tracks: still the tracks.
+            r = env.client.post(url.format(_trip_id("SecretWeek")), json={**body, "trip_bounds": BOUNDS})
+            assert r.status_code == 409, r.text
+            detail = r.json()["detail"]
+            assert detail["consent_required"] == [502] and detail["bounds_required"] == []
+
+            r = env.client.post(url.format(_trip_id("SecretWeek")),
+                                json={**body, **track, "trip_bounds": BOUNDS})
+            assert r.status_code in (200, 201), r.text
+            assert not _bounds_leaks(r.text)
+
+    jobs = _jobs(env)
+    assert [j.kind for j in jobs] == ["video", "preview"]
+    for job in jobs:
+        request = json.loads(job.request_json)
+        assert request["overview_framing"] == "trip" and "overview_context" not in request
+        assert "trip_bounds" not in request and not _bounds_leaks(job.request_json)
+        path = paths.bounds_path(env.owner, job.id)
+        assert json.loads(path.read_text()) == BOUNDS
+        assert paths.read_job_bounds(env.owner, job.id) == video_api.TripBounds(**BOUNDS)
+        if os.name == "posix":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert paths.read_job_geometry(env.owner, job.id) == {502: SECRET_TRACK}
+    assert len(caplog.records) > 0
+    assert not _bounds_leaks(caplog.text)
+    for record in caplog.records:
+        assert not _bounds_leaks(record.getMessage())
+
+
+@pytest.mark.parametrize("trip, extra", [
+    ("Week", {"overview_framing": "trip"}),                     # nothing encrypted
+    ("SecretWeek", {"overview_framing": "selection"}),          # selection framing
+    ("SecretWeek", {"overview_framing": "trip", "overview_context": "faded",
+                    "decrypted_geometry": {"501": SECRET_TRACK, "502": SECRET_ENDPOINTS}}),
+])
+def test_trip_bounds_not_needed_are_ignored_and_never_written(env, trip, extra):
+    _days_trip(env, "Week", [(401, "2026-06-10", False), (402, "2026-06-12", False)])
+    _secret_week(env)
+    for url in URLS[1:]:
+        r = env.client.post(url.format(_trip_id(trip)), json={
+            **OVERVIEW, "days": ["2026-06-12"], "trip_bounds": BOUNDS, **extra})
+        assert r.status_code == 201, r.text
+    for job in _jobs(env):
+        assert not paths.bounds_path(env.owner, job.id).exists()
+        assert not _bounds_leaks(job.request_json)
+
+
+def test_the_faded_trip_asks_consent_for_the_whole_trip_and_keeps_its_lines(env):
+    """Faded draws every activity of the trip, so every encrypted one needs
+    its track and every line is kept (D6) — unlike a plain selection, whose
+    other lines are dropped (D9)."""
+    _secret_week(env)
+    body = {**OVERVIEW, "days": ["2026-06-12"], "overview_context": "faded"}
+    for url in URLS:
+        for framing in ("selection", "trip"):
+            r = env.client.post(url.format(_trip_id("SecretWeek")),
+                                json={**body, "overview_framing": framing})
+            assert r.status_code == 409, r.text
+            detail = r.json()["detail"]
+            assert detail["consent_required"] == [501, 502]
+            assert detail["bounds_required"] == []
+    geometry = {"501": SECRET_TRACK, "502": SECRET_ENDPOINTS}
+    for url in URLS[1:]:
+        r = env.client.post(url.format(_trip_id("SecretWeek")),
+                            json={**body, "decrypted_geometry": geometry})
+        assert r.status_code == 201, r.text
+        job_id = r.json()["job_id"]
+        assert json.loads(paths.geometry_path(env.owner, job_id).read_text()) == geometry
+        assert json.loads(_jobs(env)[-1].request_json)["overview_context"] == "faded"
+
+
+@pytest.mark.parametrize("bounds", [
+    {"west": 11.987654, "south": 41.654321, "east": 13.765432, "north": 39.876543},
+    {"west": 13.765432, "south": 39.876543, "east": 11.987654, "north": 41.654321},
+    {"west": -211.987654, "south": 39.876543, "east": 213.765432, "north": 41.654321},
+    {"west": 11.987654, "south": 39.876543, "east": 13.765432, "north": 91.654321},
+    {"west": 11.987654, "south": -91.654321, "east": 13.765432, "north": 41.654321},
+    {"west": -541.987654, "south": 39.876543, "east": -513.765432, "north": 41.654321},
+    {"west": 541.987654, "south": 39.876543, "east": 543.765432, "north": 41.654321},
+    {"west": float("nan"), "south": 39.876543, "east": 13.765432, "north": 41.654321},
+    {"west": 11.987654, "south": 39.876543, "east": float("inf"), "north": 41.654321},
+])
+def test_invalid_trip_bounds_are_422_naming_no_coordinate(env, caplog, bounds):
+    _secret_week(env)
+    texts = [repr(v) for v in bounds.values() if math.isfinite(v)]
+    payload = json.dumps({**OVERVIEW, "days": ["2026-06-12"], "overview_framing": "trip",
+                          "trip_bounds": bounds})                # NaN/Infinity tokens too
+    with caplog.at_level(logging.DEBUG):
+        for url in URLS:
+            r = env.client.post(url.format(_trip_id("SecretWeek")), content=payload,
+                                headers={"Content-Type": "application/json"})
+            assert r.status_code == 422, (url, r.text)
+            if len(texts) == 4:     # NaN and Infinity stop at api/json_guard.py first
+                assert "trip_bounds" in r.text
+            for text in texts + ["NaN", "Infinity"]:
+                assert text.lstrip("-") not in r.text, text
+    for text in texts:
+        assert text.lstrip("-") not in caplog.text
+    assert _jobs(env) == [] and env.enqueued == []
+    assert not (paths._DATA_DIR / "users").exists()
+
+
+@pytest.mark.parametrize("extra, expect_bounds", [
+    ({"overview_framing": "trip", "trip_bounds": BOUNDS,
+      "decrypted_geometry": {"502": SECRET_TRACK}}, True),
+    ({"overview_framing": "trip", "overview_context": "faded",
+      "decrypted_geometry": {"501": SECRET_TRACK, "502": SECRET_ENDPOINTS}}, False),
+])
+def test_the_worker_frames_and_fades_what_the_api_built(env, monkeypatch, extra, expect_bounds):
+    """The worker's timeline, rebuilt from the row, geometry.json and
+    bounds.json, has the API's frame box and context (D3, D7); bounds.json
+    is gone once the job ends."""
+    from src.video import renderer
+    from src.video.camera import lonlat_to_world
+
+    _secret_week(env)
+    api_timelines = []
+    real_builder = video_api.timeline_for_options
+
+    def spy(*args, **kw):
+        api_timelines.append(real_builder(*args, **kw))
+        return api_timelines[-1]
+    monkeypatch.setattr(video_api, "timeline_for_options", spy)
+
+    rendered = []
+
+    def fake_render_timeline(timeline, size, out_path, **kw):
+        rendered.append(timeline)
+        out_path.write_bytes(b"mp4")
+        return out_path
+    monkeypatch.setattr(renderer, "render_timeline", fake_render_timeline)
+    _run_inline(env, monkeypatch)
+
+    r = env.client.post(f"/api/projects/{_trip_id('SecretWeek')}/video", json={
+        **OVERVIEW, "days": ["2026-06-11", "2026-06-12"], **extra})
+    assert r.status_code == 201, r.text
+    [job] = _jobs(env)
+    assert job.status == "done", job.error_message
+    assert not paths.bounds_path(env.owner, job.id).exists()
+    assert not paths.geometry_path(env.owner, job.id).exists()
+
+    [api_tl] = api_timelines
+    [worker_tl] = rendered
+    assert worker_tl.frame_box is not None
+    assert worker_tl.frame_box == api_tl.frame_box
+    assert len(worker_tl.context) == len(api_tl.context)
+    east, south = lonlat_to_world(BOUNDS["east"], BOUNDS["south"])
+    widened = worker_tl.frame_box[2] >= east and worker_tl.frame_box[3] >= south
+    assert widened == expect_bounds
+    assert bool(worker_tl.context) != expect_bounds                    # 501, faded

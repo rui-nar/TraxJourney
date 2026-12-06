@@ -41,6 +41,15 @@ request is parsed into one ``src.video.options.VideoOptions``, and the API
 and the worker both build its timeline with ``timeline_for_options`` (D10),
 so the stored length is the one rendered. A selection (``days``) narrows
 consent and the stored geometry to the selected days (D9).
+
+Overview framing (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md): with the
+``overview`` camera, a selection may be framed on the whole trip
+(``overview_framing``) and drawn over the rest of the trip, faded
+(``overview_context``). Faded widens consent to the whole trip (D6). The
+whole-trip framing of an encrypted trip needs only ``trip_bounds``, the box
+of its encrypted activities outside the selection, computed on the client
+(D5). Like consent geometry, that box goes only to a job file,
+``bounds.json``, and never to the row, a log line or an error (D7).
 """
 from __future__ import annotations
 
@@ -94,6 +103,7 @@ from src.video.options import (
     DaysOutsideTrip,
     MAX_DAYS,
     MAX_LENGTH_S,
+    TripBounds,
     VideoOptions,
     VideoTooLong,
     real_time_lengths,
@@ -111,6 +121,25 @@ _repo = ProjectRepo()
 LENGTHS = (10, 30, 60, 90)                  # D11; 10 s: VIDEO_LENGTH_OPTIONS_PLAN D1
 HEIGHTS = (720, 1080)                       # D10
 WIDTH_FOR_HEIGHT = {720: 1280, 1080: 1920}  # 16:9 (D8)
+# docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1: the formats this server makes.
+FORMATS = ("wide", "mobile")
+VideoFormat = Literal["wide", "mobile"]
+
+
+def frame_size(height: int, format: str) -> tuple[int, int]:
+    """(width, height) in pixels of a *format* video at the tier *height*,
+    the frame's short side: 16:9 wide, 9:16 mobile (MOBILE_VIDEO_FORMAT_PLAN D1)."""
+    long_side = WIDTH_FOR_HEIGHT[height]
+    return (long_side, height) if format == "wide" else (height, long_side)
+
+
+def _size_fields(height: int, format: str) -> dict:
+    """The stored request's size keys. ``format`` only for a mobile video,
+    so a wide one stores what it stored before formats existed (D1, D2)."""
+    width, frame_height = frame_size(height, format)
+    return {"height": frame_height, "width": width,
+            **({"format": format} if format != "wide" else {})}
+
 #: Previews one requester may start in a rolling hour (VIDEO_PREVIEW_PLAN D6).
 PREVIEWS_PER_HOUR = 10
 
@@ -135,6 +164,11 @@ Day = Annotated[date, BeforeValidator(_iso_day)]
 VideoHeight = Literal[720, 1080]
 # docs/plans/VIDEO_CAMERA_QUALITY_PLAN.md D1: src.video.camera.CAMERA_MODES.
 CameraMode = Literal["variable", "overview", "fixed", "fixed_strict"]
+# docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md D1: src.video.options.FRAMINGS, CONTEXTS.
+OverviewFraming = Literal["selection", "trip"]
+OverviewContext = Literal["none", "faded"]
+# A JSON number, never a string or a boolean; TripBounds.parse checks the rest.
+Degrees = Annotated[float, Strict()]
 
 # Bounds on decrypted_geometry, checked before a line is decoded: the JSON
 # cap alone (50 MB) lets one request hold enough polyline to stall the API
@@ -156,9 +190,21 @@ MAX_TOTAL_CHARS = 6_000_000
 
 # ── Request/response schemas ──────────────────────────────────────────────────
 
+class TripBoundsBody(BaseModel):
+    """The box of a trip's encrypted activities outside the selection, in
+    degrees, longitudes unwrapped (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md
+    D5). Range and order are checked by :func:`_trip_bounds`, whose errors
+    never carry a value."""
+    west: Degrees
+    south: Degrees
+    east: Degrees
+    north: Degrees
+
+
 class _OptionsBody(BaseModel):
     """The pacing and scope of a video (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md
-    D3, D7). Checked together by :func:`_options` in the handler, not by a
+    D3, D7) and a selection's overview framing (VIDEO_OVERVIEW_FRAMING_PLAN
+    D1). Checked together by :func:`_options` in the handler, not by a
     model validator: a model-level error echoes the whole body in the 422,
     consent geometry included."""
     # "per_day" is real-time: every day gets seconds_per_day, and the length
@@ -167,12 +213,22 @@ class _OptionsBody(BaseModel):
     seconds_per_day: Optional[SecondsPerDay] = None
     # The selected days (D7); absent = the full trip. Duplicates collapse.
     days: Optional[List[Day]] = Field(None, min_length=1, max_length=MAX_DAYS)
+    camera: CameraMode = "variable"
+    # height stays the tier, the frame's short side; mobile is portrait
+    # (MOBILE_VIDEO_FORMAT_PLAN D1).
+    format: VideoFormat = "wide"
+    # Only with the overview camera and days: another camera, or no days,
+    # with a non-default value is a 422 (D1).
+    overview_framing: OverviewFraming = "selection"
+    overview_context: OverviewContext = "none"
+    # Sent after a 409 listing bounds_required, and used only while one of
+    # them has no geometry (D5).
+    trip_bounds: Optional[TripBoundsBody] = None
 
 
 class VideoPlanRequest(_OptionsBody):
     length_s: VideoLength = 60
     height: Optional[VideoHeight] = None
-    camera: CameraMode = "variable"
     # Activity id → Google-encoded polyline, decrypted on the client, for
     # encrypted activities only (D2). A trackless one sends its 2-point line.
     decrypted_geometry: Optional[Dict[int, str]] = None
@@ -183,7 +239,6 @@ class VideoRequest(_OptionsBody):
     # length_s sent anyway is ignored.
     length_s: Optional[VideoLength] = None
     height: VideoHeight = 720
-    camera: CameraMode = "variable"
     decrypted_geometry: Optional[Dict[int, str]] = None
 
 
@@ -232,6 +287,12 @@ class VideoPlanOut(BaseModel):
                     "for while unavailable or with no video left)")
     quota: QuotaOut
     resolutions: List[int] = Field(description="Heights the requester's plan allows")
+    overview_options: bool = Field(
+        True, description="overview_framing, overview_context and trip_bounds are "
+                          "understood (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md D8)")
+    formats: List[str] = Field(
+        list(FORMATS), description="Values of `format` this server makes "
+                                   "(docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1)")
 
 
 class JobIdOut(BaseModel):
@@ -322,13 +383,32 @@ def _unprocessable(detail: str) -> HTTPException:
 def _options(body: _OptionsBody, length_s: Optional[int]) -> VideoOptions:
     """The :class:`VideoOptions` of *body* (D10), or 422: no *length_s*
     with fit pacing, ``seconds_per_day`` missing with ``per_day``, sent with
-    fit, or not one of the steps. Details never carry the body."""
+    fit, or not one of the steps; ``overview_framing`` or
+    ``overview_context`` not the default with another camera than
+    ``overview``, or without days (VIDEO_OVERVIEW_FRAMING_PLAN D1). Details
+    never carry the body."""
     if body.pacing == "fit" and length_s is None:
         raise _unprocessable("length_s is required with fit pacing")
+    if body.camera != "overview" and (body.overview_framing != "selection"
+                                      or body.overview_context != "none"):
+        raise _unprocessable("overview_framing and overview_context need the overview camera")
     try:
         return VideoOptions(length_s=length_s, pacing=body.pacing,
                             seconds_per_day=body.seconds_per_day,
-                            days=None if body.days is None else tuple(body.days))
+                            days=None if body.days is None else tuple(body.days),
+                            framing=body.overview_framing, context=body.overview_context)
+    except ValueError as e:
+        raise _unprocessable(str(e))
+
+
+def _trip_bounds(body: _OptionsBody) -> Optional[TripBounds]:
+    """*body*'s ``trip_bounds``, checked whenever sent (D5), or 422 naming
+    the field only: the box is derived from encrypted data, so no value is
+    ever echoed or logged (Convention 2)."""
+    if body.trip_bounds is None:
+        return None
+    try:
+        return TripBounds.parse(body.trip_bounds.model_dump())
     except ValueError as e:
         raise _unprocessable(str(e))
 
@@ -351,24 +431,33 @@ def _encrypted_activities(project: Project,
     return out
 
 
-def _consent(project: Project, geometry: Optional[Dict[int, str]], *,
+def _consent(project: Project, geometry: Optional[Dict[int, str]], options: VideoOptions, *,
              quota: QuotaOut, available: bool, require: bool = True,
-             days: Optional[AbstractSet[date]] = None,
-             extra: Optional[dict] = None) -> tuple[Dict[int, str], List[int]]:
-    """The consent geometry to render with, checked before any timeline, and
-    the encrypted activities still without one.
+             trip_bounds: Optional[TripBounds] = None, extra: Optional[dict] = None
+             ) -> tuple[Dict[int, str], List[int], Optional[TripBounds]]:
+    """The consent geometry to render with, checked before any timeline, the
+    encrypted activities still without one, and the *trip_bounds* to frame
+    with (None when not needed).
 
     Refused (422) past the size bounds before any line is decoded; accepted
     only for activities that are in this trip *and* encrypted (422
     otherwise); with *require*, 409 ``consent_required`` while any encrypted
-    activity has none — its body carries *quota* and *available* so the
-    client can tell before asking, plus any *extra* fields. Error details
-    name activity ids only, never the geometry.
+    activity in scope has none, or ``trip_bounds`` is needed and absent —
+    its body lists both (``consent_required``, ``bounds_required``) and
+    carries *quota* and *available* so the client can tell before asking,
+    plus any *extra* fields. Error details name activity ids only, never the
+    geometry or the box.
 
-    With *days* (a selection, D7), only the encrypted activities on those
-    days need geometry, and a line sent for any other activity of the trip
-    is checked as above, then dropped from what this returns: it is neither
-    drawn nor written to the job's ``geometry.json`` (D9, review R1-1).
+    The scope is the whole trip, or with a selection (``options.days``, D7)
+    only the encrypted activities on those days: a line sent for any other
+    activity of the trip is checked as above, then dropped from what this
+    returns, so it is neither drawn nor written to the job's
+    ``geometry.json`` (D9, review R1-1). A faded rest of the trip widens the
+    scope back to the whole trip (VIDEO_OVERVIEW_FRAMING_PLAN D6). The
+    whole-trip framing of a selection, not faded, instead needs
+    ``trip_bounds`` for the encrypted activities outside the selection
+    (``bounds_required``, D5): their lines are out of scope, so none of
+    them ever has geometry here.
     """
     geometry = geometry or {}
     too_long = sorted(k for k, v in geometry.items() if len(v) > MAX_LINE_CHARS)
@@ -401,30 +490,39 @@ def _consent(project: Project, geometry: Optional[Dict[int, str]], *,
         raise _unprocessable(f"decrypted_geometry has more than {MAX_LINE_POINTS} "
                              f"points for activities: {too_many}")
 
-    if days is not None:
-        encrypted = _encrypted_activities(project, days)
-        geometry = {k: v for k, v in geometry.items() if k in set(encrypted)}
-    missing = [i for i in encrypted if i not in geometry]
-    if missing and require:
+    in_scope = encrypted
+    bounds_required: List[int] = []
+    if options.days is not None and options.context != "faded":
+        in_scope = _encrypted_activities(project, set(options.days))
+        geometry = {k: v for k, v in geometry.items() if k in set(in_scope)}
+        if options.framing == "trip":
+            bounds_required = [i for i in encrypted if i not in set(in_scope)]
+    missing = [i for i in in_scope if i not in geometry]
+    bounds_missing = bounds_required if trip_bounds is None else []
+    if (missing or bounds_missing) and require:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
             "code": "consent_required",
             "message": "This trip is encrypted. Its tracks can be drawn only if "
-                       "you send them decrypted for this one video.",
+                       "you send them decrypted for this one video." if missing else
+                       "This trip is encrypted. Framing the whole trip needs the "
+                       "extent of its other activities, sent for this one video.",
             "consent_required": missing,
+            "bounds_required": bounds_missing,
             "quota": quota.model_dump(),
             "available": available,
             **(extra or {}),
         })
-    return geometry, missing
+    return geometry, missing, trip_bounds if bounds_required else None
 
 
-def _timeline(project: Project, options: VideoOptions, geometry: Dict[int, str]) -> Timeline:
+def _timeline(project: Project, options: VideoOptions, geometry: Dict[int, str],
+              trip_bounds: Optional[TripBounds] = None) -> Timeline:
     """The timeline the worker will render (D10), or 422: ``days_outside_trip``
     when a selected day is outside the trip (listed in ``days``); nothing in
     the scope to animate; in real-time, ``no_dates`` without a dated leg and
     ``video_too_long`` over :data:`MAX_LENGTH_S` (D3, D6)."""
     try:
-        return timeline_for_options(project, options, geometry)
+        return timeline_for_options(project, options, geometry, trip_bounds=trip_bounds)
     except DaysOutsideTrip as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail={
             "code": "days_outside_trip",
@@ -546,10 +644,13 @@ def plan_video(
     nothing here, and a real-time video over the maximum or without dates
     is a 200 with ``null`` lengths, never a 422 (reviews R1-5, R1-6). Only
     ``days`` changes the answer: everything is for the selected days, and
-    consent is asked for their encrypted activities only (D9).
+    consent is asked for their encrypted activities only (D9). The overview
+    options ask for the consent they need, as ``POST /video`` would
+    (VIDEO_OVERVIEW_FRAMING_PLAN D5, D6), and change nothing else here.
     """
     requester = int(current_user["sub"])
     options = _options(body, body.length_s)
+    trip_bounds = _trip_bounds(body)
     days = None if options.days is None else set(options.days)
     fit = replace(options, pacing="fit", seconds_per_day=None)
     available = video_available()
@@ -559,9 +660,10 @@ def plan_video(
         quota = _quota(sess, requester)
         allowed = _max_height(sess, requester)
         makeable = available and quota.remaining != 0
-        geometry, missing = _consent(project, body.decrypted_geometry, quota=quota,
-                                     available=available, require=makeable, days=days)
-        timeline = None if missing else _timeline(project, fit, geometry)
+        geometry, missing, bounds = _consent(project, body.decrypted_geometry, options,
+                                             quota=quota, available=available,
+                                             require=makeable, trip_bounds=trip_bounds)
+        timeline = None if missing else _timeline(project, fit, geometry, bounds)
 
     resolutions = [h for h in HEIGHTS if h <= allowed]
     if timeline is None:
@@ -611,10 +713,14 @@ def create_video_job(
     The row's ``request_json`` is :meth:`VideoOptions.to_request` with the
     timeline's own length — a real-time one is computed (D10) — plus the
     size and camera. With ``days``, only the selected days' encrypted
-    activities need consent, and only their lines are written (D9).
+    activities need consent, and only their lines are written (D9); with
+    the faded rest of the trip, the whole trip's. A ``trip_bounds`` the
+    framing needs is written to the job's ``bounds.json`` beside the
+    geometry, never to the row (VIDEO_OVERVIEW_FRAMING_PLAN D7).
     """
     requester = int(current_user["sub"])
     options = _options(body, body.length_s)
+    trip_bounds = _trip_bounds(body)
     if not video_available():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="Video rendering is not available right now")
@@ -624,14 +730,13 @@ def create_video_job(
         project_id = row.id
         _ensure_height(sess, requester, body.height)
         ensure_video_quota(sess, requester)
-        geometry, _ = _consent(project, body.decrypted_geometry,
-                               quota=_quota(sess, requester), available=True,
-                               days=None if options.days is None else set(options.days))
-        timeline = _timeline(project, options, geometry)
+        geometry, _, bounds = _consent(project, body.decrypted_geometry, options,
+                                       quota=_quota(sess, requester), available=True,
+                                       trip_bounds=trip_bounds)
+        timeline = _timeline(project, options, geometry, bounds)
 
     request = {**replace(options, length_s=timeline.total_s).to_request(),
-               "height": body.height, "width": WIDTH_FOR_HEIGHT[body.height],
-               "camera": body.camera}
+               **_size_fields(body.height, body.format), "camera": body.camera}
     with get_session() as sess:
         # The lock serialises this requester's concurrent POSTs: the quota
         # count below sees every job a racing request committed.
@@ -647,6 +752,8 @@ def create_video_job(
     try:
         if geometry:
             paths.write_job_geometry(requester, job_id, geometry)
+        if bounds is not None:
+            paths.write_job_bounds(requester, job_id, bounds)
         queued = enqueue(QUEUE_VIDEO, run_video_job, job_id, max_retries=0,
                          allow_inline=False, job_timeout=JOB_TIMEOUT_S)
     except BaseException:
@@ -714,6 +821,7 @@ def create_video_preview_job(
     """
     requester = int(current_user["sub"])
     options = _options(body, body.length_s)
+    trip_bounds = _trip_bounds(body)
     if not queue_has_workers(QUEUE_DEFAULT):
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="Previews are not available right now")
@@ -722,15 +830,14 @@ def create_video_preview_job(
         row, project = _load(sess, requester, trip_id)
         project_id = row.id
         _ensure_preview_slot(sess, requester)
-        geometry, _ = _consent(project, body.decrypted_geometry,
-                               quota=_quota(sess, requester), available=True,
-                               days=None if options.days is None else set(options.days),
-                               extra={"previews_left": _previews_left(sess, requester)})
-        timeline = _timeline(project, options, geometry)
+        geometry, _, bounds = _consent(project, body.decrypted_geometry, options,
+                                       quota=_quota(sess, requester), available=True,
+                                       trip_bounds=trip_bounds,
+                                       extra={"previews_left": _previews_left(sess, requester)})
+        timeline = _timeline(project, options, geometry, bounds)
 
     request = {**replace(options, length_s=timeline.total_s).to_request(),
-               "camera": body.camera, "width": WIDTH_FOR_HEIGHT[body.height],
-               "height": body.height}
+               "camera": body.camera, **_size_fields(body.height, body.format)}
     with get_session() as sess:
         # As for a video: the lock serialises this requester's concurrent
         # POSTs, so the count below sees every preview a racing one committed.
@@ -745,6 +852,8 @@ def create_video_preview_job(
     try:
         if geometry:
             paths.write_job_geometry(requester, job_id, geometry)
+        if bounds is not None:
+            paths.write_job_bounds(requester, job_id, bounds)
         queued = enqueue(QUEUE_DEFAULT, run_video_preview_job, job_id, max_retries=0,
                          allow_inline=False, job_timeout=PREVIEW_JOB_TIMEOUT_S)
     except BaseException:

@@ -53,13 +53,15 @@ x-logging: &default-logging
 # reclaims before it OOM-kills. Re-measure if the renderer, ffmpeg's thread cap
 # or the output resolution changes.
 #
-# These five limits sum to ~4.2 GB — on the documented 4 GB VPS
-# (docs/DEPLOYMENT_VPS.md), that leaves too little for the OS plus a second
-# full stack (prod + val share one host there). Halving everything is not a
-# real fix once resolve alone measures >512M; treat "both stacks, generous
-# limits, one 4 GB host" as an open capacity question, not solved by any
-# number in this file — either give the host more RAM, or don't run both
-# stacks' workers at full concurrency simultaneously.
+# These five limits sum to 4224 MiB (4.125 GiB; Docker reads "M" as MiB).
+# That is more than the documented 4 GB VPS (docs/DEPLOYMENT_VPS.md) has in
+# all: one full stack's limits alone exceed the host, before the OS and before
+# val's stack (prod + val share one host there). Halving everything is not a
+# real fix once resolve alone measures >512M; treat "generous limits, one 4 GB
+# host" as an open capacity question, not solved by any number in this file —
+# give the host more RAM. Not running val's workers only helps while prod's
+# own containers do not peak together. tests/test_worker_topology.py pins the
+# total so it cannot grow unnoticed (#642).
 x-mem-api: &mem-api
   memory: 768M
 x-mem-worker: &mem-worker

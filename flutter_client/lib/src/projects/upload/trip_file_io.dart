@@ -10,14 +10,17 @@ import 'package:http/http.dart' as http;
 import 'trip_file.dart';
 
 /// Opens the system picker filtered on [extensions]; null when cancelled.
+/// Throws when the picked file's length cannot be read (file_picker 13
+/// reports that as null rather than 0): the upload needs a Content-Length.
 Future<TripFile?> pickTripFile(List<String> extensions) async {
   final picked = await FilePicker.pickFile(
     type: FileType.custom,
     allowedExtensions: extensions,
   );
   if (picked == null) return null;
-  return StreamedTripFile(
-      picked.name, await picked.length(), picked.readAsByteStream);
+  final length = await picked.length();
+  if (length == null) throw Exception('Could not read this file.');
+  return StreamedTripFile(picked.name, length, picked.readAsByteStream);
 }
 
 /// The uploader for this platform.

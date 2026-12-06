@@ -14,6 +14,7 @@ thing a new deployment is copied from, so it is the one that has to be right.
 from __future__ import annotations
 
 import pathlib
+import re
 
 import pytest
 import yaml
@@ -113,15 +114,45 @@ class TestMemoryLimits:
 
     _LIMITED_SERVICES = ("traxjourney", "worker", "worker-poster", "worker-video", "redis")
 
-    @staticmethod
-    def _memory_limit_bytes(spec: dict) -> int:
-        raw = spec["deploy"]["resources"]["limits"]["memory"]
-        units = {"k": 1_000, "m": 1_000_000, "g": 1_000_000_000,
-                 "ki": 1024, "mi": 1024 ** 2, "gi": 1024 ** 3}
-        for suffix in sorted(units, key=len, reverse=True):
-            if raw.lower().endswith(suffix):
-                return int(raw[: -len(suffix)]) * units[suffix]
-        return int(raw)
+    # What one full stack's limits may add up to: 4224 MiB, which is already
+    # more than the documented 4 GB host has for one stack, before the OS and
+    # val's stack. docker-compose.yml.example's sizing note and
+    # docs/DEPLOYMENT_VPS.md's "Open items" keep that as an open capacity
+    # question whose fix is host RAM, not a guessed cut. Raising it is a
+    # deliberate edit, made with those two documents (#642).
+    _ONE_STACK_BUDGET_MIB = 768 + 1024 + 1280 + 896 + 256
+
+    # Docker's own size syntax (go-units RAMInBytes): a number, an optional
+    # k/m/g/t/p, an optional i, an optional b, every unit binary. "896M" is
+    # 896 MiB, never 896 * 10**6 bytes.
+    _SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
+    _SHIFT = {None: 0, "k": 10, "m": 20, "g": 30, "t": 40, "p": 50}
+
+    @classmethod
+    def _parse_size(cls, raw) -> int:
+        found = cls._SIZE.match(str(raw).strip())
+        assert found, f"{raw!r} is not a Docker memory size"
+        number, unit = found.groups()
+        return int(float(number) * (1 << cls._SHIFT[unit and unit.lower()]))
+
+    @classmethod
+    def _memory_limit_bytes(cls, spec: dict) -> int:
+        return cls._parse_size(spec["deploy"]["resources"]["limits"]["memory"])
+
+    @pytest.mark.parametrize("raw, expected", [
+        ("896M", 896 * 1024 ** 2),
+        ("896m", 896 * 1024 ** 2),
+        ("896MiB", 896 * 1024 ** 2),
+        ("1g", 1024 ** 3),
+        ("1GB", 1024 ** 3),
+        ("512k", 512 * 1024),
+        ("1024", 1024),
+        ("1.5g", 3 * 1024 ** 3 // 2),
+    ])
+    def test_sizes_are_read_as_docker_reads_them(self, raw, expected):
+        """Binary, as Docker reads compose sizes: the decimal reading made the
+        4224 MiB of limits look like 3.93 GiB (#642)."""
+        assert self._parse_size(raw) == expected
 
     def test_every_worker_and_the_api_declare_a_memory_limit(self, services):
         for name in self._LIMITED_SERVICES:
@@ -129,18 +160,32 @@ class TestMemoryLimits:
             limit = self._memory_limit_bytes(services[name])
             assert limit > 0, f"{name} has a non-positive memory limit"
 
-    def test_limits_fit_a_single_4gb_host_with_room_to_spare(self, services):
-        """Sized for one stack (docs/DEPLOYMENT_VPS.md's 4 GB VPS). Halving
-        these is a documented operator step when a second stack shares the
-        host — this just guards against the total creeping past what even one
-        stack alone should be allowed to take."""
+    def test_every_memory_limited_service_is_in_the_budget(self, services):
+        """The budget sums _LIMITED_SERVICES, so a new service with its own
+        limit has to be added there, or the one-stack total silently leaves it
+        out (#642, R1-2)."""
+        limited = {
+            name for name, spec in services.items()
+            if (spec.get("deploy") or {}).get("resources", {})
+            .get("limits", {}).get("memory") is not None}
+        assert limited == set(self._LIMITED_SERVICES)
+
+    def test_limits_stay_within_the_documented_one_stack_budget(self, services):
+        """Guards against the total creeping past the documented one-stack
+        budget. That budget already exceeds the whole 4 GB host, for one
+        stack; docs/DEPLOYMENT_VPS.md keeps that as an open capacity
+        question. An earlier version of this test
+        claimed the limits fit under 4 GiB, which held only because it read
+        "896M" as decimal megabytes (#642)."""
         total = sum(
             self._memory_limit_bytes(services[name])
             for name in self._LIMITED_SERVICES)
-        four_gb = 4 * 1024 ** 3
-        assert total < four_gb, (
-            f"declared memory limits sum to {total} bytes, "
-            f"at or above the documented 4 GB host size")
+        budget = self._ONE_STACK_BUDGET_MIB * 1024 ** 2
+        assert total <= budget, (
+            f"declared memory limits sum to {total // 1024 ** 2} MiB, above the "
+            f"documented one-stack budget of {self._ONE_STACK_BUDGET_MIB} MiB; "
+            f"raise it only together with docker-compose.yml.example's sizing "
+            f"notes and docs/DEPLOYMENT_VPS.md's capacity item")
 
 
 class TestHeifDecodeMemory:

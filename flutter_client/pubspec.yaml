@@ -14,7 +14,7 @@ dependencies:
   flutter_web_plugins:
     sdk: flutter
 
-  cupertino_icons: ^1.0.8
+  cupertino_icons: ^2.0.0
 
   # Material widgets (#665): the SDK's package:flutter/material.dart is
   # deprecated since Flutter 3.47; the same widgets now ship as this package.
@@ -34,7 +34,7 @@ dependencies:
   google_sign_in_web: ^1.1.3
 
   # File picking (web + native)
-  file_picker: ^12.1.1
+  file_picker: ^13.4.1
 
   # Open URLs in browser (Strava OAuth connect)
   url_launcher: ^6.3.0
@@ -48,12 +48,12 @@ dependencies:
   shared_preferences: ^2.3.2
 
   # Color picker
-  flutter_colorpicker: ^1.1.0
+  flex_color_picker: ^4.0.0
 
   # Map + charts
   flutter_map: ^8.3.0
-  flutter_map_animations: ^0.10.0
-  latlong2: ^0.9.1
+  flutter_map_animations: ^0.11.0
+  latlong2: ^0.10.1
   fl_chart: ^1.2.0
 
   # On-device project data cache (Android/iOS only)
@@ -61,10 +61,12 @@ dependencies:
 
   # Device location — encounter location picker defaults to current position
   geolocator: ^14.0.2
-  vector_map_tiles: 9.0.0-beta.9
+  # Exact pin: a pre-release, so each beta is taken deliberately. The 10.0.0
+  # betas (Oct 2025) predate this line and still need latlong2 0.9 (#676).
+  vector_map_tiles: 9.0.0-beta.13
   vector_tile_renderer: ^6.0.0
   cryptography_plus: ^3.0.0
-  flutter_secure_storage: ^10.3.1
+  flutter_secure_storage: ^11.2.0
 
   # Photo upgrade: EXIF capture time/GPS + image decoding for pHash (pure Dart, web-safe)
   exif: ^3.3.0

@@ -11,7 +11,9 @@
 // Selection only, Real-time with its length line and why it is off, the 90 s
 // preview caption, a declined scope switch, a declined or undecryptable full
 // trip that still offers the selection (review I1-1), an older server, and the
-// whole dialog on a 360 dp phone.
+// whole dialog on a 360 dp phone; and the format
+// (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4): Wide / Mobile only when the plan
+// lists Mobile, what is sent, and the preview box's shape and size.
 //
 // The dialog shows a CircularProgressIndicator while busy, so pumpAndSettle
 // would never return then: fixed frames are pumped instead.
@@ -65,13 +67,15 @@ Map<String, double?> _realTimeLengths(int days) => {
 
 /// A current server's plan of a 4-day trip. [olderServer]: a server older
 /// than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days` or
-/// `real_time_lengths`.
+/// `real_time_lengths`. [formats]: the `formats` it lists, none when null.
 Map<String, dynamic> _plan(
         {bool available = true,
         List<int> res = const [720],
         Map<String, dynamic> quota = _quotaOne,
-        bool olderServer = false}) =>
+        bool olderServer = false,
+        List<String>? formats}) =>
     {
+      'formats': ?formats,
       'available': available,
       'length_s': 60,
       'legs': 4,
@@ -1406,6 +1410,437 @@ void main() {
           final paragraph =
               tester.renderObject<RenderParagraph>(find.text(label));
           expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+          final singleLine = TextPainter(
+            text: TextSpan(text: label, style: paragraph.text.style),
+            textDirection: TextDirection.ltr,
+            textScaler: paragraph.textScaler,
+          )..layout();
+          expect(paragraph.size.height,
+              moreOrLessEquals(singleLine.height, epsilon: 0.5),
+              reason: '"$label" wrapped onto more than one line');
+        }
+      });
+    });
+  });
+
+  group('overview framing (VIDEO_OVERVIEW_FRAMING_PLAN U4)', () {
+    const selection = (days: {'2026-07-01'}, activityIds: {7});
+    const faded = 'Show the rest of the trip, faded';
+
+    Map<String, dynamic> body(http.Request r) =>
+        jsonDecode(r.body) as Map<String, dynamic>;
+
+    Set<String> geometryOf(http.Request r) =>
+        ((body(r)['decrypted_geometry'] as Map?) ?? const {})
+            .keys
+            .cast<String>()
+            .toSet();
+
+    /// Activity 8, outside the selection, with a plaintext track once
+    /// "decrypted" (the dialog's reveal is the identity).
+    Future<Map<String, dynamic>?> fetch8(int id) async => {
+          'id': id,
+          'map': {
+            'summary_polyline': encodePolyline([(38.7, -9.1), (41.1, -8.6)]),
+          },
+        };
+
+    /// A plan of a current server, or without `overview_options` when
+    /// [older]; preview 9 done at once, video 70. When [encrypted], 7 and 8
+    /// are encrypted and a POST is checked as the server's `_consent` does
+    /// (D5, D6).
+    Future<http.Response> Function(http.Request) server(
+            {bool older = false, bool encrypted = false}) =>
+        (req) async {
+          final path = req.url.path;
+          if (req.method == 'POST' && encrypted) {
+            final b = body(req);
+            final isFaded = b['overview_context'] == 'faded';
+            final scope = b['days'] == null || isFaded ? ['7', '8'] : ['7'];
+            final have = geometryOf(req);
+            final missing = [
+              for (final id in scope)
+                if (!have.contains(id)) int.parse(id),
+            ];
+            final bounds = b['days'] != null &&
+                    !isFaded &&
+                    b['overview_framing'] == 'trip' &&
+                    b['trip_bounds'] == null
+                ? [8]
+                : <int>[];
+            if (missing.isNotEmpty || bounds.isNotEmpty) {
+              return _json(409, {
+                'detail': {
+                  ...(_consent409['detail'] as Map),
+                  'consent_required': missing,
+                  'bounds_required': bounds,
+                  'quota': _quotaOne,
+                  'available': true,
+                }
+              });
+            }
+          }
+          if (path.endsWith('/plan')) {
+            return _json(200, {
+              ..._plan(),
+              if (!older) 'overview_options': true,
+            });
+          }
+          if (path.endsWith('/video/preview')) return _json(201, {'job_id': 9});
+          return _json(201, {'job_id': 70});
+        };
+
+    Future<void> tap(WidgetTester tester, Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await _frames(tester);
+    }
+
+    Future<void> overviewOnSelection(WidgetTester tester) async {
+      await tap(tester, find.text('Overview'));
+      await tap(tester, find.text('Selection only'));
+    }
+
+    /// Declines the full trip's consent, accepts the selection's (7), then
+    /// picks Overview.
+    Future<void> consentToSelection(WidgetTester tester) async {
+      await tester.tap(find.text('Decline'));
+      await _frames(tester);
+      await tap(tester, find.text('Selection only'));
+      expect(find.text('Send decrypted tracks?'), findsOneWidget);
+      await tester.tap(find.text('Send and continue'));
+      await _frames(tester);
+      await tap(tester, find.text('Overview'));
+      expect(find.text('Frame'), findsOneWidget);
+    }
+
+    testWidgets('shown only with Overview and Selection only; sent when '
+        'chosen', (tester) async {
+      await open(tester, server(), selection: selection);
+      expect(find.text('Frame'), findsNothing);
+      await tap(tester, find.text('Overview'));
+      expect(find.text('Frame'), findsNothing, reason: 'full trip');
+      await tap(tester, find.text('Selection only'));
+      expect(find.text('Frame'), findsOneWidget);
+      expect(find.text('Whole trip'), findsOneWidget);
+      expect(find.text(faded), findsOneWidget);
+
+      await tap(tester, find.text('Whole trip'));
+      expect(body(sent.last)['overview_framing'], 'trip');
+      expect(sent.last.url.path, endsWith('/plan'));
+      await tap(tester, find.text(faded));
+      expect(body(sent.last)['overview_context'], 'faded');
+
+      await tap(tester, find.text('Follow'));
+      expect(find.text('Frame'), findsNothing);
+      await tap(tester, find.text('Overview'));
+      expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+          isTrue,
+          reason: 'kept while hidden');
+
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(startedJob, 70);
+      final create = body(sent.last);
+      expect(create['overview_framing'], 'trip');
+      expect(create['overview_context'], 'faded');
+    });
+
+    testWidgets("an older server's plan hides the options", (tester) async {
+      await open(tester, server(older: true), selection: selection);
+      await overviewOnSelection(tester);
+      expect(find.text('Frame'), findsNothing);
+      expect(find.text('Whole trip'), findsNothing);
+      expect(find.text(faded), findsNothing);
+    });
+
+    testWidgets('an encrypted trip asks for its extent, then sends the box '
+        'and says so', (tester) async {
+      await open(tester, server(encrypted: true),
+          selection: selection, fetchTrack: fetch8);
+      await consentToSelection(tester);
+
+      await tap(tester, find.text('Whole trip'));
+      expect(find.text("Send your trip's extent?"), findsOneWidget);
+      expect(find.textContaining('sends only the rectangle'), findsOneWidget);
+      await tester.tap(find.text('Send and continue'));
+      await _frames(tester);
+
+      expect(find.byType(VideoConsentDialog), findsNothing);
+      expect(body(sent.last)['trip_bounds'], isA<Map>());
+      expect(geometryOf(sent.last), {'7'});
+      expect(find.text("Includes your trip's extent, deleted after the "
+          'render.'), findsOneWidget);
+    });
+
+    testWidgets('declining the extent puts the framing back', (tester) async {
+      await open(tester, server(encrypted: true),
+          selection: selection, fetchTrack: fetch8);
+      await consentToSelection(tester);
+
+      await tap(tester, find.text('Whole trip'));
+      await tester.tap(find.text('Decline'));
+      await _frames(tester);
+      expect(find.byType(VideoConfigDialog), findsOneWidget);
+      final frame = tester.widget<SegmentedButton<String>>(
+          find.byType(SegmentedButton<String>));
+      expect(frame.selected, {'selection'});
+      expect(sent.where((r) => body(r).containsKey('trip_bounds')), isEmpty);
+    });
+
+    group('consent wordings (D10)', () {
+      Future<void> show(WidgetTester tester, int tracks, int bounds) =>
+          tester.pumpWidget(MaterialApp(
+              home: VideoConsentDialog(
+                  activityCount: tracks, boundsCount: bounds)));
+
+      testWidgets('tracks only: as before', (tester) async {
+        await show(tester, 2, 0);
+        expect(find.text('Send decrypted tracks?'), findsOneWidget);
+        expect(find.textContaining('its 2 encrypted activities'),
+            findsOneWidget);
+        expect(find.textContaining('rectangle'), findsNothing);
+        expect(
+            find.textContaining('They are used only to render this video '
+                'and are deleted as soon as it finishes or fails.'),
+            findsOneWidget);
+      });
+
+      testWidgets('extent only: only the rectangle, never the tracks',
+          (tester) async {
+        await show(tester, 0, 3);
+        expect(find.text("Send your trip's extent?"), findsOneWidget);
+        expect(find.textContaining("can’t draw"), findsNothing);
+        expect(
+            find.textContaining('decrypts the 3 encrypted activities outside '
+                'the selection and sends only the rectangle that contains '
+                'them, never their tracks.'),
+            findsOneWidget);
+        expect(
+            find.textContaining('The rectangle is used only to render this '
+                'video and is deleted as soon as it finishes or fails.'),
+            findsOneWidget);
+      });
+
+      testWidgets('both: the two sentences together', (tester) async {
+        await show(tester, 1, 1);
+        expect(find.text('Send decrypted tracks?'), findsOneWidget);
+        expect(find.textContaining('its encrypted activity. To include them'),
+            findsOneWidget);
+        expect(
+            find.textContaining('it also decrypts the encrypted activity '
+                'outside the selection and sends only the rectangle'),
+            findsOneWidget);
+      });
+    });
+
+    group('on a 360 dp phone', () {
+      setUpAll(loadRealFonts);
+
+      testWidgets('both controls fit; the choices stay on one line',
+          (tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await open(tester, server(),
+            selection: selection, theme: ThemeData(fontFamily: kFontFamily));
+        await overviewOnSelection(tester);
+        await tap(tester, find.text('Whole trip'));
+        await tap(tester, find.text(faded));
+        expect(tester.takeException(), isNull);
+
+        final dialog = tester.getRect(find.byType(AlertDialog));
+        for (final f in [
+          find.byType(SegmentedButton<String>),
+          find.byType(SwitchListTile),
+          find.text(faded),
+        ]) {
+          await tester.ensureVisible(f);
+          await _frames(tester);
+          final r = tester.getRect(f);
+          expect(r.left, greaterThanOrEqualTo(dialog.left), reason: '$f');
+          expect(r.right, lessThanOrEqualTo(dialog.right), reason: '$f');
+        }
+        // The switch's title may wrap, as a list tile's does.
+        for (final label in ['Selection', 'Whole trip']) {
+          final paragraph =
+              tester.renderObject<RenderParagraph>(find.text(label));
+          expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+          final singleLine = TextPainter(
+            text: TextSpan(text: label, style: paragraph.text.style),
+            textDirection: TextDirection.ltr,
+            textScaler: paragraph.textScaler,
+          )..layout();
+          expect(paragraph.size.height,
+              moreOrLessEquals(singleLine.height, epsilon: 0.5),
+              reason: '"$label" wrapped onto more than one line');
+        }
+      });
+    });
+  });
+
+  group('format (MOBILE_VIDEO_FORMAT_PLAN U4)', () {
+    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0l'
+        'EQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    const stale = 'Preview is for the previous settings';
+
+    Map<String, dynamic> body(http.Request r) =>
+        jsonDecode(r.body) as Map<String, dynamic>;
+
+    bool isCreate(http.Request r) => r.url.path == '/api/projects/Trip/video';
+    bool isPreviewCreate(http.Request r) =>
+        r.url.path == '/api/projects/Trip/video/preview';
+
+    /// A plan listing both formats, or none when [older]; preview 9 done at
+    /// once, video 60.
+    Future<http.Response> Function(http.Request) server({bool older = false}) =>
+        (req) async {
+          final path = req.url.path;
+          if (path.endsWith('/plan')) {
+            return _json(200,
+                _plan(formats: older ? null : const ['wide', 'mobile']));
+          }
+          if (path.endsWith('/video/preview')) return _json(201, {'job_id': 9});
+          if (path.endsWith('/video/preview/9/bytes')) {
+            return http.Response.bytes(png, 200,
+                headers: {'content-type': 'image/webp'});
+          }
+          if (path.endsWith('/video/preview/9')) {
+            return _json(200, {'status': 'done'});
+          }
+          return _json(201, {'job_id': 60});
+        };
+
+    Future<void> openFormat(WidgetTester tester, {bool older = false}) =>
+        open(tester, server(older: older),
+            wait: (_) => Future<void>.delayed(const Duration(milliseconds: 50)));
+
+    Future<void> tapText(WidgetTester tester, String text) async {
+      await tester.ensureVisible(find.text(text));
+      await tester.tap(find.text(text));
+      await _frames(tester);
+    }
+
+    Future<void> create(WidgetTester tester) async {
+      final f = find.widgetWithText(FilledButton, 'Create video');
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await _frames(tester);
+    }
+
+    Rect previewBox(WidgetTester tester) => tester.getRect(find.ancestor(
+        of: find.byType(VideoPreviewImage),
+        matching: find.byType(AspectRatio)));
+
+    SegmentedButton<String> formatControl(WidgetTester tester) =>
+        tester.widget<SegmentedButton<String>>(
+            find.byType(SegmentedButton<String>));
+
+    testWidgets('Wide by default, and sent', (tester) async {
+      await openFormat(tester);
+      expect(find.text('Format'), findsOneWidget);
+      expect(formatControl(tester).selected, {'wide'});
+      await create(tester);
+      expect(startedJob, 60);
+      expect(body(sent.singleWhere(isCreate))['format'], 'wide');
+    });
+
+    testWidgets('choosing Mobile sends mobile', (tester) async {
+      await openFormat(tester);
+      await tapText(tester, 'Mobile');
+      expect(formatControl(tester).selected, {'mobile'});
+      await create(tester);
+      expect(body(sent.singleWhere(isCreate))['format'], 'mobile');
+      expect(body(sent.singleWhere(isCreate))['height'], 720);
+    });
+
+    testWidgets('a plan without formats shows no Format and sends none',
+        (tester) async {
+      await openFormat(tester, older: true);
+      expect(find.text('Format'), findsNothing);
+      expect(find.text('Mobile'), findsNothing);
+      expect(find.byType(SegmentedButton<String>), findsNothing);
+      await tapText(tester, 'Preview');
+      await create(tester);
+      expect(startedJob, 60);
+      for (final r in sent.where((r) => r.method == 'POST')) {
+        expect(body(r).containsKey('format'), isFalse, reason: '${r.url}');
+      }
+    });
+
+    testWidgets('a Wide preview keeps its 16:9 box while dimmed after '
+        'switching to Mobile; changing back makes it current', (tester) async {
+      await openFormat(tester);
+      await tapText(tester, 'Preview');
+      expect(body(sent.singleWhere(isPreviewCreate))['format'], 'wide');
+      final wide = previewBox(tester);
+      expect(wide.height, moreOrLessEquals(wide.width * 9 / 16, epsilon: 0.5));
+
+      await tapText(tester, 'Mobile');
+      expect(find.text(stale), findsOneWidget);
+      expect(
+          tester
+              .widget<VideoPreviewImage>(find.byType(VideoPreviewImage))
+              .dimmed,
+          isTrue);
+      expect(previewBox(tester).size, wide.size);
+
+      await tapText(tester, 'Wide');
+      expect(find.text(stale), findsNothing);
+    });
+
+    testWidgets('a Mobile preview is in a centred 9:16 box at most 360 px '
+        'tall', (tester) async {
+      await openFormat(tester);
+      await tapText(tester, 'Mobile');
+      await tapText(tester, 'Preview');
+      expect(body(sent.singleWhere(isPreviewCreate))['format'], 'mobile');
+      expect(find.text('Low-resolution preview'), findsOneWidget);
+
+      final box = previewBox(tester);
+      expect(box.height, lessThanOrEqualTo(360));
+      expect(box.height, greaterThan(300));
+      expect(box.width, moreOrLessEquals(box.height * 9 / 16, epsilon: 0.5));
+      final column = tester.getRect(find.ancestor(
+          of: find.text('Low-resolution preview'),
+          matching: find.byType(Column)).first);
+      expect(box.center.dx, moreOrLessEquals(column.center.dx, epsilon: 0.5));
+    });
+
+    group('on a 360 dp phone', () {
+      setUpAll(loadRealFonts);
+
+      testWidgets('the control fits; the choices stay on one line',
+          (tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await open(tester, server(),
+            theme: ThemeData(fontFamily: kFontFamily),
+            wait: (_) =>
+                Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tapText(tester, 'Mobile');
+        await tapText(tester, 'Preview');
+        expect(tester.takeException(), isNull);
+
+        final dialog = tester.getRect(find.byType(AlertDialog));
+        for (final f in [
+          find.byType(SegmentedButton<String>),
+          find.byType(VideoPreviewImage),
+        ]) {
+          await tester.ensureVisible(f);
+          await _frames(tester);
+          final r = tester.getRect(f);
+          expect(r.left, greaterThanOrEqualTo(dialog.left), reason: '$f');
+          expect(r.right, lessThanOrEqualTo(dialog.right), reason: '$f');
+        }
+        expect(previewBox(tester).height, lessThanOrEqualTo(360));
+        for (final label in ['Wide', 'Mobile']) {
+          final paragraph =
+              tester.renderObject<RenderParagraph>(find.text(label));
           final singleLine = TextPainter(
             text: TextSpan(text: label, style: paragraph.text.style),
             textDirection: TextDirection.ltr,

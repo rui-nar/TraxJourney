@@ -12,7 +12,7 @@ Follows ``memory.public_id`` (a7b8c9d0e1f2, b8c9d0e1f2a3) in one step:
 The downgrade drops the index and the column.
 
 Revision ID: d7f2a4c9e1b6
-Revises: c5a1e8d27f40
+Revises: d7e2a9c4b158
 Create Date: 2026-12-04 00:00:00.000000
 
 """
@@ -25,7 +25,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = 'd7f2a4c9e1b6'
-down_revision: Union[str, Sequence[str], None] = 'c5a1e8d27f40'
+down_revision: Union[str, Sequence[str], None] = 'd7e2a9c4b158'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

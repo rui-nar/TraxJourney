@@ -40,6 +40,7 @@ import json
 import random
 import threading
 import time
+import traceback
 import uuid as uuid_lib
 from pathlib import Path
 
@@ -684,25 +685,37 @@ class TestFromUrlDedup:
         # Both downloads have passed the early check and the quota check, and
         # written their files, before either places: only the check at
         # placement can catch the second.
-        both_written = threading.Barrier(2, timeout=5)
+        # The timeout only stops a deadlock from hanging the suite. It was 5 s,
+        # which a loaded machine can spend between the two writes (thumbnails
+        # included); the barrier then broke in both threads, nothing was
+        # placed, and the test failed on an unrelated line (#607).
+        both_written = threading.Barrier(2, timeout=120)
         saved = []
+        errors = []
 
         def save_then_wait(user_id_, memory_id_, uuid_str, content):
             original_save(user_id_, memory_id_, uuid_str, content)
             saved.append(uuid_str)
             both_written.wait()
 
+        def download(i):
+            # An exception in a thread is otherwise lost: keep it, so a failure
+            # names its cause instead of an assertion further down.
+            try:
+                mem_mod._download_photo_from_url(
+                    memory_id, f"http://x/{i}.jpg", owner, None, 0, 0)
+            except BaseException:
+                errors.append(traceback.format_exc())
+
         monkeypatch.setattr(mem_mod, "_save_photo_files", save_then_wait)
-        threads = [
-            threading.Thread(target=mem_mod._download_photo_from_url,
-                             args=(memory_id, f"http://x/{i}.jpg", owner, None, 0, 0))
-            for i in range(2)
-        ]
+        threads = [threading.Thread(target=download, args=(i,)) for i in range(2)]
         for t in threads:
             t.start()
         for t in threads:
-            t.join()
+            t.join(timeout=180)
 
+        assert not any(t.is_alive() for t in threads), "a download never finished"
+        assert not errors, "\n".join(errors)
         assert len(saved) == 2
         (kept,) = _photos(engine, memory_id)
         assert kept in saved

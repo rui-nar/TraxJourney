@@ -53,8 +53,9 @@ def _fake_preview_renderer(monkeypatch, *, raises=None):
     seen = []
 
     def render_preview(*, job_id, user_info_id, project_id, request, out_path,
-                       geometry, progress):
-        seen.append(dict(geometry=geometry, request=request, project_id=project_id))
+                       geometry, progress, trip_bounds=None):
+        seen.append(dict(geometry=geometry, request=request, project_id=project_id,
+                         trip_bounds=trip_bounds))
         progress(0.5, "rendering")
         Path(out_path).write_bytes(WEBP)
         if raises is not None:
@@ -165,6 +166,36 @@ def test_a_10_s_preview(env, monkeypatch):
     assert r.status_code == 201, r.text
     assert seen[0]["request"] == {"length_s": 10, "pacing": "fit", "camera": "variable",
                                   "width": 1280, "height": 720}
+
+
+# ── format (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1, D2) ───────────────────
+
+@pytest.mark.parametrize("height, width, frame_height", [(720, 720, 1280), (1080, 1080, 1920)])
+def test_a_mobile_preview_is_stored_like_its_video(env, monkeypatch, height, width, frame_height):
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    assert _post(env, height=height, format="mobile").status_code == 201
+    assert env.client.post(f"/api/projects/{_trip_id('Trip')}/video", json={
+        "length_s": 30, "height": height, "format": "mobile"}).status_code == 201
+    preview, video = _jobs(env)
+    expected = {"length_s": 30, "pacing": "fit", "camera": "variable",
+                "width": width, "height": frame_height, "format": "mobile"}
+    assert json.loads(preview.request_json) == json.loads(video.request_json) == expected
+    assert seen[0]["request"] == expected
+
+
+def test_a_wide_preview_stores_no_format(env, monkeypatch):
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    assert _post(env, format="wide").status_code == 201
+    assert seen[0]["request"] == {"length_s": 30, "pacing": "fit", "camera": "variable",
+                                  "width": 1280, "height": 720}
+
+
+@pytest.mark.parametrize("fmt", ["", "Mobile", "portrait", 1, None])
+def test_an_unknown_preview_format_is_422_with_nothing_written(env, fmt):
+    assert _post(env, format=fmt).status_code == 422
+    assert _jobs(env) == [] and env.enqueued == []
 
 
 def test_a_real_time_selection_preview_is_stored_like_its_video(env, monkeypatch):
@@ -529,3 +560,45 @@ def test_video_routes_404_on_a_preview_and_preview_routes_on_a_video(env, monkey
     app.dependency_overrides.pop(get_current_user, None)
     assert env.client.get("/api/video/preview-token").status_code == 404
     assert env.client.get("/api/video/preview-token/download").status_code == 404
+
+
+# ── overview framing (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md D5, D7) ───────
+
+def test_a_whole_trip_preview_gets_its_bounds_once_and_never_in_its_row(env, monkeypatch):
+    from src.video.options import TripBounds
+    from tests.test_video_api import BOUNDS, OVERVIEW, _bounds_leaks, _secret_week
+
+    _secret_week(env)
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    body = {**OVERVIEW, "days": ["2026-06-11", "2026-06-12"], "overview_framing": "trip",
+            "decrypted_geometry": {"502": SECRET_TRACK}}
+
+    r = env.client.post(f"/api/projects/{_trip_id('SecretWeek')}/video/preview", json=body)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["bounds_required"] == [501]
+    assert r.json()["detail"]["previews_left"] == 10
+
+    r = env.client.post(f"/api/projects/{_trip_id('SecretWeek')}/video/preview",
+                        json={**body, "trip_bounds": BOUNDS})
+    assert r.status_code == 201, r.text
+    [job] = _previews(env)
+    assert job.status == "done"
+    assert seen[0]["trip_bounds"] == TripBounds(**BOUNDS)
+    assert seen[0]["request"]["overview_framing"] == "trip"
+    assert not _bounds_leaks(job.request_json)
+    assert not paths.bounds_path(env.owner, job.id).exists()
+
+
+def test_an_enqueue_failure_deletes_the_bounds(env, monkeypatch):
+    from tests.test_video_api import BOUNDS, OVERVIEW, _secret_week
+
+    _secret_week(env)
+    monkeypatch.setattr(video_api, "enqueue", lambda *a, **k: False)
+    body = {**OVERVIEW, "days": ["2026-06-12"], "overview_framing": "trip",
+            "trip_bounds": BOUNDS}
+    for url in (f"/api/projects/{_trip_id('SecretWeek')}/video/preview", f"/api/projects/{_trip_id('SecretWeek')}/video"):
+        assert env.client.post(url, json=body).status_code == 503
+    for job in _jobs(env):
+        assert job.status == "failed"
+        assert not paths.bounds_path(env.owner, job.id).exists()

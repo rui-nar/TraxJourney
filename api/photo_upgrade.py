@@ -631,6 +631,7 @@ def update_photo_upgrade_suggestion(
             state = "proposed"
             values["state"] = state
             values["selected"] = True if body.selected is None else body.selected
+            values["chosen"] = True
             lift = (photo_key(row.artifact_kind, row.artifact_id, photo_uuid), asset.asset_id)
         elif body.rejected is True and state != "rejected":
             if state not in ("proposed", "failed") or row.asset_id is None:
@@ -663,6 +664,11 @@ def update_photo_upgrade_suggestion(
                 raise _conflict("not_selectable", "Only a proposed photo can be ticked.")
             if body.selected != row.selected:
                 values["selected"] = body.selected
+
+        # Whatever the request changed, or the tick it restated, the row's tick
+        # is now the person's call (#657, D2), so a rescan keeps it.
+        if values or (body.selected is not None and not row.selected_by_person):
+            values["selected_by_person"] = True
 
         if values:
             done = sess.execute(
@@ -755,15 +761,23 @@ def select_photo_upgrade_suggestions(
             stmt = update(S).where(
                 S.scan_id == scan.id, S.state == "failed", S.asset_id.is_not(None),
                 S.error_code.in_(RETRYABLE_ERRORS)
-            ).values(state="proposed", selected=True, error_code=None)
+            ).values(state="proposed", selected=True, selected_by_person=False,
+                     error_code=None)
         elif body.which == "none":
-            stmt = update(S).where(S.scan_id == scan.id, S.selected == True  # noqa: E712
-                                   ).values(selected=False)
+            # Every proposed row, ticked or not, so that none comes back
+            # ticked by itself after a rescan (#657, D2).
+            stmt = update(S).where(
+                S.scan_id == scan.id,
+                or_(S.selected == True, S.state == "proposed")  # noqa: E712
+            ).values(selected=False, selected_by_person=True)
         else:
             where = [S.scan_id == scan.id, S.state == "proposed", S.asset_id.is_not(None)]
             if body.which == "confident":
                 where.append(S.confidence == "high")
-            stmt = update(S).where(*where).values(selected=True)
+            # "Select all confident" restates the matcher's own rule, so those
+            # ticks are its default again; "all" is the person's (#657, D2).
+            stmt = update(S).where(*where).values(
+                selected=True, selected_by_person=body.which != "confident")
         sess.execute(stmt.execution_options(synchronize_session=False))
         sess.commit()
         return _summary(sess, scan)

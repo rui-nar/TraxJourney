@@ -450,3 +450,67 @@ def test_bench_preview_writes_the_webp_and_logs_the_summary(db, tmp_path, monkey
     lines = [r.getMessage() for r in caplog.records if "video render summary" in r.getMessage()]
     assert len(lines) == 1 and "kind=preview" in lines[0] and "camera=variable" in lines[0]
     assert "output:" in capsys.readouterr().out
+
+
+# ── portrait frames (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D5) ──────────────
+
+TARGET_PORTRAIT = (720, 1280)
+
+
+def test_the_preview_size_follows_the_frame_orientation():
+    assert renderer.preview_size((1280, 720)) == (320, 180) == renderer.PREVIEW_SIZE
+    assert renderer.preview_size((1920, 1080)) == (320, 180)
+    assert renderer.preview_size((720, 1280)) == (180, 320)
+    assert renderer.preview_size((1080, 1920)) == (180, 320)
+
+
+def test_a_portrait_frame_has_the_zoom_offset_of_its_wide_twin():
+    assert renderer.preview_zoom_offset((720, 1280)) == pytest.approx(2.0)
+    assert renderer.preview_zoom_offset((1080, 1920)) == renderer.preview_zoom_offset((1920, 1080))
+    assert renderer.preview_zoom_offset((1280, 720)) == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("mode", CAMERA_MODES)
+def test_a_portrait_preview_draws_180x320_with_the_video_shots_two_zoom_levels_lower(
+        mode, tmp_path, monkeypatch):
+    tl = preview_timeline()
+    calls = _spy_on_webp_encoder(monkeypatch)
+    frames = renderer._preview_frame_renderer(tl, TARGET_PORTRAIT, mode, "Four-leg trip",
+                                              fake_tile)
+    assert frames.size == (180, 320)
+    video = camera_path(tl, 30, TARGET_PORTRAIT, mode)
+    assert len(frames.shots) == PREVIEW_FRAMES
+    for k, shot in enumerate(frames.shots):
+        v = video[_video_index(k)]
+        assert math.isclose(shot.lon, v.lon, abs_tol=1e-9)
+        assert math.isclose(shot.lat, v.lat, abs_tol=1e-9)
+        assert math.isclose(shot.zoom, v.zoom - 2.0, abs_tol=1e-9)
+    if mode == "variable":
+        out = renderer._write_preview_webp(frames, tmp_path / "portrait.webp")
+        assert all(image.size == (180, 320) for image in calls[0])
+        assert Image.open(out).size == (180, 320)
+
+
+def test_render_preview_of_a_portrait_request_is_180x320(db, tmp_path):
+    out = render_preview(
+        job_id=1, user_info_id=db["owner"], project_id=db["trip"],
+        request={"length_s": 10, "height": 1280, "width": 720, "format": "mobile",
+                 "camera": "variable"},
+        out_path=tmp_path / "preview.webp", geometry=None, progress=lambda f, s: None,
+        tile_fetcher=fake_tile)
+    assert Image.open(out).size == (180, 320)
+
+
+def test_bench_preview_of_the_mobile_format_is_180x320(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(tile_stitcher, "_default_tile_fetcher", lambda: fake_tile)
+    targets = []
+    real = bench._preview_frame_renderer
+    monkeypatch.setattr(bench, "_preview_frame_renderer",
+                        lambda tl, size, *a, **kw: targets.append(size) or real(tl, size, *a, **kw))
+    out_dir = tmp_path / "out"
+    rc = bench.main(["--trip-id", _trip_id(db),
+                     "--length", "10", "--height", "720", "--format", "mobile",
+                     "--preview", "--out", str(out_dir)])
+    assert rc == 0
+    assert targets == [(720, 1280)]
+    assert Image.open(out_dir / "bench.webp").size == (180, 320)
