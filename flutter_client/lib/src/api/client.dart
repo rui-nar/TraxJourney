@@ -23,6 +23,21 @@ class ApiClient {
   ApiClient({this.baseUrl = _kApiBaseUrl, http.Client? httpClient})
       : _client = httpClient ?? http.Client();
 
+  /// Called when the server says the session this device holds has ended
+  /// (issue #693): a 401 carrying `WWW-Authenticate: Bearer
+  /// error="invalid_token"`, which the server sends for an expired, malformed
+  /// or revoked token — a password reset or change elsewhere revokes them all.
+  /// `AuthNotifier` sets it and ends the session.
+  ///
+  /// Only for a request that carried the token the client still holds. A
+  /// request sent without one says nothing about a session, and one sent with
+  /// an older token (before a sign-in, or before change-password stored the
+  /// new one) says nothing about the current session. That also makes several
+  /// requests failing together fire it once, as soon as the handler clears
+  /// the token. Any other 401, such as Polarsteps refusing its own login, is
+  /// an ordinary error. The request throws [ApiException] either way.
+  void Function()? onSessionEnded;
+
   void setToken(String token) => _token = token;
   void clearToken() => _token = null;
   bool get isAuthenticated => _token != null;
@@ -51,18 +66,32 @@ class ApiClient {
     }
   }
 
-  Map<String, String> get _headers => {
+  Map<String, String> _headersFor(String? token) => {
     'Content-Type': 'application/json',
-    if (_token != null) 'Authorization': 'Bearer $_token',
+    if (token != null) 'Authorization': 'Bearer $token',
   };
+
+  /// Fires [onSessionEnded] when [res] ends the session [sentToken] belongs
+  /// to and that session is still the device's (see there).
+  void _checkSessionEnded(http.Response res, String? sentToken) {
+    if (res.statusCode != 401 || sentToken == null || sentToken != _token) {
+      return;
+    }
+    final challenge = res.headers['www-authenticate'] ?? '';
+    if (_invalidTokenChallenge.hasMatch(challenge)) onSessionEnded?.call();
+  }
+
+  static final _invalidTokenChallenge =
+      RegExp(r'error\s*=\s*"?invalid_token"?', caseSensitive: false);
 
   static const _kDefaultTimeout = Duration(seconds: 30);
 
   Future<dynamic> get(String path, {Duration timeout = _kDefaultTimeout}) async {
+    final token = _token;
     final res = await _client
-        .get(Uri.parse('$baseUrl$path'), headers: _headers)
+        .get(Uri.parse('$baseUrl$path'), headers: _headersFor(token))
         .timeout(timeout);
-    return _handle(res);
+    return _handle(res, token);
   }
 
   /// GET a JSON endpoint and return its **undecoded** UTF-8 bytes.
@@ -84,12 +113,14 @@ class ApiClient {
   Future<({Uint8List bytes, Map<String, String> headers})> getBytesWithHeaders(
       String path,
       {Duration timeout = _kDefaultTimeout}) async {
+    final token = _token;
     final res = await _client
-        .get(Uri.parse('$baseUrl$path'), headers: _headers)
+        .get(Uri.parse('$baseUrl$path'), headers: _headersFor(token))
         .timeout(timeout);
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return (bytes: res.bodyBytes, headers: res.headers);
     }
+    _checkSessionEnded(res, token);
     throw ApiException(res.statusCode, res.body,
         location: res.headers['location']);
   }
@@ -99,43 +130,47 @@ class ApiClient {
     Map<String, dynamic> body, {
     Duration timeout = _kDefaultTimeout,
   }) async {
+    final token = _token;
     final res = await _client
         .post(
           Uri.parse('$baseUrl$path'),
-          headers: _headers,
+          headers: _headersFor(token),
           body: jsonEncode(body),
         )
         .timeout(timeout);
-    return _handle(res);
+    return _handle(res, token);
   }
 
   Future<dynamic> put(String path, Map<String, dynamic> body, {Duration timeout = _kDefaultTimeout}) async {
+    final token = _token;
     final res = await _client
         .put(
           Uri.parse('$baseUrl$path'),
-          headers: _headers,
+          headers: _headersFor(token),
           body: jsonEncode(body),
         )
         .timeout(timeout);
-    return _handle(res);
+    return _handle(res, token);
   }
 
   Future<dynamic> patch(String path, Map<String, dynamic> body, {Duration timeout = _kDefaultTimeout}) async {
+    final token = _token;
     final res = await _client
         .patch(
           Uri.parse('$baseUrl$path'),
-          headers: _headers,
+          headers: _headersFor(token),
           body: jsonEncode(body),
         )
         .timeout(timeout);
-    return _handle(res);
+    return _handle(res, token);
   }
 
   Future<dynamic> delete(String path, {Duration timeout = _kDefaultTimeout}) async {
+    final token = _token;
     final res = await _client
-        .delete(Uri.parse('$baseUrl$path'), headers: _headers)
+        .delete(Uri.parse('$baseUrl$path'), headers: _headersFor(token))
         .timeout(timeout);
-    return _handle(res);
+    return _handle(res, token);
   }
 
   /// Binary downloads (e.g. full-res photos) can legitimately take longer
@@ -147,10 +182,12 @@ class ApiClient {
   /// Fetch a binary resource and return the raw response.
   /// Use this for file downloads where the body is not JSON.
   Future<http.Response> getRaw(String path, {Duration timeout = _kRawTimeout}) async {
+    final token = _token;
     final res = await _client
-        .get(Uri.parse('$baseUrl$path'), headers: _headers)
+        .get(Uri.parse('$baseUrl$path'), headers: _headersFor(token))
         .timeout(timeout);
     if (res.statusCode >= 200 && res.statusCode < 300) return res;
+    _checkSessionEnded(res, token);
     throw ApiException(res.statusCode, res.body);
   }
 
@@ -162,22 +199,25 @@ class ApiClient {
     Map<String, dynamic> body, {
     Duration timeout = _kDefaultTimeout,
   }) async {
+    final token = _token;
     final res = await _client
         .post(
           Uri.parse('$baseUrl$path'),
-          headers: _headers,
+          headers: _headersFor(token),
           body: jsonEncode(body),
         )
         .timeout(timeout);
     if (res.statusCode >= 200 && res.statusCode < 300) return res;
+    _checkSessionEnded(res, token);
     throw ApiException(res.statusCode, res.body);
   }
 
-  dynamic _handle(http.Response res) {
+  dynamic _handle(http.Response res, String? sentToken) {
     if (res.statusCode >= 200 && res.statusCode < 300) {
       if (res.body.isEmpty) return null;
       return jsonDecode(res.body);
     }
+    _checkSessionEnded(res, sentToken);
     throw ApiException(res.statusCode, res.body,
         location: res.headers['location']);
   }
