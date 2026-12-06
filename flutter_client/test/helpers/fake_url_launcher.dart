@@ -12,16 +12,20 @@ class FakeUrlLauncher extends Fake
   /// Every URL passed to `launchUrl`, in order.
   final List<String> launched = [];
 
+  /// URLs no app on the "device" takes: `launchUrl` records them and answers
+  /// false, as the real plugin does.
+  final Set<String> refused = {};
+
   @override
   LinkDelegate? get linkDelegate => null;
 
   @override
-  Future<bool> canLaunch(String url) async => true;
+  Future<bool> canLaunch(String url) async => !refused.contains(url);
 
   @override
   Future<bool> launchUrl(String url, LaunchOptions options) async {
     launched.add(url);
-    return true;
+    return !refused.contains(url);
   }
 }
 
