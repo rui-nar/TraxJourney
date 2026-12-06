@@ -15,6 +15,7 @@ import colorsys
 import functools
 import itertools
 import math
+import time
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImagePath
 
 from src.poster.typography import FontStack, load_emoji_face, load_face, split_runs
+from src.utils.logging import get_logger
 from src.video.camera import (
     TILE_SIZE,
     Shot,
@@ -32,6 +34,11 @@ from src.video.camera import (
     world_to_lonlat,
 )
 from src.video.timeline import FrameState, Timeline
+
+_log = get_logger(__name__)
+
+# Passes of _ellipsize beyond which the cut is logged (an oversized name).
+_ELLIPSIZE_SLOW_PASSES = 64
 
 Size = Tuple[int, int]
 RGB = Tuple[int, int, int]
@@ -378,11 +385,19 @@ def _fit_stack(text: str, weight: str, px: int, max_width: float) -> FontStack:
 def _ellipsize(text: str, stack: FontStack, max_width: float) -> str:
     """*text* cut short with a trailing "…" until it fits *max_width* in
     *stack*; unchanged when it already fits."""
-    n = len(text)
+    original = len(text)
+    n = original
+    passes = 0
+    started = time.monotonic()
     while n > 1 and _text_width(text, stack) > max_width:
+        passes += 1
         n -= 1
         text = text[:n].rstrip() + "…"
         n = len(text) - 1
+    if passes > _ELLIPSIZE_SLOW_PASSES:
+        _log.warning("card text of %d characters needed %d shortening passes: "
+                     "cut to %d characters in %.0f ms",
+                     original, passes, len(text), (time.monotonic() - started) * 1000)
     return text
 
 

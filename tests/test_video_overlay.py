@@ -667,3 +667,41 @@ def test_the_widest_cards_keep_inside_the_content_rectangle(size, monkeypatch):
         assert left >= (w - 0.85 * w) / 2 - 1 and right <= (w + 0.85 * w) / 2 + 1
         c_left, c_top, c_right, c_bottom = ov.content_rect()
         assert top >= c_top - 1 and bottom <= c_bottom + 1
+
+
+def test_ellipsize_logs_once_when_a_long_text_needs_many_passes(caplog):
+    stack = overlay_module._stack("bold", 8)
+    long_text = "x" * 500
+    with caplog.at_level("WARNING", logger=overlay_module.__name__):
+        out = overlay_module._ellipsize(long_text, stack, 180 * 0.85)
+    assert out.endswith("…") and len(out) < len(long_text)
+    records = [r for r in caplog.records if r.name == overlay_module.__name__]
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert "500" in message and str(len(out)) in message and " ms" in message
+
+
+def test_ellipsize_logs_nothing_for_text_that_fits(caplog):
+    stack = overlay_module._stack("bold", 8)
+    with caplog.at_level("WARNING", logger=overlay_module.__name__):
+        assert overlay_module._ellipsize("Short", stack, 1000) == "Short"
+    assert not [r for r in caplog.records if r.name == overlay_module.__name__]
+
+
+def test_end_card_shortens_a_row_too_long_even_at_the_floor_size(monkeypatch):
+    # A mode outside MODE_LABELS falls back to its title-cased name.
+    mode = "a_very_long_mode_name_that_cannot_fit_a_narrow_preview_row_at_any_size"
+    monkeypatch.setattr(Timeline, "km_totals", property(lambda self: {mode: 12345678.0}))
+    seen = []
+    real = overlay_module._ellipsize
+    monkeypatch.setattr(overlay_module, "_ellipsize",
+                        lambda text, stack, width: seen.append(real(text, stack, width))
+                        or seen[-1])
+    size = (180, 320)
+    w, h = size
+    ov = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), size, "Trip")
+    ov.modes = [mode]
+    card = ov._end_card("Trip")
+    assert any(s.endswith("…") and mode.title() not in s for s in seen)
+    left, top, right, bottom = card.rgb.getbbox()
+    assert left >= (w - 0.85 * w) / 2 - 1 and right <= (w + 0.85 * w) / 2 + 1
