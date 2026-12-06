@@ -48,3 +48,32 @@ No envelope questions.
 - Guard: —
 - Override: —
 - Outcome: resolved by the R2-1 fix, which rewrote the Schema paragraph
+
+## Round 3 — 2026-12-06, reviewed at 0cfca821 (fixes since 5da8efe6)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+Both findings are floor F3 with a plausible trigger, so D3 decides them
+without a triager pass. No envelope questions.
+
+This is the last plan round REVIEW.md §6 allows. The round-3 fixes are not
+re-reviewed as a plan; the integrated review of the delivered diff checks
+them in the code, with the three-scan, bulk and unreject tests U1 and U2 now
+require.
+
+### R3-1 — Bulk "Select all confident" stamps every confident row as the person's tick, so the R1-2 failure returns after one button press
+- Trigger: a person presses "Select all confident", then rescans while Immich fails on and off, so the same asset is proposed as `low` → the row arrives ticked because it is `selected_by_person`, and Apply replaces the trip photo with a frame the matcher is unsure of.
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3, floor F3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan amended: `confident` clears the flag on the rows it ticks; `none` stamps every proposed row; tests added)
+
+### R3-2 — D2 and U1 contradict each other on whether a reject sets `selected_by_person`; under the test's reading an unrejected row is ticked again by the next rescan
+- Trigger: a person turns down a confident match, then unrejects it and leaves it unticked; a rescan proposes the same asset as `high` → the row arrives ticked.
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3, floor F3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan amended: every PATCH that changes a row sets the flag, reject and unreject included; C2 uses the same tick rule; test added)

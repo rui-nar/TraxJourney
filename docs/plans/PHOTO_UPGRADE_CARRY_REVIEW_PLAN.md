@@ -75,12 +75,27 @@ the earlier review.
   list. A confident match the matcher made and one the person chose look the
   same.
   The same goes for ticks. Add `photoupgradesuggestion.selected_by_person`
-  (boolean, not null, server default false). Every API write of `selected`
-  sets it to true on the rows it writes: the PATCH (a tick, an untick, or the
-  `selected` a pick or unreject sets), and the bulk select for every `which`
-  (`all`, `confident`, `none`, `failed`). The scan's own default never sets
-  it. A carried tick keeps it (D3), so the origin of a tick survives any
-  number of rescans.
+  (boolean, not null, server default false). It is true when the row's tick
+  is the person's own call, false when it is the matcher's default. Who sets
+  it, row by row:
+  - **PATCH, true:** every request on a row that leaves it with a tick the
+    person decided: a tick or untick, a pick (D2's `chosen`), a reject (the
+    row is unticked; harmless, a rejected pair never carries) and an
+    unreject (`rejected: false`, which leaves the row unticked unless the
+    request ticks it). The PATCH branch that writes no `selected` sets it
+    too, so an unreject is covered.
+  - **Bulk `all` and `failed`, true** on the rows they tick: the person
+    ticked rows the matcher left unticked.
+  - **Bulk `none`, true** on every `proposed` row of the scan, ticked or
+    not: after "Clear selection" nothing should come back ticked by itself.
+    Its `update` widens from `selected == True` to every `proposed` row; the
+    resulting ticks are the same.
+  - **Bulk `confident`, false** on the rows it ticks: "Select all confident"
+    re-applies the matcher's own rule (high is ticked), so it restates the
+    default rather than making a per-row call (review R3-1). A low row the
+    person ticked by hand is not touched by it and keeps its flag.
+  - The scan's own default never sets it. A carried tick keeps it (D3), so
+    the origin of a tick survives any number of rescans.
   *Ruled out:* inferring the person's tick from `selected != (confidence ==
   'high')`. Confidence changes between scans with which album photos were
   read, so a carried untick on a row rescanned as `low` looks like the
@@ -103,9 +118,9 @@ the earlier review.
     new scan but `fetch_failed`, the new row becomes `proposed` with A, the
     earlier confidence and the earlier `selected`. The matcher could not
     judge A this time, so the last judgement that could stands. This is what
-    ends loss 1. (With the earlier confidence carried, the earlier default
-    and the new one are the same, so the tick rule below gives the same
-    answer.)
+    ends loss 1. The tick follows "whose tick it is" below, like C3: the
+    earlier `selected` when it was the person's, else the default for the
+    carried confidence (review R3-2).
   - **C3, the same match.** If the earlier row is not chosen and the new
     match proposes the same A, the new row keeps the person's tick, so an
     untick or a tick survives. Its score and confidence are the new scan's.
@@ -212,17 +227,20 @@ delivery does not wait on it.
   3. In the PATCH, when `body.asset_id` changes the row's asset (the first
      branch, including the applied-row D5 case), add `chosen=True` to
      `values`. No other branch changes it.
-  4. Add `selected_by_person` the same way (D2). Set it to true wherever
-     the PATCH writes `selected` into `values`, and in every branch of the
-     bulk select route (`select_photo_upgrade_suggestions`, l. 735–770) on
-     the rows its `update` writes.
+  4. Add `selected_by_person` the same way, and set it exactly as D2's
+     list says: true in every PATCH that changes a row (tick, untick, pick,
+     reject, unreject); in the bulk select route
+     (`select_photo_upgrade_suggestions`, l. 735–770), true for `all`,
+     `failed` and `none` (widen `none` to every `proposed` row), false for
+     `confident`.
   5. Tests:
      - A PATCH with a new `asset_id` sets `chosen`. A tick, a reject, an
        unreject, or choosing back the same rejected asset does not set it on
        a row that was not chosen.
-     - A PATCH tick and untick set `selected_by_person`; a reject alone does
-       not. Each bulk `which` sets it on the rows it changes and leaves other
-       rows of the scan alone.
+     - A PATCH tick, untick, pick, reject and unreject each set
+       `selected_by_person`. Bulk `all`, `failed` and `none` set it on the
+       rows D2 names; `confident` clears it on the rows it ticks and leaves
+       a hand-ticked low row's flag alone.
      - The migration adds both columns with a false default to existing rows,
        and the downgrade removes them.
      - A new row defaults to false on both.
@@ -287,6 +305,12 @@ delivery does not wait on it.
        never touched, that the rescan proposes again as `low` arrives
        unticked; an earlier low row, unticked by default, that the rescan
        rates high arrives ticked (R1-2).
+     - **Bulk actions across a rescan:** after "Select all confident", a
+       row the rescan rates `low` arrives unticked (R3-1); after "Clear
+       selection", a row the rescan rates `high` arrives unticked.
+     - **An unreject across a rescan:** the person rejects then unrejects a
+       confident match; a rescan proposing it as `high` keeps it unticked
+       (R3-2).
      - **An untick across three scans:** the person unticks a high row;
        scan 2 rates it `low`, scan 3 `high`. It is unticked after both, and
        `selected_by_person` stays true (R2-1).
