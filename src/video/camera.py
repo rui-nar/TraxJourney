@@ -203,6 +203,26 @@ def _fit(points: Iterable[Tuple[float, float]], size: Size, fill: float) -> View
     return _fit_box(_bbox(points), size, fill)
 
 
+def _keep_in_world(view: View, size: Size, floor: bool) -> View:
+    """*view* kept inside the world vertically, for a portrait *size* only
+    (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, D6): only longitude wraps, so a
+    frame taller than the Mercator square shows black above and below it.
+
+    With *floor*, the zoom is at least the one at which the frame's height is
+    the world's; then, when the frame is no taller than the world, the
+    centre's y is held within half a frame of the top and bottom edges. A wide
+    frame is returned as it is."""
+    if size[0] >= size[1]:
+        return view
+    x, y, zoom = view
+    if floor:
+        zoom = max(zoom, math.log2(size[1] / TILE_SIZE))
+    hh = size[1] / 2.0 / _world_px(zoom)
+    if hh <= 0.5:
+        y = min(max(y, hh), 1.0 - hh)
+    return x, y, zoom
+
+
 # ── motion primitives ────────────────────────────────────────────────────────
 
 def _smoothstep(u: float) -> float:
@@ -384,10 +404,15 @@ def _clip_aims(clip: TimedClip, size: Size, fixed: Optional[_Fixed] = None) -> L
 def overview(timeline: Timeline, size: Size) -> View:
     """The title and end cards' view: the whole trip in
     :data:`OVERVIEW_FILL` of the frame — the timeline's ``frame_box`` when
-    it has one (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, D3)."""
+    it has one (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, D3). A portrait
+    frame is kept inside the world vertically, without a zoom floor: the
+    overview camera holds this one shot and must show the whole route
+    (MOBILE_VIDEO_FORMAT_PLAN D6)."""
     if timeline.frame_box is not None:
-        return _fit_box(timeline.frame_box, size, OVERVIEW_FILL)
-    return _fit(_world_points(timeline.legs), size, OVERVIEW_FILL)
+        view = _fit_box(timeline.frame_box, size, OVERVIEW_FILL)
+    else:
+        view = _fit(_world_points(timeline.legs), size, OVERVIEW_FILL)
+    return _keep_in_world(view, size, floor=False)
 
 
 def _off_frame(point: Tuple[float, float], view: View, size: Size) -> float:
@@ -514,6 +539,10 @@ def _follow(timeline: Timeline, fps: int, size: Size,
             views[n] = _fly(follow[n], follow[c], _smoothstep((n - w0) / (c - w0)), size)
             flying[n] = True
         prev = c
+    # Portrait: the zoom floor and the y clamp on every frame of the path,
+    # cards and fly-tos included — a max on the zoom, then a clamp, so the
+    # path stays continuous (MOBILE_VIDEO_FORMAT_PLAN D6).
+    views = [_keep_in_world(v, size, floor=True) for v in views]
     return tuple(Shot(*world_to_lonlat(wx, wy), wz, f)
                  for (wx, wy, wz), f in zip(views, flying))
 
