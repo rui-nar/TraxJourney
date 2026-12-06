@@ -9,7 +9,9 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -30,10 +32,61 @@ bool isClientStale(String clientVersion, String serverVersion) {
   return clientVersion != serverVersion;
 }
 
-/// Where an installed APK is updated from: the latest GitHub release (there is
-/// no app store and no iOS build; see docs/ANDROID.md).
-final Uri kUpdateUrl =
-    Uri.parse('https://github.com/rui-nar/TraxJourney/releases/latest');
+/// Where "Get the update" sends a native build below the server's minimum, in
+/// the order to try them: the first one the device opens wins (#634).
+///
+/// - Android: the Google Play listing, through Play's own `market://` link,
+///   then the web listing for a device without the Play Store.
+/// - iOS: the App Store page, through `itms-apps://`, then its web page. Until
+///   [appStoreId] is set (docs/IOS.md, A2) there is no page to link, so it
+///   opens an App Store search for the app's name instead.
+/// - Anything else (desktop builds; web never shows the screen, it reloads):
+///   the latest GitHub release.
+List<Uri> updateUrls(TargetPlatform platform,
+    {String appStoreId = kAppStoreId}) {
+  switch (platform) {
+    case TargetPlatform.android:
+      return [
+        Uri.parse('market://details?id=$kAppPackageId'),
+        Uri.parse(
+            'https://play.google.com/store/apps/details?id=$kAppPackageId'),
+      ];
+    case TargetPlatform.iOS:
+      if (appStoreId.isEmpty) {
+        return [
+          Uri.https('apps.apple.com', '/search', {'term': kAppName}),
+        ];
+      }
+      return [
+        Uri.parse('itms-apps://apps.apple.com/app/id$appStoreId'),
+        Uri.parse('https://apps.apple.com/app/id$appStoreId'),
+      ];
+    default:
+      return [_latestRelease];
+  }
+}
+
+final Uri _latestRelease = Uri.parse('$kRepoUrl/releases/latest');
+
+/// A second, visible route on Android: the signed APK on the latest GitHub
+/// release, for installs that cannot use Play (a sideloaded APK on a device
+/// without it, or while Play only has the internal track; docs/ANDROID.md).
+/// Null elsewhere: iOS has no sideloading, and desktop already gets the
+/// release from [updateUrls].
+Uri? apkUpdateUrl(TargetPlatform platform) =>
+    platform == TargetPlatform.android ? _latestRelease : null;
+
+/// Opens the first of [urls] the device can open. `launchUrl` answers false,
+/// or throws, when no app takes the link (no Play Store, say).
+Future<void> _openFirst(List<Uri> urls) async {
+  for (final url in urls) {
+    try {
+      if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+    } on PlatformException {
+      // Try the next one.
+    }
+  }
+}
 
 /// Parses `x.y.z` (an optional leading `v`, any suffix after the third number
 /// ignored) into three integers, or null when it is not that shape.
@@ -216,10 +269,16 @@ class _UpdateRequiredScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 24),
                 FilledButton(
-                  onPressed: () => launchUrl(kUpdateUrl,
-                      mode: LaunchMode.externalApplication),
+                  onPressed: () =>
+                      _openFirst(updateUrls(defaultTargetPlatform)),
                   child: const Text('Get the update'),
                 ),
+                if (apkUpdateUrl(defaultTargetPlatform) case final apk?)
+                  TextButton(
+                    onPressed: () =>
+                        launchUrl(apk, mode: LaunchMode.externalApplication),
+                    child: const Text('Or download the APK'),
+                  ),
               ],
             ),
           ),

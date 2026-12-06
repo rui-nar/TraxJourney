@@ -41,7 +41,13 @@ In the Apple Developer portal (Certificates, Identifiers & Profiles):
 
 In App Store Connect:
 
-1. Create the app record for `com.traxjourney.app`.
+1. Create the app record for `com.traxjourney.app`. Copy its **Apple ID** (App
+   Information, a number) into `kAppStoreId` in
+   `flutter_client/lib/src/core/brand.dart`. The "Update required" screen,
+   shown below the server's `MIN_CLIENT_VERSION`, opens the App Store page
+   built from it (`itms-apps://apps.apple.com/app/id<ID>`, then
+   `https://apps.apple.com/app/id<ID>`); while it is empty the screen opens an
+   App Store search for the app's name instead (#634).
 2. Users and Access, Integrations, App Store Connect API: create a **team** key
    with the **Admin** role. Cloud-managed signing creates certificates and
    profiles, which lower roles may not do. Download the `.p8` (it can only be
