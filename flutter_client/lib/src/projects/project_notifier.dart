@@ -1332,7 +1332,10 @@ class ProjectNotifier extends ChangeNotifier
       Map<String, dynamic> details;
       try {
         details = await detailsFuture;
-      } on Object catch (_) {
+      } on Object catch (e) {
+        // A 404 means the trip is gone or access was removed (#681 D11, I1-1):
+        // an offline copy must not hide that from the unavailable redirect.
+        if (e is ApiException && e.statusCode == 404) rethrow;
         final cachedMeta = await projectDataCache.readMetaForOfflineFallback(ref);
         if (cachedMeta == null) rethrow; // no cache to fall back to — surface the real error
         details = cachedMeta;
