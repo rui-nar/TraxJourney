@@ -76,3 +76,31 @@ confirm:
 - Guard: —
 - Override: —
 - Outcome: fixed (plan amended)
+
+## Round 2 — 2026-12-06, reviewed at 1823f2f5 (fixes since d159c3f4)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+No floor applies. No envelope questions.
+
+Orchestrator default, owner to confirm (R2-2): in portrait, the overview (the
+overview camera's held shot and the title and end cards) keeps the whole route
+and accepts black bands for trips spanning more than ~172° of longitude; the
+moving cameras keep the zoom floor and never show black.
+
+### R2-1 — The overview HUD layout search keeps using the unclamped overview shot, so in portrait it picks panel corners against a route drawn elsewhere
+- Trigger: a Mobile overview-camera video of a trip spanning ~125°+ of longitude (Paris–Tokyo) → the drawn frame is shifted by the clamp, but the HUD footprint is computed from the unclamped shot → a panel can sit on the route or marker although a clear corner existed.
+- Scores: trigger=concrete (corrected from plausible), impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local (corrected from shared), confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan amended: the clamp is applied inside `overview()`, which the overlay calls; U6 tests that they agree)
+
+### R2-2 — With the zoom floor, a Mobile overview of a trip spanning more than 202.5° of longitude never shows part of the route, and the marker leaves the frame
+- Trigger: a round-the-world trip, Mobile, overview camera → about 44 % of a 360° route is never shown and the marker travels out of frame; the cards crop the same way.
+- Scores: trigger=concrete (corrected from plausible), impact=wrong-visible, detect=user-visible, later=cheap, fix=M/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan amended: the overview gets the y clamp only; the zoom floor applies to the moving cameras; U6 test added)

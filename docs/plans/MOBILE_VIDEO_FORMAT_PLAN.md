@@ -123,13 +123,27 @@ next to the current **Wide**, which stays the default.
   portrait frame that fits a long east–west span (a long-haul flight clip,
   the cards and the overview of a trip spanning about 125° of longitude or
   more) is taller than the world at the fitted zoom and shows black bands
-  (review R1-2). So, for portrait frames only, every shot `camera_path`
-  returns is clamped: the zoom is at least `log2(height / TILE_SIZE)`, so
-  the frame is never taller than the world, and the centre's y is kept
-  within half a frame of the top and bottom edges. Such a frame then shows
-  less of the route east and west; no black is preferred over the whole
-  route (orchestrator default, owner to confirm). Wide frames are not
-  clamped, so wide output stays identical.
+  (review R1-2). So, for portrait frames only, views are clamped in two
+  ways:
+  - **y clamp, every view:** the centre's y is kept within half a frame of
+    the top and bottom edges whenever the frame is no taller than the
+    world.
+  - **zoom floor, moving cameras only:** the zoom is at least
+    `log2(height / TILE_SIZE)`, so the frame is never taller than the
+    world. This applies to the shots of the follow and fixed modes, whose
+    centre tracks the marker, so the marker stays on screen; they show less
+    of the route east and west.
+  - **The overview (the overview camera's held shot, and the title and end
+    cards) gets the y clamp only.** Its one shot must show the whole route
+    and keep the marker in frame. A floor there would leave part of a trip
+    spanning more than 202.5° of longitude never shown (review R2-2). A
+    portrait overview of a trip that wide keeps black bands at the top and
+    bottom instead (orchestrator default, owner to confirm: whole route
+    over no black, for the overview only).
+  The clamp lives in `camera.py` and `overview()` applies it itself, so
+  every caller agrees: `camera_path` and `Overlay.overview_shot`, which the
+  HUD corner search projects the route with (review R2-1). Wide frames are
+  not clamped, so wide output stays identical.
   *Ruled out:* clamping in `_fit_box` (also runs for wide, and the fly and
   leash paths would still escape); clamping wide too (changes wide output).
 - **D7 — Client: a Format control.** A `SegmentedButton<String>` "Wide /
@@ -302,16 +316,28 @@ owner to confirm; changing them later is a constant edit.
   `world_to_lonlat`. Example to follow: how `_path` post-processes shots
   today, and `viewport_bounds` for the frame's extent in world units.
 - **Do:**
-  1. A `_keep_in_world(view, size)` applied to every shot `camera_path`
-     returns when `size[0] < size[1]`: zoom at least
-     `log2(size[1] / TILE_SIZE)`, then the centre's y clamped to
-     `[hh, 1 - hh]` where `hh` is half the frame's height in world units.
-  2. Tests (fixtures built like the existing ones in
+  1. A `_keep_in_world(view, size, floor)` for `size[0] < size[1]` (a
+     no-op for wide): with `floor`, zoom at least
+     `log2(size[1] / TILE_SIZE)`; then, when the frame is no taller than
+     the world, the centre's y clamped to `[hh, 1 - hh]` where `hh` is half
+     the frame's height in world units.
+  2. `overview()` returns its view through `_keep_in_world(..., floor=False)`;
+     the follow and fixed modes' shots go through it with `floor=True`. The
+     overview camera's shots and the cards come from `overview()`, so they
+     get no floor (D6).
+  3. Tests (fixtures built like the existing ones in
      `test_video_camera.py`):
      - A Paris–Tokyo flight, a London–Los Angeles flight and a trip
        spanning 150° of longitude, at 720×1280 and 1080×1920, in every
        camera mode: every shot's `viewport_bounds` stays within the
        world's latitude range (±85.0511°).
+     - A round-the-world trip (over 202.5° of longitude) in portrait: the
+       overview shot contains every point of the route; the follow modes'
+       shots stay within the world's latitude range and contain the
+       marker.
+     - In portrait, `overview(timeline, size)` equals the overview
+       camera's shot from `camera_path`, so `Overlay.overview_shot` and the
+       rendered frame agree (R2-1).
      - The same trips at 1280×720 and 1920×1080 produce exactly the shots
        they produce today (compare with the unclamped path).
      - A short trip in portrait is not changed by the clamp.
