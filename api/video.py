@@ -121,6 +121,25 @@ _repo = ProjectRepo()
 LENGTHS = (10, 30, 60, 90)                  # D11; 10 s: VIDEO_LENGTH_OPTIONS_PLAN D1
 HEIGHTS = (720, 1080)                       # D10
 WIDTH_FOR_HEIGHT = {720: 1280, 1080: 1920}  # 16:9 (D8)
+# docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1: the formats this server makes.
+FORMATS = ("wide", "mobile")
+VideoFormat = Literal["wide", "mobile"]
+
+
+def frame_size(height: int, format: str) -> tuple[int, int]:
+    """(width, height) in pixels of a *format* video at the tier *height*,
+    the frame's short side: 16:9 wide, 9:16 mobile (MOBILE_VIDEO_FORMAT_PLAN D1)."""
+    long_side = WIDTH_FOR_HEIGHT[height]
+    return (long_side, height) if format == "wide" else (height, long_side)
+
+
+def _size_fields(height: int, format: str) -> dict:
+    """The stored request's size keys. ``format`` only for a mobile video,
+    so a wide one stores what it stored before formats existed (D1, D2)."""
+    width, frame_height = frame_size(height, format)
+    return {"height": frame_height, "width": width,
+            **({"format": format} if format != "wide" else {})}
+
 #: Previews one requester may start in a rolling hour (VIDEO_PREVIEW_PLAN D6).
 PREVIEWS_PER_HOUR = 10
 
@@ -195,6 +214,9 @@ class _OptionsBody(BaseModel):
     # The selected days (D7); absent = the full trip. Duplicates collapse.
     days: Optional[List[Day]] = Field(None, min_length=1, max_length=MAX_DAYS)
     camera: CameraMode = "variable"
+    # height stays the tier, the frame's short side; mobile is portrait
+    # (MOBILE_VIDEO_FORMAT_PLAN D1).
+    format: VideoFormat = "wide"
     # Only with the overview camera and days: another camera, or no days,
     # with a non-default value is a 422 (D1).
     overview_framing: OverviewFraming = "selection"
@@ -268,6 +290,9 @@ class VideoPlanOut(BaseModel):
     overview_options: bool = Field(
         True, description="overview_framing, overview_context and trip_bounds are "
                           "understood (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md D8)")
+    formats: List[str] = Field(
+        list(FORMATS), description="Values of `format` this server makes "
+                                   "(docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1)")
 
 
 class JobIdOut(BaseModel):
@@ -713,8 +738,7 @@ def create_video_job(
         timeline = _timeline(project, options, geometry, bounds)
 
     request = {**replace(options, length_s=timeline.total_s).to_request(),
-               "height": body.height, "width": WIDTH_FOR_HEIGHT[body.height],
-               "camera": body.camera}
+               **_size_fields(body.height, body.format), "camera": body.camera}
     with get_session() as sess:
         # The lock serialises this requester's concurrent POSTs: the quota
         # count below sees every job a racing request committed.
@@ -818,8 +842,7 @@ def create_video_preview_job(
         timeline = _timeline(project, options, geometry, bounds)
 
     request = {**replace(options, length_s=timeline.total_s).to_request(),
-               "camera": body.camera, "width": WIDTH_FOR_HEIGHT[body.height],
-               "height": body.height}
+               "camera": body.camera, **_size_fields(body.height, body.format)}
     with get_session() as sess:
         # As for a video: the lock serialises this requester's concurrent
         # POSTs, so the count below sees every preview a racing one committed.

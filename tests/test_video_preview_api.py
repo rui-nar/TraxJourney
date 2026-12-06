@@ -156,6 +156,36 @@ def test_a_10_s_preview(env, monkeypatch):
                                   "width": 1280, "height": 720}
 
 
+# ── format (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1, D2) ───────────────────
+
+@pytest.mark.parametrize("height, width, frame_height", [(720, 720, 1280), (1080, 1080, 1920)])
+def test_a_mobile_preview_is_stored_like_its_video(env, monkeypatch, height, width, frame_height):
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    assert _post(env, height=height, format="mobile").status_code == 201
+    assert env.client.post("/api/projects/Trip/video", json={
+        "length_s": 30, "height": height, "format": "mobile"}).status_code == 201
+    preview, video = _jobs(env)
+    expected = {"length_s": 30, "pacing": "fit", "camera": "variable",
+                "width": width, "height": frame_height, "format": "mobile"}
+    assert json.loads(preview.request_json) == json.loads(video.request_json) == expected
+    assert seen[0]["request"] == expected
+
+
+def test_a_wide_preview_stores_no_format(env, monkeypatch):
+    seen = _fake_preview_renderer(monkeypatch)
+    _run_previews_inline(env, monkeypatch)
+    assert _post(env, format="wide").status_code == 201
+    assert seen[0]["request"] == {"length_s": 30, "pacing": "fit", "camera": "variable",
+                                  "width": 1280, "height": 720}
+
+
+@pytest.mark.parametrize("fmt", ["", "Mobile", "portrait", 1, None])
+def test_an_unknown_preview_format_is_422_with_nothing_written(env, fmt):
+    assert _post(env, format=fmt).status_code == 422
+    assert _jobs(env) == [] and env.enqueued == []
+
+
 def test_a_real_time_selection_preview_is_stored_like_its_video(env, monkeypatch):
     """The preview's request_json is the video's: the computed length, the
     pacing and the days (D10, D11)."""
