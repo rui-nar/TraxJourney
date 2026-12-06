@@ -151,11 +151,40 @@ No floor findings, no envelope questions.
 - Scores: trigger=concrete, impact=degraded-ux (triager raised from cosmetic), detect=user-visible, later=cheap, fix=S/local, confidence=inferred
 - Evidence: `_fit_stack` (src/video/overlay.py) returns at 8 px whether or not the text fits; at 180 px the fit width is 153 px; no test at preview size.
 - Decision: Fix now (D7)
-- Outcome: open
+- Outcome: fixed in a28da0f9
 
 ### I1-2 — docs/VIDEO.md says `python -m src.video` takes --format and --height; it takes neither
 - Trigger: a maintainer runs `python -m src.video ... --format mobile` per the doc → argparse exits 2.
 - Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
 - Evidence: src/video/__main__.py has no --format or --height; only bench.py has --format.
 - Decision: Fix now (D7)
+- Outcome: fixed in a28da0f9
+
+## Integrated review — round 2 — 2026-12-06, reviewed at a28da0f9 (fixes since a4d0a71b)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+No floor findings, no envelope questions.
+
+| id | title | decision | rule | reason |
+|---|---|---|---|---|
+| I2-2 | The card test does not reach the end-card row ellipsis | Fix now | D7 | concrete test gap, S/local |
+| I2-1 | `_ellipsize` is quadratic in the name length | Guard | D9 | plausible, silent, degraded-ux, no floor |
+| I2-3 | The cut can split a flag or a VS16 emoji | Defer | D10 | plausible, cosmetic, user-visible |
+
+### I2-1 — _ellipsize re-measures the whole string once per removed character, so an oversized trip name costs quadratic time when the cards are built
+- Trigger: a user creates a trip whose name is thousands of characters long (no length limit on the name) and requests a preview or a video → each card build runs about len(name) full measurements, holding the single video worker.
+- Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=inferred
+- Decision: Guard (D9). Guard: count the loop passes in `_ellipsize`; past 64, log one warning with the original length, the final length and the elapsed ms.
 - Outcome: open
+
+### I2-2 — The new card test does not reach the end-card row ellipsis; it would pass with that line removed
+- Trigger: a maintainer drops the row `_ellipsize` call in `_end_card` → the test still passes because every built-in row fits at 180 px.
+- Scores: trigger=concrete, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (D7). A row long enough to need it (a mode outside MODE_LABELS with a long name falls back to its title); if no real input reaches the line, say so instead.
+- Outcome: open
+
+### I2-3 — The ellipsis cut is per code point, so it can split a flag or a variation-selector emoji at the cut position
+- Trigger: a trip name that overflows the Mobile preview card with a flag emoji exactly at the cut → a lone regional-indicator glyph before "…".
+- Scores: trigger=plausible, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10). Revisit when a user reports a broken flag or emoji beside "…", or grapheme-aware cutting is added elsewhere in the overlay or poster code.
+- Outcome: deferred
