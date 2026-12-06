@@ -149,10 +149,15 @@ person signed in does nothing.
      token would work again until a restart (review R1-1).
    - This is correct because there is one API process (E1). The RQ workers
      never authenticate a request.
-   - **Deleting an account removes it from the cache**, after the deletion
+   - **Deleting an account marks it deleted in the cache**, after the deletion
      commits, in both deletion paths: `DELETE /auth/me` and the admin's
-     `DELETE /admin/users/{id}`. A deleted account then misses the cache,
-     isn't in the database, and is rejected. Without the eviction, the cache
+     `DELETE /admin/users/{id}`. The mark is a tombstone that no later write
+     can replace: a miss that read the row before the deletion committed, or
+     a `remember` that lands just after, stores nothing over it (review
+     R2-1). Account ids are never reused (`sqlite_autoincrement`), so a
+     tombstone is never wrong, and there is at most one per deletion. A
+     deleted account is rejected whether the cache holds its tombstone or,
+     after a restart, misses and finds no row. Without the mark, the cache
      filled by the deleting request itself would keep the account's other
      devices signed in (review R1-2). That is a behaviour change: today a
      deleted account's token works until it expires.
@@ -301,8 +306,10 @@ REVIEW.md defaults apply, plus:
      - `bump(sess, user_info) -> int`: increments the field and adds it to
        the session; the caller commits;
      - `remember(user_id, epoch)`: updates the cache, called after the commit;
-     - `forget(user_id)`: removes the account from the cache, called after a
-       deletion commits;
+     - `forget(user_id)`: replaces the account's entry with a tombstone,
+       called after a deletion commits. A tombstoned id is never overwritten,
+       by a miss or by `remember`, and `current_epoch` returns `None` for it
+       (Decision 5, review R2-1);
      - every write to the cache, from a miss or from `remember`, stores the
        larger of the cached value and the new one, under the lock (Decision 5,
        review R1-1);
@@ -340,6 +347,9 @@ REVIEW.md defaults apply, plus:
     - a miss that read the old epoch and stores it after a bump does not
       lower the cached value (call the store with the old value after
       `remember` with the new one);
+    - after `forget`, neither a miss's store with the epoch it read earlier
+      nor a late `remember` brings the account back: its token still gets
+      401 (review R2-1);
     - `get_optional_current_user` treats a stale token as anonymous, on a
       share endpoint;
     - the cache reads the database once per user, then serves from memory,

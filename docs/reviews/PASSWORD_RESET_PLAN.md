@@ -73,3 +73,16 @@ Envelope questions (to the owner, not triaged):
 - Guard: warn (never the keys) when the password-reset limiter passes each 10,000 keys, with the count and largest key length; U2 owns its own KeyedRateLimiter(3, 3600) with reset()
 - Override: —
 - Outcome: guard added (in the plan, U2)
+
+## Round 2 — 2026-12-06, reviewed at c71526ea (round-1 fixes only)
+
+Triage approved by the owner, 2026-12-06.
+
+### R2-1 — forget() leaves no trace, so a late cache store puts a deleted account back
+- Trigger: an account is deleted while its other device's first request since restart is on a cache miss (or a remember() lands just after forget()) → the miss stores the epoch it read before the deletion → the deleted account's token passes until restart or exp
+- Scores: trigger=plausible, impact=security, detect=silent, later=cheap, fix=S/local, confidence=verified (triage)
+- Decision: Fix now (D3, F1) — forget() leaves a tombstone a miss or remember() cannot overwrite (ids are never reused); test a store after forget()
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in the plan)
