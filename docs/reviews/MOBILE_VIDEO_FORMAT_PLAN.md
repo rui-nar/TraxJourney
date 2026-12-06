@@ -203,3 +203,33 @@ No floor findings, no envelope questions, nothing to fix. Review closed.
 - Scores: trigger=plausible, impact=maintainability, detect=logged, later=cheap, fix=S/local, confidence=verified
 - Decision: Defer (D10). Revisit when a change touches `_ellipsize` or its threshold, or the warning appears in production for a title under about 100 characters: add a caplog no-records assertion to the existing 1–64 pass test.
 - Outcome: deferred
+
+## Delivery — 2026-12-06
+
+Delivered under the owner's delegation of 2026-12-06 (silent run; the
+orchestrator approved the split and every triage by the rules).
+
+| unit | goal | route | attempts | verdict | commit |
+|---|---|---|---|---|---|
+| U1 | `format` field, frame sizes, plan lists formats | Opus | 1 | pass | 922cac72 |
+| U6 | portrait camera frames stay inside the world | Sonnet | 1 | pass | bb040d52 |
+| U2 | overlay from the short side, fitted cards, portrait safe area | Sonnet | 1 | pass | b41fc900 |
+| U3 | preview size and bench follow the orientation | Sonnet | 1 | pass | d7ec86f8 |
+| U4 | Wide / Mobile control in the video dialog | Opus | 1 | pass | 6d7e93b3 |
+| U5 | docs | Sonnet | 2 (verifier: black-band threshold was 202°, is 172°) | pass | 904aa7f5, 4d54c85f |
+| F1 | benchmark peak RSS measured in a fresh process | Sonnet | 1 | pass | a13be7d1 |
+| F2 | integrated review I1-1, I1-2 | Sonnet | 1 | pass | a28da0f9 |
+| F3 | integrated review I2-1 (guard), I2-2 | Sonnet | 1 | pass | ab2a6cda |
+
+- Escalations: none.
+- Benchmarks (VIDEO_BENCH=1, quiet container): Wide 1080p 94.3 ms/frame,
+  peak 483 + 323 MB; Mobile 1080×1920 87.9 ms/frame, peak 479 + 326 MB.
+  An earlier run at 156.6 ms/frame was CPU contention from parallel suites.
+- Integrated review: 3 rounds; Fix now I1-1, I1-2, I2-2; Guard I2-1;
+  Deferred I2-3, I3-1.
+- Orchestrator defaults, owner to confirm: Q1/Q2 answers, the safe-area
+  fractions (top 10 %, bottom 20 %, right 12 % for the bottom-right panel),
+  the overview camera showing the whole route without the zoom floor, and
+  shortening card text with "…" when it cannot fit at the floor size.
+- Owner: check a Mobile preview and a Mobile render on validation after the
+  deploy; graphify update after merge.
