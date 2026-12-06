@@ -114,3 +114,19 @@ rows it puts back. No product default needed.
 ## Unit review — U1 — round 3 — 2026-12-06, reviewed at 64fff552 (fixes since 3cd585ad)
 
 No findings, no envelope questions. U1 unit review closed.
+
+## Integrated review — round 1 — 2026-12-06, reviewed at 8e7382c3+d447cc7b (branch against origin/main)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-06.
+One floor finding (F3, plausible) → Fix now by D3. No envelope questions.
+
+| id | title | decision | rule | reason |
+|---|---|---|---|---|
+| I1-1 | C2 keeps a stale `high` and its default tick when the rescan reads a rival | Fix now | D3 (F3) | silent-wrong, plausible; not covered by R1-2, R3-2, U1-R1-1, U1-R2-1 |
+
+### I1-1 — C2 keeps a stale `high` and its default tick on an unread album photo even when this scan's match proposes a rival frame it did read
+- Trigger: a person scans while Immich fails on and off, so burst frame B is unread and its twin A is proposed `high`, ticked by default and never touched; they rescan, A is unread and B is read, the matcher proposes B → the row is A, `high`, ticked, and Apply replaces the photo with a frame the matcher would rate `low` had it read both.
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified (traced)
+- Evidence: scan_job.py C2 branch sets the earlier confidence before comparing with the match's own proposal; `_carried_tick` ticks a `high` default; matching.py rates rivals within AMBIGUITY_MARGIN `low`.
+- Decision: Fix now (D3, floor F3). Fix: when the tick was not the person's and the new match proposes another asset, carry A as `low`, unticked, B first among the alternatives (plan D3 C2 amended; orchestrator default, owner to confirm).
+- Outcome: open

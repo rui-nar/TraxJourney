@@ -127,7 +127,11 @@ the earlier review.
     judge A this time, so the last judgement that could stands. This is what
     ends loss 1. The tick follows "whose tick it is" below, like C3: the
     earlier `selected` when it was the person's, else the default for the
-    carried confidence (review R3-2).
+    carried confidence (review R3-2). One exception: when the tick was not
+    the person's and the new match proposes a different asset B it did
+    read, the earlier confidence was made without B and no longer stands, so
+    A is carried as `low` and unticked, B first among the alternatives
+    (integrated review I1-1; orchestrator default, owner to confirm).
   - **C3, the same match.** If the earlier row is not chosen and the new
     match proposes the same A, the new row keeps the person's tick, so an
     untick or a tick survives. Its score and confidence are the new scan's.
@@ -300,7 +304,9 @@ delivery does not wait on it.
        carried. Neither is a pick whose pair was rejected on a later scan.
      - **C2:** an earlier proposal whose asset is unread in the new scan is
        carried, with its earlier tick. This is the #657 scenario: the new row
-       would otherwise be "No match".
+       would otherwise be "No match". When the tick was the matcher's and the new
+       match proposes a rival B it read, A is carried `low` and unticked with
+       B among the alternatives (I1-1).
      - **C1 after a rejection:** the person rejects A′, picks B with "Choose
        another" on that row, and rescans; the matcher finds nothing but A′.
        The new row is B, `proposed`, `chosen`, not "You turned this one
