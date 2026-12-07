@@ -128,16 +128,23 @@ receive no token.
    removed once nothing uses them. *Rules out* passing `ApiClient` into every
    widget: the shared view would then send a signed-in viewer's token to share
    links.
-6. **A guard test keeps it that way.** A test reads every file under
-   `flutter_client/lib/` and fails when a file outside `lib/src/api/`:
-   - contains `'Bearer `;
-   - reads `tokenForUpload` (the JWT-expiry read in `auth/auth_notifier.dart`
-     is allowed);
-   - or calls `http.get`, `http.post` or `MultipartRequest(...).send()`
-     against our API.
+6. **A guard test keeps it that way.** `tokenForUpload` is renamed `token`,
+   since uploads no longer read it. A test reads every file under
+   `flutter_client/lib/` and fails, naming the file and line, when a file
+   outside `lib/src/api/` does any of these:
+   - contains `Bearer `;
+   - reads `.token` on `ApiClient` or calls `.authorization(`. The
+     allow-list is `auth/auth_notifier.dart` (the JWT-expiry read) and
+     `projects/projects_notifier.dart` (the streaming upload, Decision 3);
+   - calls `http.get(`, `http.post(`, `http.Client(` or `.send()` on a
+     `MultipartRequest`, except at allow-listed file and line pairs, each
+     with a reason. For example, `sync_import_notifier.dart`'s fetch of an
+     external photo URL is allowed, and so is `SharedProjectNotifier`'s
+     token-free `photoBytes`.
 
-   `tokenForUpload` is renamed `token`, since uploads no longer read it.
-   *Rules out* relying on review to catch the next bypass.
+   A source scan cannot tell "our API" from an external host, so it uses
+   an explicit allow-list (ledger R1-3). *Rules out* relying on review to
+   catch the next bypass.
 7. **Behaviour on a non-session 401 is unchanged.** An image or upload that
    gets any other error behaves as today.
 
@@ -208,12 +215,16 @@ to confirm.
     `MultiFrameImageStreamCompleter` whose codec comes from
     `ui.ImmutableBuffer.fromUint8List` and `decode`.
 - **Do:**
-  1. `ApiClient.send(http.BaseRequest request, {Duration timeout =
-     _kRawTimeout}) → Future<http.Response>`, per Decision 2.
+  1. `ApiClient.send(http.BaseRequest request, {Duration? timeout}) →
+     Future<http.Response>`, per Decision 2.
+     - **No default timeout:** null means none, as the migrated sites have
+       today (Decision 7; ledger R1-1).
      - The token is the one current when the request is sent. That same
        token is the `sentToken` passed to the check.
-     - A request to a URL that does not start with `baseUrl` gets no token,
-       and an `assert` fails in debug builds.
+     - A request whose URL has a scheme or host other than `baseUrl`'s gets
+       no token, and an `assert` fails in debug builds. When `baseUrl` is ''
+       (production web), only a URL with no scheme and no host gets the token
+       (ledger R1-3).
   2. `authorization() → ({Map<String, String> headers, String? token})` and
      `checkResponse(int statusCode, Map<String, String> headers, String?
      sentToken)`, per Decision 3. `_checkSessionEnded` becomes a call to
@@ -229,6 +240,12 @@ to confirm.
   5. `ProjectNotifier.photoImage(String url) → ImageProvider` returns
      `ApiImage(api, url)`. `SharedProjectNotifier` overrides it to return
      `NetworkImage(url)`.
+  6. `ProjectNotifier.photoBytes(String url) → Future<Uint8List>`, for the
+     map marker's own gated, cached loader (U4).
+     - `ProjectNotifier` fetches through `api.getRaw` and throws on a
+       non-2xx.
+     - `SharedProjectNotifier` overrides it with a plain `http.get` that
+       sends no `Authorization` header, as the marker does today.
 - **Acceptance:**
   - `api_client_send_test.dart` covers each of these:
     - `send` attaches the current token and replaces a caller's
@@ -236,7 +253,10 @@ to confirm.
     - `send` returns non-2xx responses without throwing;
     - a session-ended 401 fires `onSessionEnded` once;
     - a plain 401, a 404, and a 401 on an older token do not fire it;
-    - a URL outside `baseUrl` gets no token;
+    - a URL outside `baseUrl` gets no token, including an absolute
+      `https://other.host/…` URL when `baseUrl` is '';
+    - without a `timeout`, a slow response still completes (no default
+      timeout);
     - `checkResponse` behaves the same as the built-in check.
   - `api_image_test.dart` covers each of these:
     - the provider loads bytes through a `MockClient`, with the
@@ -244,6 +264,10 @@ to confirm.
     - a session-ended 401 fires `onSessionEnded`;
     - a 404 reaches an `Image`'s `errorBuilder`;
     - two providers with the same URL are equal.
+  - A notifier test shows that `ProjectNotifier.photoBytes` sends the token
+    and that a session-ended 401 on it fires `onSessionEnded`. It also shows
+    that `SharedProjectNotifier.photoBytes` and `photoImage` send no
+    `Authorization` header while `api` holds a token.
   - The existing uploader tests pass.
   - `flutter analyze` is clean, and `flutter test` passes in the container.
 - **Out of scope:** migrating any call site; removing the getters; renaming
@@ -358,8 +382,12 @@ U2, U3 and U4 share no file.
      notifier instead.
      - Each widget keeps its `errorBuilder`, size and fit.
      - Sites without an `errorBuilder` keep none.
-  2. `_MarkerThumbImage` loads its bytes with `api.getRaw`, or uses
-     `photoImage`. It keeps its camera-icon fallback and its `ValueKey`.
+  2. `_MarkerThumbImage` keeps its `ConcurrencyGate`, `BoundedByteCache`,
+     disk `photoThumbCache`, `cacheWidth` bound, camera-icon fallback and
+     `ValueKey` (map_panel.dart's doc comment says why: plain per-marker
+     images crashed the production API). Only its byte fetch changes: it
+     calls U1's `notifier.photoBytes(url)` instead of `http.get` with
+     headers. The shared view's override sends no token (ledger R1-2).
   3. `journal_dialog` and `memory_dialog` stop building the Bearer header
      from `apiToken`.
 - **Acceptance:**
@@ -367,7 +395,10 @@ U2, U3 and U4 share no file.
     thumbnail show each image fetched with the token through a `MockClient`,
     and a session-ended 401 firing `onSessionEnded`.
   - A shared-view test shows `SharedProjectNotifier` images requested with no
-    `Authorization` header.
+    `Authorization` header, **map marker thumbnails included** (ledger R1-2).
+  - A marker-thumbnail test with more than 8 markers and a gated `MockClient`
+    shows at most 8 fetches in flight, and a rebuild makes no new fetches
+    (ledger R1-2).
   - The existing tests in `test/projects/` and `test/share/` pass.
 - **Out of scope:** `photos/`; the upload mixins (U2); removing the notifier
   getters (U5).
@@ -398,9 +429,11 @@ U2, U3 and U4 share no file.
   1. Make the rename and the removals.
   2. Add the guard test per Decision 6. Its message names the file and line.
 - **Acceptance:**
-  - The guard test passes, and it fails on a planted
-    `Image.network(url, headers: {'Authorization': 'Bearer x'})`. Revert the
-    plant after checking.
+  - The guard test passes. It fails on each of these planted lines, one at a
+    time, and each plant is reverted after the check (ledger R1-3):
+    - `Image.network(url, headers: {'Authorization': 'Bearer x'})`;
+    - `Image.network(url, headers: api.authorization().headers)`;
+    - an `http.get(Uri.parse(url))` in a file that is not allow-listed.
   - `flutter analyze` is clean, and the full `flutter test` passes.
 - **Out of scope:** any behaviour change.
 - **Latitude:** none.
