@@ -135,7 +135,7 @@ Delivery note: the iOS association entry (plan U2 Do step 5) was moved to U4 by 
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (cdf6d858 removed it from U2; U4 carries the entry and the expected list, 35cfd775, c906c5fb)
 
 ### U2R1-2 — With FORWARDED_ALLOW_IPS blank, the per-IP reset limit is site-wide
 - Trigger: a deployment leaves FORWARDED_ALLOW_IPS blank → every request has the gateway's IP → 10 reset requests per hour for everyone, silently
@@ -177,4 +177,24 @@ Envelope question: is a web build served from another origin than the API inside
 - Revisit when: the guard fires, or the owner's read-only production query `SELECT count(*) FROM localuser WHERE username <> lower(username) AND username LIKE '%@%.%'` is non-zero
 - Guard: when the exact username lookup finds nothing, a `func.lower(LocalUser.username) == address` lookup logs a warning with the account id only (never the address); nothing is sent
 - Override: —
-- Outcome: open
+- Outcome: guard added (b8ab3df5)
+
+## Integrated round 2 — 2026-12-07, reviewed at b8ab3df5 (the I1-2 guard only)
+
+No findings.
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Session epochs: a stale token gets a session 401; password change and admin reset end other sessions; deletion leaves a tombstone | Opus | S4 | 1 | X3 (scope: tests/conftest.py autouse cache reset) | yes | R2-1, U1R1-1, U1R1-2 |
+| U2 | forgot-password and reset-password, hashed tokens, both e-mails, rate limits, privacy policy | Opus | S4 | 1 | X3 (iOS association entry moved to U4) | yes | R1-7, U2R1-1, U2R1-2, U2R1-3, I1-2 |
+| U3 | Client signs out on a session 401; Settings keeps the new token after a password change | Opus | S5 | 1 | — | yes | R1-5, I1-1 |
+| U4 | "Forgot password?" link, forgot and reset screens, routes, iOS and Android app links | Opus | S5 | 1 | — | yes | R1-6, U2R1-1 |
+| F1 | Guard I1-2: log a reset request that matches a legacy mixed-case login | Sonnet | — | 1 | — | yes | — |
+
+Notes:
+- Per-unit reviews (§5 point 3): U1 (2 rounds, clean after U1R1-1), U2 (1 round; its Fix now was the association test, settled by moving it to U4). U3 and U4 were not reviewed alone; the integrated review covered them.
+- U3 accepted bypass (orchestrator default, owner to confirm): uploads and authenticated image fetches that do not go through `client.dart` do not trigger the mid-session sign-out; a follow-up issue tracks it.
+- origin/main gained four migrations (#681, #701) during delivery; the unreleased `a3c9e1f7b254` was re-parented onto `9be3e89ea3b6` at the merge (b1cbc3af), keeping one head.
+- Checks on the integrated branch: full server suite (container vlo-pytest), `alembic heads` (one head, `b5d2f8a1c937`), `flutter analyze` (clean) and `flutter test` (3125 passed).
