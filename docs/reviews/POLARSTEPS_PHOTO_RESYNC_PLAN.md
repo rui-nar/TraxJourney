@@ -184,15 +184,15 @@ A re-review of round 2's fixes, and the last round the policy allows. The review
 
 Delivered without the stop after the split and without approval stops at the decision tables, as the owner asked on 2026-12-07.
 
-| Unit | Model | Rule | Attempts | Escalated | Verified first time |
-|------|-------|------|----------|-----------|---------------------|
-| U1 — resync route and re-rank | Opus | S4 | 1 | no | yes |
-| U2 — steps listing names the memory | Opus | S4 | 1 | no | yes |
-| U3 — app actions | Sonnet | — | 1 | no | yes |
-| U4 — docs | Sonnet | — | 1 | no | yes |
-| F1 — trip view reflects a re-sync (I1-1, I1-3) | Opus | S2 | 1 | no | yes |
-| F2 — runbook (I1-2) | Sonnet | — | 1 | no | yes |
-| F3 — late reload is safe (I2-1, I2-2) | Opus | S2 | 1 | no | yes |
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Resync route and re-rank on the server | Opus | S4 | 1 | — | yes | U1R1-1, U1R1-2 |
+| U2 | The steps listing names the memory of a step | Opus | S4 | 1 | — | yes | — |
+| U3 | The two actions on the import screen | Sonnet | — | 1 | — | yes | I1-1, I1-3 |
+| U4 | Runbook and plans index | Sonnet | — | 1 | — | yes | I1-2 |
+| F1 | The trip view reflects a re-sync (I1-1, I1-3) | Opus | S2 | 1 | — | yes | I2-1, I2-2, I2-3 |
+| F2 | The runbook on a download that keeps failing (I1-2) | Sonnet | — | 1 | — | yes | — |
+| F3 | The late reload is safe (I2-1, I2-2) | Opus | not clear (§2 default) | 1 | — | yes | I3-1 |
 
 Checks on the integrated branch: the server suite (9,022 passed in 7 shards; the one failure, the plans-index test, ran on a copy taken before U4 and passes since), `flutter analyze` and the whole Flutter suite. There is no new migration.
 
