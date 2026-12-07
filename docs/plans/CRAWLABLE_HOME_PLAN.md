@@ -104,7 +104,10 @@ readable HTML.
 6. **Only the marketing and legal pages are ever indexable; everything else
    says noindex.** One middleware sets `X-Robots-Tag: noindex, nofollow` on
    every response, with one exception: when `SITE_INDEXABLE` is on, the
-   paths in the site registry (Decision 8) are left without the header. The
+   paths `site.indexable_paths()` returns are left without the header —
+   `/privacy` and `/terms`, the marketing pages when `MARKETING_SITE` is on,
+   and the two images those pages show a search engine (`/favicon.png` and
+   `/icons/Icon-512.png`). The
    app shell, the JSON API, files of the web build, `/docs`, `/redoc`,
    `/scalar`, `/openapi.json`, `/.well-known/*`, `/delete-account`,
    robots.txt and the sitemap itself are all noindex on every server. This
@@ -250,8 +253,9 @@ REVIEW.md defaults apply, with these additions:
      - `public_origin()`: `FRONTEND_ORIGIN` without a trailing slash, default
        `http://localhost:5500`;
      - `sitemap_served()`: both settings on;
-     - `indexable_paths() -> frozenset[str]`: `/privacy` and `/terms`, plus
-       the registry's pages when `marketing_enabled()`;
+     - `indexable_paths() -> frozenset[str]`: `/privacy`, `/terms`,
+       `/favicon.png` and `/icons/Icon-512.png`, plus the registry's pages
+       when `marketing_enabled()`;
      - `PAGES`: an ordered registry of `(path, changefreq)` for the marketing
        pages, starting with `/`; `sitemap_paths()` returns the registry plus
        `/privacy` and `/terms`;
@@ -302,7 +306,8 @@ REVIEW.md defaults apply, with these additions:
   - `MARKETING_SITE=1` only: `/` is HTML containing an `<h1>`, not the
     shell, with the CSP, `noindex, nofollow` and no-cache; HEAD answers 200;
     sitemap 404;
-  - both on: `/`, `/privacy` and `/terms` have no `X-Robots-Tag`; every other
+  - both on: `/`, `/privacy`, `/terms`, `/favicon.png` and
+    `/icons/Icon-512.png` have no `X-Robots-Tag`; every other
     response does — the shell (`/login`, `/share/abc`), `/delete-account`,
     `/docs`, `/openapi.json`, a JSON API response (`/api/version`), an API
     404, a real file (`/main.dart.js`), `/robots.txt` and `/sitemap.xml`;

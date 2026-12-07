@@ -106,3 +106,43 @@ shows the app's own `/`, as today).
 - Guard: —
 - Override: —
 - Outcome: never happened (the R2-1 rewrite of U1 restated the Goal)
+
+## Round 3 — 2026-12-08, reviewed at e18c2ae6 (the round 2 fixes)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+Both decisions follow directly from the table; no triager run. No Fix now
+decision: the plan review stops here (§6).
+
+Envelope question, answered by the orchestrator (owner to confirm): the two
+images the indexable pages show a search engine, `/favicon.png` and
+`/icons/Icon-512.png`, are exempt from noindex on an indexable server, so the
+result's icon is not withheld. Written into Decision 6 and U1.
+
+### R3-1 — Decision 6 named "the site registry" where U1 uses `indexable_paths()`
+- Trigger: the U1 implementer builds the middleware from Decision 6's wording on a server with only `SITE_INDEXABLE` → the shell at `/` loses the header and the acceptance case fails
+- Scores: trigger=plausible, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: U1 escalates on the two texts
+- Guard: —
+- Override: —
+- Outcome: never happened (the envelope answer above rewrote the sentence to name `indexable_paths()`)
+
+### R3-2 — "Every response" does not hold for unhandled-exception 500s
+- Trigger: none — a crawler would have to index a 500
+- Scores: trigger=theoretical, impact=cosmetic, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: never happened
+
+## Delivery
+
+Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Site plumbing: settings, layout, `/`, robots.txt, sitemap.xml | Sonnet | — | | | | |
+| U3 | Client: the `/start` route | Sonnet | — | | | | |
+| U2 | The home page: content and design | Opus | S1 | | | | |
+| U4 | Operator documentation | Sonnet | — | | | | |
