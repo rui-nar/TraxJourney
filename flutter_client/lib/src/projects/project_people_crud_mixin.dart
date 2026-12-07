@@ -161,16 +161,13 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     Uint8List bytes,
     String filename,
   ) async {
-    final token = api.tokenForUpload;
     final ref = projectRef;
-    if (token == null || ref == null) return false;
+    if (!api.isAuthenticated || ref == null) return false;
     final uri = Uri.parse('${api.baseUrl}/api/people/$personId/avatar');
     final request = http.MultipartRequest('POST', uri)
-      ..headers['Authorization'] = 'Bearer $token'
       ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
     try {
-      final streamed = await request.send();
-      final res = await http.Response.fromStream(streamed);
+      final res = await api.send(request);
       if (res.statusCode >= 200 && res.statusCode < 300) {
         await reloadDetailsOnly(ref);
         return true;

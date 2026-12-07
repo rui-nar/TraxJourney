@@ -80,7 +80,6 @@ class GpxImportDialog extends StatefulWidget {
   const GpxImportDialog({
     super.key,
     required this.projectRef,
-    this.httpClient,
     this.tripStart,
     this.tripEnd,
     this.initialFile,
@@ -91,12 +90,6 @@ class GpxImportDialog extends StatefulWidget {
   /// A file already in hand (one opened from another app, issue #368): the
   /// dialog skips the pick step and inspects it straight away.
   final ({String name, Uint8List bytes})? initialFile;
-
-  /// Injectable so tests can supply one backed by a MockClient — mirrors
-  /// ApiClient's own constructor-injection pattern. `http.MultipartRequest`'s
-  /// own `.send()` always spins up a fresh, un-mockable client, so this dialog
-  /// routes through [httpClient] explicitly instead.
-  final http.Client? httpClient;
 
   /// The trip's own dates, as `YYYY-MM-DD`. Used to aim the date picker at the
   /// trip rather than at today, and to warn when a chosen date falls outside it
@@ -111,8 +104,6 @@ class GpxImportDialog extends StatefulWidget {
 enum _Stage { pick, reading, choose, review, submitting }
 
 class _GpxImportDialogState extends State<GpxImportDialog> {
-  late final http.Client _client = widget.httpClient ?? http.Client();
-
   _Stage _stage = _Stage.pick;
   Uint8List? _fileBytes;
   String? _fileName;
@@ -357,15 +348,12 @@ class _GpxImportDialogState extends State<GpxImportDialog> {
     final bytes = _fileBytes;
     if (bytes == null) return null;
     try {
-      final token = api.tokenForUpload;
       final request = http.MultipartRequest(
           'POST', Uri.parse('${api.baseUrl}${widget.projectRef.path(path)}'))
         ..fields.addAll(fields)
         ..files.add(http.MultipartFile.fromBytes('file', bytes,
             filename: _fileName ?? 'track.gpx'));
-      if (token != null) request.headers['Authorization'] = 'Bearer $token';
-      final streamed = await _client.send(request);
-      return await http.Response.fromStream(streamed);
+      return await api.send(request);
     } catch (e) {
       if (mounted) {
         setState(() {

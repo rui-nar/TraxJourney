@@ -231,15 +231,12 @@ mixin ProjectJournalCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     Uint8List bytes,
     String filename,
   ) async {
-    final token = api.tokenForUpload;
-    if (token == null) return null;
+    if (!api.isAuthenticated) return null;
     final uri = Uri.parse('${api.baseUrl}/api/journal/$journalId/photos');
     final request = http.MultipartRequest('POST', uri)
-      ..headers['Authorization'] = 'Bearer $token'
       ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
     try {
-      final streamed = await request.send();
-      final res = await http.Response.fromStream(streamed);
+      final res = await api.send(request);
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final match = RegExp(r'"uuid"\s*:\s*"([^"]+)"').firstMatch(res.body);
         return match?.group(1);
