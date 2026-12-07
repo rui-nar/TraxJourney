@@ -81,6 +81,19 @@ For E2, record which pair of platforms was used in the notes.
 | C9 | "Open in TraxJourney" for a `.gpx` from Mail and Files (declared in `Info.plist` and `AndroidManifest.xml`, never verified; moved from #559) | n/a | n/a | | |
 | C10 | "Update required" opens the store: on val, set `MIN_CLIENT_VERSION` above the build, reopen the app, tap "Get the update"; Play opens on the app's listing, the App Store on the app's page (not a search: `kAppStoreId` is set). Set it back to `0.0.0` (#634) | n/a | n/a | | |
 
+## Home page
+
+Run on the deployed production web client. Web only: the home page is a server-rendered page, so the app platforms are not part of this table.
+
+| Id | Check | Web Chrome | Web Safari/Firefox | Android | iOS |
+|---|---|---|---|---|---|
+| H1 | Signed out: `/` shows the home page, with the Start free and Log in buttons working | | | n/a | n/a |
+| H2 | Signed in: opening `/` lands in the app, on the trip last opened (a stale or expired session ends at the login screen) | | | n/a | n/a |
+| H3 | On a phone (browser, narrow window): no sideways scroll, text readable, buttons reachable | | | n/a | n/a |
+| H4 | Dark mode (system setting): the page follows it and stays readable | | | n/a | n/a |
+| H5 | JavaScript disabled: the page is complete (title, text, links); no request leaves traxjourney.com and no cookie is set | | | n/a | n/a |
+| H6 | `curl -sI` on `/` has no `X-Robots-Tag`; on `/login` it says `noindex, nofollow` (see [DEPLOYMENT_VPS.md](DEPLOYMENT_VPS.md)) | | n/a | n/a | n/a |
+
 ## Notes
 
 <!-- One line per note: `A4 (iOS): ...` -->
