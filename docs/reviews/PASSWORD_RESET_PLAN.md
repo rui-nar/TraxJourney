@@ -119,3 +119,38 @@ Envelope question (to the owner, not triaged):
 ## U1 round 2 — 2026-12-06, reviewed at 6c066349 (U1 fix only)
 
 No findings.
+
+## U2 round 1 — 2026-12-07, reviewed at dc50a2e2 (unit U2, before integration)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+
+Envelope question: is a deployment with FORWARDED_ALLOW_IPS unset inside the envelope? Orchestrator default, owner to confirm: no — server config is trusted (E3); setting it is an operator precondition of the reset rate limit (production sets it, docs/DEPLOYMENT_VPS.md).
+
+Delivery note: the iOS association entry (plan U2 Do step 5) was moved to U4 by the orchestrator, as commit 049a8555, because tests/test_apple_app_site_association.py requires the iOS paths to equal the Android manifest's, which U4 changes.
+
+### U2R1-1 — U2's association test stayed behind when the entry moved to U4
+- Trigger: the suite runs on feat/693-u2 → test_the_association_file_lists_reset_password fails
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7) — move the test to U4 with the entry
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### U2R1-2 — With FORWARDED_ALLOW_IPS blank, the per-IP reset limit is site-wide
+- Trigger: a deployment leaves FORWARDED_ALLOW_IPS blank → every request has the gateway's IP → 10 reset requests per hour for everyone, silently
+- Scores: trigger=plausible, impact=wrong-visible, detect=logged, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D1) — outside the envelope under the orchestrator's default above; if the owner overturns it, Defer (D10) with a docs note in .env.example and DEPLOYMENT_VPS.md
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: rejected
+
+### U2R1-3 — A new password over 72 bytes gets a 500 (bcrypt 5 rejects it)
+- Trigger: a user submits a passphrase over 72 bytes on reset (or register, or change-password) → bcrypt raises → 500, the token survives, every retry fails the same
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: a bcrypt ValueError (a 500 on register, change-password or reset-password) appears in the logs or a user reports it, or password rules (plan Decision 8) are taken up — then one 72-byte UTF-8 bound returning 422, shared by all three endpoints
+- Guard: —
+- Override: —
+- Outcome: open
