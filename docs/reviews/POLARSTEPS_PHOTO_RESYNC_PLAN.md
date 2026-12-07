@@ -67,3 +67,16 @@ Envelope questions (answered by the orchestrator as defaults, for the owner to c
 - Guard: —
 - Override: —
 - Outcome: fixed (plan U3 step 4: reload and photo polling, as the import does)
+
+## Round 2 — 2026-12-07, reviewed at f4ae1e95 (diff from 0e70c965)
+
+The reviewer confirmed the round 1 fixes hold against the code. No Fix now decision; the plan review stops here.
+
+### R2-1 — The 402 refusal for replace does not say it applies only when quotas are enforced, and no test pins it
+- Trigger: the U1 implementer builds the check from `storage_used` + `limits_for_user`, not `ensure_storage_quota`; on a deployment with billing on and quota enforcement off, an owner over their limit gets a 402 from "Replace all photos…" although no download would be declined
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified (triager)
+- Decision: Defer (D10)
+- Revisit when: the U1 diff checks the storage limit without going through `ensure_storage_quota` / `quotas_enforced()`, or raises a hand-written 402 without the `quota_exceeded` body; or an owner reports a 402 from "Replace all photos…" where `BILLING_ENFORCE_QUOTAS` is off. The orchestrator checks the first two on the U1 diff.
+- Guard: —
+- Override: —
+- Outcome: open
