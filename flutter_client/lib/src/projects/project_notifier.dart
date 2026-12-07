@@ -3088,9 +3088,13 @@ class ProjectNotifier extends ChangeNotifier
         if (id == null) continue;
         final fresh = freshById[id];
         if (fresh == null) continue;
-        final oldCount = (mem['photos'] as List?)?.length ?? 0;
-        final newCount = ((fresh['memory'] as Map?)?['photos'] as List?)?.length ?? 0;
-        if (newCount != oldCount) {
+        // The ordered uuids, not the count: a re-sync can re-rank a memory's
+        // photos without adding or removing one (#565), and the UI renders
+        // from this list in this order.
+        final oldPhotos = (mem['photos'] as List?) ?? const [];
+        final newPhotos =
+            ((fresh['memory'] as Map?)?['photos'] as List?) ?? const [];
+        if (!listEquals<Object?>(oldPhotos, newPhotos)) {
           items[i] = fresh;
           changed = true;
         }

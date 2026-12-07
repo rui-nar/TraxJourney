@@ -2,6 +2,7 @@
 /// U3): what the notifier sends, and what the import screen offers and asks.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,9 @@ final List<http.Request> _sent = [];
 int _prepareStatus = 200;
 Object _prepareBody = {'ok': true};
 
+/// When set, the prepare call waits for it — a re-sync still in flight.
+Future<void>? _prepareHold;
+
 http.Response _json(int status, Object body) => http.Response(
     jsonEncode(body), status,
     headers: {'content-type': 'application/json'});
@@ -34,6 +38,7 @@ ApiClient _client() => ApiClient(
     httpClient: MockClient((req) async {
       _sent.add(req);
       if (req.url.path.endsWith('/photos/resync')) {
+        await _prepareHold;
         return _json(_prepareStatus, _prepareBody);
       }
       if (req.url.path.endsWith('/photos/from-url')) return _json(202, {});
@@ -97,6 +102,7 @@ void main() {
     _sent.clear();
     _prepareStatus = 200;
     _prepareBody = {'ok': true};
+    _prepareHold = null;
   });
 
   group('notifier', () {
@@ -336,6 +342,29 @@ void main() {
 
       expect(_body(_posts('/photos/resync').single),
           {'mode': 'replace', 'photo_count': 3});
+      expect(project.loaded, hasLength(1));
+      expect(project.polled, hasLength(1));
+    });
+
+    testWidgets('leaving the screen mid-run still reloads and polls the trip',
+        (tester) async {
+      // A replace deletes the memory's photos first: without the reload the
+      // trip view keeps showing them, as 404 thumbnails.
+      final hold = Completer<void>();
+      _prepareHold = hold.future;
+      await pump(tester, steps: [_step()]);
+      await openMenu(tester);
+      await tester.tap(find.text('Re-sync photos'));
+      await tester.pump();
+      expect(_posts('/photos/resync'), hasLength(1));
+
+      // Back: the screen goes, the app-wide notifiers stay.
+      await tester.pumpWidget(const SizedBox());
+      hold.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(_posts('/photos/from-url'), hasLength(3));
       expect(project.loaded, hasLength(1));
       expect(project.polled, hasLength(1));
     });
