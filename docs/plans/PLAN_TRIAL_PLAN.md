@@ -108,7 +108,9 @@ paths.
    and videos are not touched: deleting is how an account gets back inside
    its plan. The refusal reuses the existing resources (`projects`,
    `storage`, `trip_days`) with `needed = used`, so the upgrade sheet
-   recommends the plan that covers what the account already holds.
+   recommends the plan that covers what the account already holds. Each
+   reason has its own wording (trips, storage, the length of this trip); none
+   tells the user to remove trips when trips are not the reason.
    The rule applies to every over-plan account, whatever put it there (trial
    ended, subscription ended, downgrade): one rule, not one per cause.
    *Rules out:* a read-only flag set when the trial ends (a second source of
@@ -122,9 +124,19 @@ paths.
    - `trial_grants_plan`: true when the plan in force comes from the trial and
      not from a subscription or an override;
    - `trial_ended_at`: unix seconds of a trial that is over, else `0`;
-   - `over_plan`: true when quotas are enforced and Decision 6's account-level
-     test holds (trips or storage). With quotas off it is false, so the client
-     never announces a pause that does not happen.
+   - `over_plan_reasons`: the list of reasons Decision 6 would refuse for,
+     out of `"projects"`, `"storage"` and `"trip_days"` (the last when at
+     least one owned trip is longer than the plan allows). Empty when quotas
+     are not enforced, so the client never announces a pause that does not
+     happen;
+   - `over_plan`: true when that list is not empty;
+   - `subscribed_plan`: the plan the account pays for through a live
+     subscription, `"free"` when there is none. During a trial it can be
+     weaker than `plan`; it is what the plan page treats as the current
+     subscription.
+
+   One rule computes the reasons, `over_plan.reasons` (U1), and the refusal
+   (U3), `/me` (U4) and the e-mail (U5) all call it.
 
    The 402 body gains `on_trial` (true when the refused account's plan comes
    from a trial). `plan` and `status` keep their meaning: during a trial with
@@ -139,7 +151,9 @@ paths.
    - By e-mail: one message three days before the end and one at the end,
      sent by an hourly job, at most once each, skipped when the account pays
      for a plan at least as strong as the trial's. English, like every other
-     e-mail.
+     e-mail. The "ended" message says adding is paused only when
+     `over_plan.reasons` is not empty for the plan in force after the trial,
+     which also means only when quotas are enforced.
    The wording never says "free trial" next to a price and never implies a
    charge, because nothing converts by itself.
 
@@ -163,6 +177,12 @@ REVIEW.md defaults apply, with these additions:
   plan, not the dates.
 - **The notice job runs in the one API process (E1).** Two processes sending
   the same notice is outside the envelope.
+- **Trial e-mails go to the account's address whether or not it was
+  verified,** like the other account e-mails. (Reviewer's envelope question,
+  answered by the orchestrator; owner to confirm.)
+- **Either enforcement mode may be live when the first trials end.** Whether
+  production enforces quotas is the owner's setting and not visible from the
+  repository, so nothing in the plan may assume one mode.
 - **Quotas off (`BILLING_ENFORCE_QUOTAS` unset):** a trial is granted and
   shown but nothing is refused, before or after it. That is the existing
   "measured, not enforced" mode and is not a defect.
@@ -173,7 +193,7 @@ REVIEW.md defaults apply, with these additions:
   `b5d2f8a1c937`. Downgrade drops it. No existing row changes.
 - **Stored data:** none changed. Account deletion deletes the account's
   grants.
-- **API contract (E5):** `BillingMeOut` gains four fields and the 402 body
+- **API contract (E5):** `BillingMeOut` gains six fields and the 402 body
   one; all additive, and a client that ignores them still works: it shows the
   trial's plan name as the current plan and offers checkout. No mobile build
   is in the stores yet.
@@ -214,6 +234,7 @@ REVIEW.md defaults apply, with these additions:
   - `models/billing.py` (new `PlanGrant` model only);
   - one new migration in `alembic/versions/`;
   - `src/billing/grants.py` (new);
+  - `src/billing/over_plan.py` (new, `reasons` only);
   - `src/billing/entitlements.py`;
   - `src/exceptions/errors.py` (`QuotaExceeded` only);
   - `api/router.py` (`_quota_handler` only);
@@ -255,9 +276,20 @@ REVIEW.md defaults apply, with these additions:
      stale `resource` comment (it also carries `videos` and `video_height`).
      Make every `ensure_*` in `entitlements.py` pass `on_trial` from
      `plan_state`. `_quota_handler` adds `"on_trial"` to the 402 body.
-  6. Delete the account's `PlanGrant` rows in `delete_user_and_data`, next to
+  6. In `src/billing/over_plan.py`, add
+     `reasons(sess, owner_id, project_id=None, plan=None, now=None) ->
+     list[Reason]` where `Reason` is a small frozen dataclass
+     (`resource`, `limit`, `used`). It returns, in this order: `projects`
+     when the owner owns more trips than the plan allows; `storage` when it
+     stores more bytes; `trip_days` when the trip `project_id` is longer than
+     the plan allows or, with no `project_id`, when any owned trip is (then
+     `used` is the longest one's length). A value exactly on a limit is
+     inside the plan. `plan` defaults to the plan in force. It does **not**
+     look at `quotas_enforced()`: callers decide that. Reuse `project_count`,
+     `storage_used`, `trip_days_used`.
+  7. Delete the account's `PlanGrant` rows in `delete_user_and_data`, next to
      `StoreSubscription`.
-  7. Add `TRIAL_PLAN` and `TRIAL_DAYS` to `.env.example` in the billing block,
+  8. Add `TRIAL_PLAN` and `TRIAL_DAYS` to `.env.example` in the billing block,
      commented like their neighbours.
 - **Acceptance:** `tests/test_plan_grants.py` covers:
   - no grant ⇒ plan unchanged in every existing case;
@@ -269,13 +301,17 @@ REVIEW.md defaults apply, with these additions:
   - billing off ⇒ top plan with a grant row present;
   - `trial_config` for unset, `0`, negative, non-numeric, `free`, unknown plan;
   - a second trial row for the same account violates the constraint;
-  - a 402 from `ensure_project_quota` carries `on_trial`.
+  - a 402 from `ensure_project_quota` carries `on_trial`;
+  - `over_plan.reasons`: inside the plan, exactly on each limit, over each
+    limit alone and over all three (order), with and without `project_id`,
+    with an explicit `plan`.
   Commands: `uv run python -m pytest tests/test_plan_grants.py
   tests/test_alembic_migrations.py tests/test_account_deletion_owned_tables.py
   tests/test_env_example.py tests/test_billing_plans.py
   tests/test_quota_enforcement.py -q`, and `uv run python -m pytest
   --collect-only -q` on the whole suite.
-- **Out of scope:** creating grants at sign-up (U2); the over-plan check (U3);
+- **Out of scope:** creating grants at sign-up (U2); refusing anything with
+  `over_plan.reasons` (U3);
   `/me` (U4); changing how the admin override wins.
 - **Latitude:** local design.
 - **Escalate if:** a file outside Scope is needed; `alembic heads` shows more
@@ -334,7 +370,7 @@ REVIEW.md defaults apply, with these additions:
 - **Goal:** Every route that creates trip or account data refuses with 402
   when the owner is over the plan, and nothing else changes.
 - **Scope:**
-  - `src/billing/over_plan.py` (new);
+  - `src/billing/over_plan.py` (add `ensure_can_add` only);
   - `api/memories.py`, `api/journal.py`, `api/activities.py`, `api/strava.py`,
     `api/segments.py`, `api/people.py`, `api/encounters.py`,
     `api/project_transfer.py` — only the create handlers listed below;
@@ -348,18 +384,23 @@ REVIEW.md defaults apply, with these additions:
   - `project_count`, `storage_used`, `trip_days_used`, `plan_state` and
     `limits_for` already exist; import them, do not copy them.
 - **Do:**
-  1. `over_plan.reasons(sess, owner_id, project_id=None, now=None) ->
-     list[QuotaExceeded]`-style data (resource, limit, used) for trips,
-     storage and, with `project_id`, that trip's length; empty when inside
-     the plan. A value exactly on the limit is inside the plan.
-  2. `over_plan.ensure_can_add(sess, owner_id, project_id=None, now=None)`:
+  1. `over_plan.ensure_can_add(sess, owner_id, project_id=None, now=None)`:
      returns at once when quotas are not enforced; otherwise raises
-     `QuotaExceeded` for the first reason (order: trips, storage, trip
-     length) with `needed = used`, `on_trial` from `plan_state`, and a
-     message of the form: "This account holds more than your plan includes
-     (<used> trips, the plan covers <limit>). Everything you have stays
-     available. To add more, choose a plan or remove some trips."
-  3. Call it, before any write and before any background task is queued, in:
+     `QuotaExceeded` for the first of U1's `reasons(...)` with
+     `needed = used`, `on_trial` from `plan_state`, and one message per
+     resource:
+     - `projects`: "This account has <used> trips and your plan covers
+       <limit>. Everything you have stays available. To add more, choose a
+       plan or remove some trips.";
+     - `storage`: "This account stores more photos than your plan covers.
+       Everything you have stays available. To add more, choose a plan or
+       remove some photos.";
+     - `trip_days`: "This trip is <used> days long and your plan covers
+       <limit>. Everything in it stays available. To add to it, choose a
+       plan.".
+     Without a `project_id` only the account-level reasons apply (do not
+     refuse a person because some other trip is long).
+  2. Call it, before any write and before any background task is queued, in:
      - `POST /api/memories/` (not on the early returns that adopt an existing
        memory), `POST /api/memories/{id}/photos`,
        `POST /api/memories/{id}/photos/from-url`,
@@ -376,11 +417,11 @@ REVIEW.md defaults apply, with these additions:
      - `POST /api/projects/import` and `/import-zip` when they replace an
        existing trip (a new trip is already refused by
        `ensure_project_quota`).
-  4. Leave alone: every PUT, PATCH and DELETE; comments and likes; groups;
+  3. Leave alone: every PUT, PATCH and DELETE; comments and likes; groups;
      activity split; photo replace; the Immich upgrade job; posters, videos,
      shares, invites.
 - **Acceptance:** `tests/test_over_plan.py`, with billing and enforcement on:
-  - one parametrised test per route in step 3: an owner over the trip limit
+  - one parametrised test per route in step 2: an owner over the trip limit
     gets 402 with `code == "quota_exceeded"` and `needed == used`, and no row
     or file was written;
   - the same routes succeed for an owner exactly on every limit;
@@ -390,7 +431,9 @@ REVIEW.md defaults apply, with these additions:
     create succeeds;
   - enforcement off: nothing is refused;
   - storage over the limit refuses a text-only memory;
-  - a trip longer than the plan refuses an activity inside its dates.
+  - a trip longer than the plan refuses an activity inside its dates, with
+    the trip-length message, while a person can still be added;
+  - each of the three messages names the right numbers.
   Commands: `uv run python -m pytest tests/test_over_plan.py
   tests/test_quota_enforcement.py tests/test_trip_days_quota.py
   tests/test_import_trip_days_quota.py tests/test_usage_accounting.py -q`.
@@ -402,13 +445,17 @@ REVIEW.md defaults apply, with these additions:
   to know the trip's owner before it writes; an existing test encodes the old
   "over-plan accounts may add" behaviour (report it, do not bend it).
 - **Depends on:** U1.
+- **Known gap (R1-4, deferred):** the client offers the upgrade sheet only
+  for some of these routes; the others show the server's message as an error.
+  #716 gives every refusal the upgrade sheet.
 
 #### U4 — `/me` and the admin view report the trial
 
 - **Goal:** The API reports a running trial, an ended one and the over-plan
   state; the admin view shows the same plan `plan_for` computes.
 - **Scope:** `api/billing.py` (`BillingMeOut` and the function that fills
-  it); `api/admin.py` (`_billing_fields` and its response model);
+  it); `api/admin.py` (`_billing_fields`, its response model, and its two
+  callers `stats` and `search_users`, for the grants query only);
   `tests/test_billing_trial_api.py` (new); `tests/test_billing_api.py` and
   `tests/test_billing_me_in_force.py`, only if a shape assertion breaks.
 - **Context:**
@@ -420,27 +467,31 @@ REVIEW.md defaults apply, with these additions:
     confirm they pick the new fields up without being edited.
 - **Do:**
   1. Add `trial: TrialOut | None = None`, `trial_grants_plan: bool = False`,
-     `trial_ended_at: float = 0.0`, `over_plan: bool = False` to
+     `trial_ended_at: float = 0.0`, `over_plan: bool = False`,
+     `over_plan_reasons: list[str] = []`, `subscribed_plan: str = "free"` to
      `BillingMeOut`, each with a description.
   2. Fill them: `trial` while the trial row is live; `trial_grants_plan` from
      `plan_state`; `trial_ended_at` when the row exists and has ended;
-     `over_plan` true only when quotas are enforced and the account-level
-     test (trips or storage) holds. U3 may not be integrated when this unit
-     runs: compute `over_plan` here from `project_count`, `storage_used` and
-     `limits_for`, with a comment naming `over_plan.reasons` as the rule it
-     must agree with.
+     `over_plan_reasons` from U1's `over_plan.reasons(sess, user_info_id)`
+     (resources only) when quotas are enforced, else empty; `over_plan` from
+     that list; `subscribed_plan` from the governing store row through
+     `plan_from_subscription`, `"free"` when no row grants a plan.
   3. `_billing_fields`: resolve the plan with the same rule as `plan_state`
      (pass the grants in; keep it free of extra queries per user beyond one
      grants query for the page), add `trial_ends_at`.
 - **Acceptance:** `tests/test_billing_trial_api.py`:
-  - no trial ⇒ the four fields at their defaults and every existing key
+  - no trial ⇒ the six fields at their defaults and every existing key
     unchanged;
   - live trial ⇒ `plan == "tier_2"`, `status == "none"`, `trial.ends_at`
     set, `trial_grants_plan` true;
   - trial plus a stronger subscription ⇒ `trial_grants_plan` false;
   - ended trial with 3 trips ⇒ `plan == "free"`, `trial is None`,
-    `trial_ended_at > 0`, `over_plan` true with enforcement on and false
+    `trial_ended_at > 0`, `over_plan` true and
+    `over_plan_reasons == ["projects"]` with enforcement on, false and empty
     with it off;
+  - ended trial with one 60-day trip ⇒ `over_plan_reasons == ["trip_days"]`;
+  - Tier 1 subscription during a Tier 2 trial ⇒ `plan == "tier_2"`,
+    `subscribed_plan == "tier_1"`;
   - billing off ⇒ defaults;
   - admin search and stats show the trial plan and `trial_ends_at`.
   Command: `uv run python -m pytest tests/test_billing_trial_api.py
@@ -470,7 +521,11 @@ REVIEW.md defaults apply, with these additions:
     tests as `tests/test_email_verification.py:46–60` does.
 - **Do:**
   1. `sweep_trial_notices(now=None) -> int`: no-op when billing is off or
-     trials are off. For each trial row with `reminder_sent_at == 0` and
+     trials are off. When billing is on and trials are off, first count the
+     trial rows with `ends_at > now - 7 days` that still miss a stamp; if
+     there are any, log one WARNING per sweep ("trials disabled; N running or
+     recently ended trials will get no notice") — the guard for R1-5. For
+     each trial row with `reminder_sent_at == 0` and
      `ends_at - 3 days <= now < ends_at`: stamp `reminder_sent_at`, commit,
      then send "ending". For each with `ended_notice_sent_at == 0` and
      `now >= ends_at`: stamp, commit, then send "ended". Stamp first, so a
@@ -485,10 +540,16 @@ REVIEW.md defaults apply, with these additions:
   6. Templates state the plan name, the end date (UTC, written out), that
      nothing is charged, that everything stays available, and link to
      `/settings/plan` on `FRONTEND_ORIGIN`. The "ended" message says adding
-     is paused only if the account holds more than Free allows.
+     is paused only when `quotas_enforced()` and U1's
+     `over_plan.reasons(sess, user_info_id)` is not empty for the plan in
+     force after the trial, and it names those reasons (trips, photo
+     storage, trips longer than the plan covers).
 - **Acceptance:** `tests/test_trial_notices.py`: each window boundary; each
   notice sent once across repeated sweeps; skip-but-stamp cases; the stale
-  case; billing off; a mailer that raises for one account does not stop the
+  case; billing off; trials off with a running trial logs the WARNING and sends
+  nothing; the "ended" text with enforcement off, with a Tier 1 subscriber
+  holding 2 trips (no pause sentence), and with a Free account holding one
+  60-day trip (pause sentence naming trip length); a mailer that raises for one account does not stop the
   next; the rendered text contains the plan name and the date and no
   unrendered `{{`.
   Command: `uv run python -m pytest tests/test_trial_notices.py -q`.
@@ -522,30 +583,38 @@ REVIEW.md defaults apply, with these additions:
     `billing_section_test`, `plan_picker_test`, `projects_quota_test`,
     `admin_screen_test`.
 - **Do:**
-  1. Parse `trial`, `trial_grants_plan`, `trial_ended_at`, `over_plan` in the
-     billing status (absent ⇒ defaults, for an older server) and `on_trial`
+  1. Parse `trial`, `trial_grants_plan`, `trial_ended_at`, `over_plan`,
+     `over_plan_reasons`, `subscribed_plan` in the billing status (absent ⇒ defaults, for an older server) and `on_trial`
      in `QuotaError`.
   2. `isPaid` becomes false when `trialGrantsPlan` and `status == 'none'`.
      Check every use listed in the plan's Current state: the label
      "See plans & upgrade", the post-checkout retry loop, and the
      delete-account warning must treat a trial-only account as not paying.
   3. `showUpgradeSheet`: `subscribed` is false when `error.onTrial`.
-  4. `PlanChoices`: when the plan comes from the trial alone, no card is the
-     "current" one for purchase purposes and every paid plan has its buy
-     button (Stripe on web, the store on mobile).
+  4. `PlanChoices`: the "current" card for purchase purposes is
+     `subscribedPlan`, never the trial's plan. With no subscription no card
+     is current and every paid plan has its buy button (Stripe on web, the
+     store on mobile). With a subscription weaker than the running trial
+     (Tier 1 bought during a Tier 2 trial), Tier 1 is the current card and
+     Tier 2 and Tier 3 offer the change — the plan page must never send
+     `change-plan` for the plan the subscription already has (R1-1).
   5. `TrialNotice` widget, two states:
      - running: "<plan> is included until <date>. Nothing is charged when it
        ends." with a "See plans" action;
-     - over plan: "Everything you have stays available. To add more, choose a
-       plan or remove some trips." with the same action.
+     - over plan: "Everything you have stays available. Adding is paused
+       because this account holds more than your plan covers:" followed by
+       one line per entry of `over_plan_reasons` ("more trips than the plan
+       includes", "more photo storage than the plan includes", "a trip longer
+       than the plan covers"), with the same action.
      Shown at the top of the trips screen and of the plan page. No notice
      when neither applies. Dates use the app's existing date formatting.
   6. Admin chip: "<plan> · Trial until <date>" when `trial_ends_at` is in the
      future.
 - **Acceptance:** widget and unit tests for: parsing with and without the new
   fields; `isPaid` in the four combinations of trial and subscription; buy
-  buttons present for all paid plans during a trial; both notices and their
-  absence; the upgrade sheet opened from a 402 with `on_trial`; the admin
+  buttons present for all paid plans during a trial; a Tier 1 subscription
+  during a Tier 2 trial shows Tier 1 as current and a working change to
+  Tier 2; both notices and their absence, the over-plan one for each reason; the upgrade sheet opened from a 402 with `on_trial`; the admin
   chip. Command: the Flutter suite in the test container
   (`flutter test test/billing test/projects test/admin test/settings`), then
   `flutter analyze`.
@@ -594,7 +663,8 @@ REVIEW.md defaults apply, with these additions:
   long trips.
 - After 14 days the account is on Free; every trip, memory and photo is still
   readable, shareable and exportable; creating or importing anything is
-  refused with an explanation and an offer to upgrade; deleting down to the
+  refused with a message that says why and what stays available (the upgrade
+  sheet on every such refusal is #716); deleting down to the
   Free limits, or upgrading, lifts the refusal.
 - A paid plan is never lowered by a trial, before, during or after it.
 - The user is told in the app during the trial and by e-mail before and at
