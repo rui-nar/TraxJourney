@@ -331,17 +331,41 @@ matched by content. What each memory line means:
   memory after the run read it. Each rewrite is committed on its own, and only
   if the memory is unchanged since the read. Re-run to pick it up.
 
-**A flagged memory stays as it is.** Record its memory id and project id in
-the follow-up issue for this release (or its release notes). There is
-currently no in-app way to re-sync one memory's photos from Polarsteps: a
-re-import does not touch it, because the import screen marks its step
-"Already imported", and the server returns an existing memory with that
-step id unchanged. A per-memory "re-sync from Polarsteps" is tracked in
-follow-up issue #565. The only workaround is for the memory's owner to
-delete the memory and import that step again. That loses the whole memory:
-any text edited in the app, its place in the trip if it was moved,
-its comments and likes, and every photo added to it by hand. So it is the
-owner's call, never a default step of this runbook.
+**A flagged memory stays as it is** until its owner acts. Record its memory id
+and project id in the follow-up issue for this release (or its release notes).
+The script never repairs a flagged memory itself. Repair is in the app, on the
+Polarsteps import screen of the memory's trip: a step shown as "Already
+imported" has a menu with two actions. Which one depends on the flag:
+
+- `source download failed`: "Re-sync photos". It adds the step's photos the
+  memory lacks and puts the ones it has back in their Polarsteps order. Nothing
+  is deleted. Anyone who may import into the trip can run it.
+- `no photo matched the source` and `only N/M local photos matched`:
+  "Replace all photos…" only. A re-sync there would not recognise the stored
+  photos, because Polarsteps now serves different files, so it would add the
+  step's photos beside the old copies. "Replace all photos…" deletes every
+  photo of the memory, then downloads the step's photos again. It is offered
+  to the trip's owner only, and asks for confirmation. It refuses, deleting
+  nothing, when the step has no photos or the owner is at their storage limit.
+
+The limits of both actions:
+
+- Photos added by hand keep no rank and stay after the ranked ones on a
+  re-sync. "Replace all photos…" deletes them, and the photos upgraded from
+  Immich, along with the rest.
+- A photo upgraded from Immich before it ever had a hash is not recognised as
+  the Polarsteps original, so a re-sync adds the original beside it. The owner
+  removes whichever they do not want.
+- Downloads run in the background and report nothing back. The app only says
+  how many photos it queued.
+- After "Replace all photos…", a photo Polarsteps can no longer serve, or that
+  our side declines (over 25 MB, refused, or the storage limit reached
+  meanwhile), is gone. If the connection drops mid-way, run the action again.
+- A memory imported before step ids existed has no menu: the app shows its
+  step as "Already imported" and offers nothing. It cannot be repaired in the
+  app. Deleting it and importing the step again is the owner's call alone: it
+  loses the memory's edited text, its place in the trip, its comments and
+  likes, and every photo added by hand.
 
 Re-running is safe. A memory is never partially reordered, so a second run
 over the same Polarsteps data reports every corrected memory as "already in
