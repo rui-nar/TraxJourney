@@ -111,3 +111,35 @@ Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
 ## Round 3 — 2026-12-07, reviewed at 53ce646a (round-2 fixes only)
 
 No findings.
+
+## Integrated round 1 — 2026-12-07, reviewed at bda04371 (feature diff vs origin/main 89e695fa)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+
+Envelope question: Decision 4 gives images getRaw's 60 s timeout, while Decision 7 says non-session errors behave as today. Which governs for full-resolution photos? Orchestrator default, owner to confirm: Decision 7 (consistent with R1-1). The finding still falls to D10 on its scores; the owner may override it to Fix now.
+
+### I1-1 — Full-resolution photos now fail after 60 s where Image.network had no timeout
+- Trigger: a signed-in user on a slow link on Android or iOS opens a full-screen photo that takes more than 60 s to download → getRaw times out, the viewer stays blank, and a reopen restarts from zero
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports a full-screen photo that never loads on a slow or roaming link, or a TimeoutException from fetchApiBytes/ApiImage shows in client logs, or the owner overrides under Decision 7. Then getRaw takes a nullable timeout (null = none, like send), fetchApiBytes passes null, and a test is added
+- Guard: —
+- Override: —
+- Outcome: open
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | ApiClient send, isOwnApiUrl, authorization/checkResponse, ApiImage, uploader headers, notifier photoImage/photoBytes | Opus | S2 | 1 | — | yes | R1-1, R1-3, R1-5, R2-2, R2-3, R2-5, I1-1 |
+| U2 | Uploads and direct requests in projects/ through ApiClient | Sonnet | — | 1 | — | yes | R1-4 |
+| U3 | photos/: Immich requests, thumbnail hashes, album and upgrade images | Sonnet | — | 1 | — | yes | I1-1 |
+| U4 | projects/ image widgets and the map marker thumbnail | Sonnet | — | 1 | — | yes | R1-2, R1-4, I1-1 |
+| U5 | Token getters removed (`rawSessionToken`), guard test | Sonnet | — | 1 | — | yes | R1-3, R2-1, R2-4 |
+
+Notes:
+- No unit failed S4 or S5, so there was no per-unit review (DELIVERY.md §5 point 3).
+- R2-2 was handled inside U1: `fetchApiBytes` strips `baseUrl` before `getRaw`, and its tests use a non-empty baseUrl.
+- R2-4 was handled inside U5: the raw-http allow-list is keyed on file plus line text, not a line number.
+- R1-4 did not occur: neither dialog save-result test needed a behavioural edit.
+- Checks on the integrated branch: `flutter analyze` (clean) and the full `flutter test`; U5's guard test was proven against four planted bypasses.
