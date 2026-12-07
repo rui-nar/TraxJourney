@@ -72,3 +72,34 @@ older-server fallback from the plan: D8 now only disables Selection only on a se
 without `both_scopes`, and D9 also removes `_ConsentFor.plan`. This supersedes the R1-2
 fix and takes R2-1's path away (Selection only cannot be on against such a server once a
 plan has answered). Not reviewed as a plan change; covered by the integrated-diff review.
+
+## Integrated diff, round 1 — 2026-12-07, reviewed at 68e5de5a
+
+### I1-1 — Looking at a selection that cannot be made turns Real-time off for the full trip too
+- Trigger: a user whose map selection has nothing to animate, or lies outside the trip, ticks Real-time on the full trip, taps Selection only, reads the error notice, taps Full trip again and presses Create → Real-time is now unticked and a fit-paced video of the chosen length is created and counted against the monthly quota.
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports Real-time turned off after switching scope, or the next change to `setSelectionOnly`
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-2 — The "not available" notice disappears during a preview's consent when it came from a 503
+- Trigger: a user on an encrypted trip presses Create after the video worker went down since the plan was loaded (503, notice shown above the options), then presses Preview → while consent is asked, tracks are decrypted and the plan is fetched again, the notice is gone and the options sit one notice-height higher; it comes back when the step ends.
+- Scores: trigger=plausible, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: the video worker has outages often enough that users hit 503s on Create, or the next change to how the busy phases of `_body` choose their notice
+- Guard: —
+- Override: —
+- Outcome: open
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Plan answers both scopes and never asks consent | Opus | S4 | 1 | — | yes | — |
+| U2 | Dialog options are local; consent at Preview and Create | Opus | S5 | 1 | — | yes | I1-1, I1-2 |
+| U3 | Documents describe the new consent moment | Opus | S3 | 1 | — | yes | — |
+
+U3's Scope was widened by the orchestrator to `docs/plans/README.md`: the plan was missing
+from the index and `tests/test_docs_layout.py` failed on the integrated wave 1.
