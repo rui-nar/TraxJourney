@@ -197,4 +197,5 @@ Notes:
 - Per-unit reviews (§5 point 3): U1 (2 rounds, clean after U1R1-1), U2 (1 round; its Fix now was the association test, settled by moving it to U4). U3 and U4 were not reviewed alone; the integrated review covered them.
 - U3 accepted bypass (orchestrator default, owner to confirm): uploads and authenticated image fetches that do not go through `client.dart` do not trigger the mid-session sign-out; a follow-up issue tracks it.
 - origin/main gained four migrations (#681, #701) during delivery; the unreleased `a3c9e1f7b254` was re-parented onto `9be3e89ea3b6` at the merge (b1cbc3af), keeping one head.
+- `tests/test_android_release_config.py` arrived from main with the merge and pins the Android app-link prefixes; CI caught it, and its expected list gained `/reset-password` (U4 had no way to see it).
 - Checks on the integrated branch: full server suite (container vlo-pytest), `alembic heads` (one head, `b5d2f8a1c937`), `flutter analyze` (clean) and `flutter test` (3125 passed).
