@@ -225,8 +225,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     setState(() => _pwChanging = true);
+    final auth = context.read<AuthNotifier>();
     try {
-      await _service.changePassword(current: current, next: next);
+      final result =
+          await _service.changePassword(current: current, next: next);
+      // The change ended every session of the account, this device's too
+      // (issue #693): keep the one the server just issued, or the next
+      // request signs this device out.
+      if (result.token != null) {
+        await AuthService().persistToken(result.token!);
+        auth.updateUser(result.user);
+      }
       _currentPwCtrl.clear();
       _newPwCtrl.clear();
       _confirmPwCtrl.clear();
