@@ -151,6 +151,14 @@ Future<String?> authRedirectTarget(
     return hasSeenOnboarding ? '/login' : '/onboarding';
   }
 
+  // `/start` is the signed-in entry from the public home page and the
+  // installed app's start_url (docs/plans/CRAWLABLE_HOME_PLAN.md, Decision 5):
+  // where `/` takes a signed-in user, or the login screen when signed out.
+  // Not a public page.
+  if (loc == '/start') {
+    return isLoggedIn ? rootRedirectTarget(auth.user?.id) : '/login';
+  }
+
   // Redirect unauthenticated users away from protected routes.
   final isPublicPage =
       loc == '/' || loc == '/login' || loc == '/register' || loc == '/onboarding';
@@ -239,6 +247,11 @@ GoRouter buildRouter(BuildContext context) {
         builder: (context, state) => isNativeMobile
             ? const ColoredBox(color: kSplashBackground)
             : const WelcomeScreen(),
+      ),
+      GoRoute(
+        path: '/start',
+        // Always redirected away; the splash box hides the frame before that.
+        builder: (context, state) => const ColoredBox(color: kSplashBackground),
       ),
       GoRoute(
         path: '/onboarding',

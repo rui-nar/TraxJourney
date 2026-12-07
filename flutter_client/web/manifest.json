@@ -2,7 +2,7 @@
     "name": "TraxJourney",
     "short_name": "TraxJourney",
     "description": "Merge Strava rides, segments and memories into one continuous journey.",
-    "start_url": ".",
+    "start_url": "start",
     "display": "standalone",
     "background_color": "#0B1420",
     "theme_color": "#1D6CF6",
