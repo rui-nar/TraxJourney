@@ -80,3 +80,27 @@ The reviewer confirmed the round 1 fixes hold against the code. No Fix now decis
 - Guard: —
 - Override: —
 - Outcome: open
+
+R2-1 revisit check on the U1 diff (d9ee3617): not met. The route checks the limit only through `ensure_storage_quota`, against the trip owner, and both the enforced and the not-enforced case are tested.
+
+## Unit U1 review, round 1 — 2026-12-07, reviewed at d9ee3617 (diff from 9a4c2762)
+
+Reviewed alone before integration (DELIVERY §5 point 3: the unit deletes stored photos). The reviewer read the refusal order, the delete after the commit, the lock, the epoch and the swap paths end to end and found no way to lose a photo. No Fix now decision; the unit review stops here.
+
+### U1R1-1 — Replace's storage refusal also blocks an owner at the limit whose replace would itself free the space
+- Trigger: with quotas enforced, a trip owner at or over the storage limit confirms "Replace all photos…" on a memory whose own photos hold more bytes than the step's downloads need → 402, although the downloads after the delete would have been accepted
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: an owner reports a 402 from "Replace all photos…" while at or over the limit and the memory's own photos would have freed enough space; or the server learns the step's download sizes before the delete, so the check can count net growth only, as `api/photo_replace.py` does
+- Guard: —
+- Override: —
+- Outcome: open (nothing is deleted; the owner can delete photos by hand first)
+
+### U1R1-2 — No test pins that a co-owner is refused replace
+- Trigger: theoretical: a later change loosens `min_role` from "owner" to "co-owner" → the suite stays green
+- Scores: trigger=theoretical, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: rejected
