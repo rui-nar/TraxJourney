@@ -52,6 +52,7 @@ from models.user import (
     EmailVerification,
     ImmichToken,
     LocalUser,
+    PasswordReset,
     PolarstepsToken,
     StravaToken,
     UserInfo,
@@ -633,6 +634,7 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
                 DBProjectPendingInvite.invited_by == user_info_id)
     _delete_all(EmailVerification,
                 EmailVerification.user_info_id == user_info_id)
+    _delete_all(PasswordReset, PasswordReset.user_info_id == user_info_id)
     if project_ids:
         _delete_all(DBProjectMember, DBProjectMember.project_id.in_(project_ids))
         _delete_all(DBProjectInvite, DBProjectInvite.project_id.in_(project_ids))

@@ -52,6 +52,30 @@ def render_verification_email(
     return text_body, html_body
 
 
+def render_password_reset_email(
+    *, reset_url: str, expires_minutes: int
+) -> tuple[str, str]:
+    """Render the password-reset link (#693). Returns (text, html).
+
+    Takes no name: the message goes to whoever typed the address, so it says
+    nothing about the account beyond what the link itself grants.
+    """
+    ctx = {"reset_url": reset_url, "expires_minutes": expires_minutes}
+    text_body = _env.get_template("password_reset.txt.jinja2").render(ctx)
+    html_body = _env.get_template("password_reset.html.jinja2").render(ctx)
+    return text_body, html_body
+
+
+def render_password_reset_no_password_email(*, provider: str) -> tuple[str, str]:
+    """Render the reply to a reset asked for a Google or Apple account, which
+    has no password (#693). *provider* is "Google", "Apple" or both, joined.
+    Returns (text, html)."""
+    ctx = {"provider": provider}
+    text_body = _env.get_template("password_reset_no_password.txt.jinja2").render(ctx)
+    html_body = _env.get_template("password_reset_no_password.html.jinja2").render(ctx)
+    return text_body, html_body
+
+
 def render_poster_ready_email(
     *, project_name: str, download_url: str
 ) -> tuple[str, str]:
