@@ -135,3 +135,74 @@ Decisions applied without an approval stop, as the owner asked for this delivery
 - Guard: —
 - Override: Fix now, by the orchestrator: the fix is a few lines in the screen the I1-1 unit already had open, and the owner's standing instruction is to prefer the lasting fix. For the owner to confirm.
 - Outcome: fixed (1d5f41ea: the reload and the polling run whether or not the screen is still mounted; screen test in `polarsteps_resync_test.dart`). A lost response to the prepare call still skips the reload.
+
+## Integrated review, round 2 — 2026-12-07, reviewed at 5a839abe (diff from 6dfac8e6)
+
+A re-review of round 1's fixes.
+
+### I2-1 — The reload after the screen is gone runs for whatever trip is open now, and load() switches the app-wide notifier back to the re-synced trip
+- Trigger: an editor starts "Re-sync photos" on trip A, goes back, and opens trip B before the run's requests finish → trip A is loaded into trip B's screen, and notifier writes go to A
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: the owner confirms the I1-3 override; or a user reports one trip's content under another trip's screen; or `_resync` is touched again
+- Guard: —
+- Override: Fix now, by the orchestrator: the defect exists only because of its own I1-3 override, and shipping it would be worse than either leaving I1-3 deferred or fixing both. For the owner to confirm together with I1-3.
+- Outcome: fixed (a0b71b92: the late reload runs only when the screen is still mounted or the app still holds the re-synced trip; test for another trip and for no trip open)
+
+### I2-2 — The new screen test keeps PolarstepsImportNotifier alive, unlike the route, so it does not exercise the disposed-notifier path the fix depends on
+- Trigger: on a debug build, leaving the import screen mid-run disposes the import notifier; its `notifyListeners()` in a `finally` then throws, and `_resync` never reaches the reload. The test provided the notifier with `.value`, which never disposes it
+- Scores: trigger=concrete, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified (triager)
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (a0b71b92: notifications after dispose are a no-op; the screen tests build the notifier with `create:` as the route does, and the leaving test asserts it was disposed)
+
+### I2-3 — A poll response read before a local photo swap now puts the old uuid back until the next tick
+- Trigger: a user upgrades a memory photo within the 3 minutes of polling after an import or re-sync, and a poll whose server read preceded the replace lands after the local swap → that thumbnail breaks until the next 3 s tick
+- Scores: trigger=plausible, impact=cosmetic, detect=user-visible, later=cheap, fix=S/shared, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: a user reports a broken thumbnail after upgrading a memory photo shortly after an import or re-sync; or another local photo-list change that skips the reload is added; or `_refreshMemoryPhotos` gets a local-edit or generation guard for any other reason
+- Guard: —
+- Override: —
+- Outcome: open
+
+## Integrated review, round 3 — 2026-12-07, reviewed at a0b71b92 (diff from f5d016c6)
+
+A re-review of round 2's fixes, and the last round the policy allows. The reviewer found that both fixes hold and break nothing. No Fix now decision; the review stops here.
+
+### I3-1 — The reload test's assertion cannot tell the app's known ref from the URL-built one, so nothing pins `orKnown` in `_resync`
+- Trigger: theoretical: a later change passes `projectRef` to `load` in place of `projectRef.orKnown(projectNotifier.ref)` → the suite stays green
+- Scores: trigger=theoretical, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: rejected
+
+## Delivery
+
+Delivered without the stop after the split and without approval stops at the decision tables, as the owner asked on 2026-12-07.
+
+| Unit | Model | Rule | Attempts | Escalated | Verified first time |
+|------|-------|------|----------|-----------|---------------------|
+| U1 — resync route and re-rank | Opus | S4 | 1 | no | yes |
+| U2 — steps listing names the memory | Opus | S4 | 1 | no | yes |
+| U3 — app actions | Sonnet | — | 1 | no | yes |
+| U4 — docs | Sonnet | — | 1 | no | yes |
+| F1 — trip view reflects a re-sync (I1-1, I1-3) | Opus | S2 | 1 | no | yes |
+| F2 — runbook (I1-2) | Sonnet | — | 1 | no | yes |
+| F3 — late reload is safe (I2-1, I2-2) | Opus | S2 | 1 | no | yes |
+
+Checks on the integrated branch: the server suite (9,022 passed in 7 shards; the one failure, the plans-index test, ran on a copy taken before U4 and passes since), `flutter analyze` and the whole Flutter suite. There is no new migration.
+
+Orchestrator choices for the owner to confirm:
+
+- Polarsteps serving different bytes for a photo stays outside the envelope; replace refuses up front and accepts that a single photo can fail afterwards (plan round 1 envelope answers).
+- "Replace all photos…" is for the trip's owner only; "Re-sync photos" for anyone who may import into the trip (D5).
+- Memories imported before step ids existed are not covered (R1-5, deferred).
+- I1-3 and I2-1 were fixed against a Defer decision (see their Override lines).
+- I1-2 was fixed in the runbook only; a download that fails once during an in-app re-sync can still leave that photo after the others.
+- One sentence of `docs/RELEASING.md` was reworded by the orchestrator after F2's verifier called it loose (77466e94).
+- U1: a missing `photo_count` on replace is a 422; the storage refusal goes through `ensure_storage_quota` against the trip's owner; replace deletes only the files of listed photos.
+- U3: the two actions sit in a menu beside the step's tile; the result is reported as a count of queued photos.
