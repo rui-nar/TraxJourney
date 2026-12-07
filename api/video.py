@@ -100,14 +100,18 @@ from src.video.job_runner import (
 )
 from src.video.legs import is_encrypted_activity, item_days
 from src.video.options import (
+    CONTEXTS,
+    FRAMINGS,
     DaysOutsideTrip,
     MAX_DAYS,
     MAX_LENGTH_S,
     TripBounds,
     VideoOptions,
     VideoTooLong,
+    days_outside_trip,
     real_time_lengths,
     timeline_for_options,
+    trip_day_count,
 )
 from src.video.pacing import group_clips, max_clips
 from src.video.timeline import NoDates, NothingToAnimate, Timeline, day_axis
@@ -232,6 +236,10 @@ class VideoPlanRequest(_OptionsBody):
     # Activity id → Google-encoded polyline, decrypted on the client, for
     # encrypted activities only (D2). A trackless one sends its 2-point line.
     decrypted_geometry: Optional[Dict[int, str]] = None
+    # The days the trip view had selected, planned in `selection` beside the
+    # full trip (docs/plans/VIDEO_PLAN_ONCE_PLAN.md D1). Sent instead of
+    # days, never with it: a 422 checked in the handler, as _options explains.
+    selection_days: Optional[List[Day]] = Field(None, min_length=1, max_length=MAX_DAYS)
 
 
 class VideoRequest(_OptionsBody):
@@ -263,28 +271,52 @@ class QuotaOut(BaseModel):
     remaining: Optional[int] = Field(None, description="null = unlimited")
 
 
-class VideoPlanOut(BaseModel):
-    available: bool = Field(
-        description="A broker, a worker listening on `video` and ffmpeg are there to render it")
-    length_s: int = Field(description="The fit length `clips` are planned for")
+class ScopeFiguresOut(BaseModel):
+    """What a video of one scope would be: the full trip (or an older
+    client's ``days``) at the top level of the plan, the selection in its
+    ``selection`` (docs/plans/VIDEO_PLAN_ONCE_PLAN.md D1). A scope whose
+    encrypted activities don't all have decrypted_geometry is *pending*
+    (D4): ``legs`` 0, no clip, nothing skipped, and ``days`` counted from
+    plaintext dates alone."""
     legs: int
-    clips: List[ClipOut] = Field(
-        description="The clips of a fit video at `length_s`, in the request's scope")
     clip_counts: Dict[str, int] = Field(
-        description="Clip count per offered length, in the request's scope")
+        description="Clip count per offered length, in this scope; all 0 while pending")
     days: int = Field(
-        description="Days a real-time video of the request's scope gives screen time to: "
-                    "the selected days, or every day from the first dated leg to the last; "
-                    "0 when no leg is dated")
+        description="Days a real-time video of this scope gives screen time to: "
+                    "the selected days, or every day from the first dated leg to the last "
+                    "(while pending, the last dated leg or encrypted activity); "
+                    "0 when nothing is dated")
     real_time_lengths: Dict[str, Optional[float]] = Field(
         description="Length in seconds of the real-time video per allowed seconds_per_day "
                     "(\"0.5\" … \"10.0\"); null over the maximum, and every one null "
                     "when `days` is 0")
     skipped: List[SkippedOut]
+
+
+class ScopeErrorOut(BaseModel):
+    code: str = Field(description="'days_outside_trip' | 'nothing_to_animate'")
+    message: str
+    days: Optional[List[str]] = Field(
+        None, description="The selected days outside the trip, with days_outside_trip")
+
+
+class SelectionFiguresOut(ScopeFiguresOut):
+    error: Optional[ScopeErrorOut] = Field(
+        None, description="Why no video of the selection can be made; the figures are "
+                          "then a pending scope's with `days` 0 (D5)")
+
+
+class VideoPlanOut(ScopeFiguresOut):
+    available: bool = Field(
+        description="A broker, a worker listening on `video` and ffmpeg are there to render it")
+    length_s: int = Field(description="The fit length `clips` are planned for")
+    clips: List[ClipOut] = Field(
+        description="The clips of a fit video at `length_s`, in the top-level scope")
     consent_required: List[int] = Field(
-        description="Encrypted activities still without decrypted_geometry "
-                    "(always empty here: a missing one is a 409, and none is asked "
-                    "for while unavailable or with no video left)")
+        description="Always empty: the plan never asks for consent, a scope still "
+                    "without decrypted_geometry is pending instead "
+                    "(docs/plans/VIDEO_PLAN_ONCE_PLAN.md D3, D4); POST /video and "
+                    "POST /video/preview ask, with a 409")
     quota: QuotaOut
     resolutions: List[int] = Field(description="Heights the requester's plan allows")
     overview_options: bool = Field(
@@ -293,6 +325,11 @@ class VideoPlanOut(BaseModel):
     formats: List[str] = Field(
         list(FORMATS), description="Values of `format` this server makes "
                                    "(docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md D1)")
+    both_scopes: bool = Field(
+        True, description="selection_days is understood and answered in `selection` "
+                          "(docs/plans/VIDEO_PLAN_ONCE_PLAN.md D8)")
+    selection: Optional[SelectionFiguresOut] = Field(
+        None, description="The figures of selection_days; null without it")
 
 
 class JobIdOut(BaseModel):
@@ -446,7 +483,10 @@ def _consent(project: Project, geometry: Optional[Dict[int, str]], options: Vide
     its body lists both (``consent_required``, ``bounds_required``) and
     carries *quota* and *available* so the client can tell before asking,
     plus any *extra* fields. Error details name activity ids only, never the
-    geometry or the box.
+    geometry or the box. ``POST /video`` and ``POST /video/preview``
+    require; the plan never does, and reads the returned missing ids to
+    answer a pending scope instead (docs/plans/VIDEO_PLAN_ONCE_PLAN.md D3,
+    D4). The geometry is checked in full either way.
 
     The scope is the whole trip, or with a selection (``options.days``, D7)
     only the encrypted activities on those days: a line sent for any other
@@ -523,14 +563,8 @@ def _timeline(project: Project, options: VideoOptions, geometry: Dict[int, str],
     ``video_too_long`` over :data:`MAX_LENGTH_S` (D3, D6)."""
     try:
         return timeline_for_options(project, options, geometry, trip_bounds=trip_bounds)
-    except DaysOutsideTrip as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail={
-            "code": "days_outside_trip",
-            "message": "Some selected days are not in this trip.",
-            "days": [d.isoformat() for d in e.days]})
-    except NothingToAnimate:
-        where = "this trip" if options.days is None else "the selected days"
-        raise _unprocessable(f"Nothing in {where} can be animated")
+    except (DaysOutsideTrip, NothingToAnimate) as e:
+        raise _scope_refused(e, options)
     except NoDates:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail={
             "code": "no_dates",
@@ -551,6 +585,63 @@ def _day_count(timeline: Timeline, days: Optional[AbstractSet[date]]) -> int:
         return len(day_axis(timeline.legs, days))
     except NoDates:
         return 0
+
+
+def _scope_error(e: ValueError, options: VideoOptions) -> dict:
+    """The ``{code, message, days?}`` of a scope that can't be made: the
+    422 detail of :func:`_timeline`, and a selection's ``error`` in the plan
+    (docs/plans/VIDEO_PLAN_ONCE_PLAN.md D5)."""
+    if isinstance(e, DaysOutsideTrip):
+        return {"code": "days_outside_trip",
+                "message": "Some selected days are not in this trip.",
+                "days": [d.isoformat() for d in e.days]}
+    where = "this trip" if options.days is None else "the selected days"
+    return {"code": "nothing_to_animate", "message": f"Nothing in {where} can be animated"}
+
+
+def _scope_refused(e: ValueError, options: VideoOptions) -> HTTPException:
+    """The 422 of :func:`_scope_error`: its whole body for days outside the
+    trip, its message alone for nothing to animate, as these always were."""
+    error = _scope_error(e, options)
+    if isinstance(e, DaysOutsideTrip):
+        return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=error)
+    return _unprocessable(error["message"])
+
+
+def _pending_figures(day_count: int) -> dict:
+    """A pending scope's figures (D4): nothing drawn yet, *day_count* days."""
+    return {"legs": 0, "clip_counts": {str(n): 0 for n in LENGTHS}, "days": day_count,
+            "real_time_lengths": real_time_lengths(day_count), "skipped": []}
+
+
+def _scope_figures(project: Project, options: VideoOptions, geometry: Dict[int, str],
+                   missing: List[int]) -> tuple[dict, Optional[Timeline]]:
+    """The :class:`ScopeFiguresOut` fields of one plan scope and its fit
+    timeline, from :func:`_consent`'s *geometry* and *missing* for that
+    scope. With *missing*, the scope is pending (VIDEO_PLAN_ONCE_PLAN D4)
+    and there is no timeline: its days are the selected ones, or
+    :func:`trip_day_count` for the full trip. Raises
+    :class:`DaysOutsideTrip` (also while pending: it needs dates only) and
+    :class:`NothingToAnimate`."""
+    days = None if options.days is None else set(options.days)
+    if missing:
+        if days is None:
+            return _pending_figures(trip_day_count(project, geometry, missing)), None
+        outside = days_outside_trip(project, days)
+        if outside:
+            raise DaysOutsideTrip(outside)
+        return _pending_figures(len(days)), None
+    timeline = timeline_for_options(project, options, geometry)
+    day_count = _day_count(timeline, days)
+    return {
+        "legs": len(timeline.legs),
+        "clip_counts": {str(n): len(group_clips(timeline.legs, max_clips(float(n))))
+                        for n in LENGTHS},
+        "days": day_count,
+        "real_time_lengths": real_time_lengths(day_count),
+        "skipped": [SkippedOut(kind=s.kind, ref=str(s.ref), reason=s.reason)
+                    for s in timeline.skipped],
+    }, timeline
 
 
 def _get_owned_job(sess, job_id: int, requester: int, project_id: int,
@@ -631,65 +722,77 @@ def plan_video(
 ):
     """What a video of this trip would be, for the dialog. Writes nothing.
 
-    Availability and quota come first: while no video can be made (no
-    worker, or none left this month) consent is not asked for, and an
-    encrypted trip without its geometry answers 200 with an empty plan.
-    Otherwise consent comes before the timeline, as in ``POST /video``: a
-    trip whose only legs are encrypted activities answers 409, not 422.
+    The plan never asks for consent and never answers 409
+    (docs/plans/VIDEO_PLAN_ONCE_PLAN.md D3): ``POST /video`` and
+    ``POST /video/preview`` do, for what they will draw. Consent geometry
+    sent here is checked in full (the 422s of :func:`_consent`), and each
+    scope uses only the lines in its own scope. A scope whose encrypted
+    activities don't all have a line is pending (D4): no leg or clip, and a
+    day count from plaintext dates alone, so real-time lengths are known
+    before any consent.
+
+    The top level is the full trip, or ``days`` for an older client. With
+    ``selection_days`` (never with ``days``, 422), ``selection`` holds the
+    same figures for those days, so the dialog switches scope without asking
+    again (D1). A selection that can't be made is reported in its ``error``
+    (``days_outside_trip`` or ``nothing_to_animate``, D5); the top level's
+    are a 422, as before.
 
     One answer serves both pacings, so the dialog can switch without asking
     again: ``clips`` and ``clip_counts`` are fit pacing's, and ``days`` with
     ``real_time_lengths`` give every real-time length. ``pacing`` and
     ``seconds_per_day`` are checked as for ``POST /video`` but change
     nothing here, and a real-time video over the maximum or without dates
-    is a 200 with ``null`` lengths, never a 422 (reviews R1-5, R1-6). Only
-    ``days`` changes the answer: everything is for the selected days, and
-    consent is asked for their encrypted activities only (D9). The overview
-    options ask for the consent they need, as ``POST /video`` would
-    (VIDEO_OVERVIEW_FRAMING_PLAN D5, D6), and change nothing else here.
+    is a 200 with ``null`` lengths, never a 422 (reviews R1-5, R1-6). The
+    overview options and ``trip_bounds`` are checked as for ``POST /video``
+    and change nothing here either: each scope is planned framed on its own
+    legs (VIDEO_PLAN_ONCE_PLAN D2).
     """
     requester = int(current_user["sub"])
+    if body.selection_days is not None and body.days is not None:
+        raise _unprocessable("selection_days is sent instead of days, never with it")
     options = _options(body, body.length_s)
-    trip_bounds = _trip_bounds(body)
-    days = None if options.days is None else set(options.days)
-    fit = replace(options, pacing="fit", seconds_per_day=None)
+    _trip_bounds(body)      # checked, then unused: see the docstring's last sentence
+    fit = replace(options, pacing="fit", seconds_per_day=None,
+                  framing=FRAMINGS[0], context=CONTEXTS[0])
     available = video_available()
     with get_session() as sess:
         _row, project = _load(sess, requester, trip_id)
         _ensure_height(sess, requester, body.height)
         quota = _quota(sess, requester)
         allowed = _max_height(sess, requester)
-        makeable = available and quota.remaining != 0
-        geometry, missing, bounds = _consent(project, body.decrypted_geometry, options,
-                                             quota=quota, available=available,
-                                             require=makeable, trip_bounds=trip_bounds)
-        timeline = None if missing else _timeline(project, fit, geometry, bounds)
 
-    resolutions = [h for h in HEIGHTS if h <= allowed]
-    if timeline is None:
-        return VideoPlanOut(
-            available=available, length_s=body.length_s, legs=0, clips=[],
-            clip_counts={str(n): 0 for n in LENGTHS}, days=0,
-            real_time_lengths=real_time_lengths(0), skipped=[], consent_required=[],
-            quota=quota, resolutions=resolutions)
-    day_count = _day_count(timeline, days)
+        def scope(scope_options: VideoOptions) -> tuple[dict, Optional[Timeline]]:
+            geometry, missing, _ = _consent(project, body.decrypted_geometry, scope_options,
+                                            quota=quota, available=available, require=False)
+            return _scope_figures(project, scope_options, geometry, missing)
+
+        try:
+            figures, timeline = scope(fit)
+        except (DaysOutsideTrip, NothingToAnimate) as e:
+            raise _scope_refused(e, fit)
+        selection = None
+        if body.selection_days is not None:
+            chosen = replace(fit, days=tuple(body.selection_days))
+            try:
+                selection = SelectionFiguresOut(**scope(chosen)[0])
+            except (DaysOutsideTrip, NothingToAnimate) as e:
+                selection = SelectionFiguresOut(**_pending_figures(0),
+                                                error=_scope_error(e, chosen))
+
     return VideoPlanOut(
+        **figures,
         available=available,
         length_s=body.length_s,
-        legs=len(timeline.legs),
-        clips=[ClipOut(index=c.index, mode=c.clip.mode, start_s=c.start_s,
-                       duration_s=c.duration_s, legs=len(c.clip.legs),
-                       date=c.subs[0].leg.date.isoformat() if c.subs[0].leg.date else None)
-               for c in timeline.clips],
-        clip_counts={str(n): len(group_clips(timeline.legs, max_clips(float(n))))
-                     for n in LENGTHS},
-        days=day_count,
-        real_time_lengths=real_time_lengths(day_count),
-        skipped=[SkippedOut(kind=s.kind, ref=str(s.ref), reason=s.reason)
-                 for s in timeline.skipped],
+        clips=[] if timeline is None else [
+            ClipOut(index=c.index, mode=c.clip.mode, start_s=c.start_s,
+                    duration_s=c.duration_s, legs=len(c.clip.legs),
+                    date=c.subs[0].leg.date.isoformat() if c.subs[0].leg.date else None)
+            for c in timeline.clips],
         consent_required=[],
         quota=quota,
-        resolutions=resolutions,
+        resolutions=[h for h in HEIGHTS if h <= allowed],
+        selection=selection,
     )
 
 

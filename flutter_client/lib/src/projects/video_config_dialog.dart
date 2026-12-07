@@ -13,10 +13,18 @@
 /// or Mobile when the server makes both (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md,
 /// D7).
 ///
-/// Pops itself when the job has started (handing the id to [onStarted]) or
-/// when the user declines consent, unless a selection can still be made
-/// without it (review I1-1). It can't be closed while the job is being
-/// created: the server would make (and charge) a job nobody is shown.
+/// The plan is loaded once (docs/plans/VIDEO_PLAN_ONCE_PLAN.md, D1): the scope
+/// and the overview options switch locally, and consent is asked only by
+/// Preview and Create (D3). Once a plan is there the options never give way
+/// to a spinner (D6): while consent is asked, tracks are decrypted, the plan
+/// is fetched again or the video is created, they stay where they are,
+/// disabled, with one progress line above the buttons, and the scroll
+/// position is kept. Only the first plan's wait is a lone spinner.
+///
+/// Pops itself when the job has started (handing the id to [onStarted]).
+/// Declining consent goes back to the options (D7). It can't be closed while
+/// the job is being created: the server would make (and charge) a job
+/// nobody is shown.
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -33,6 +41,9 @@ import 'video_selection.dart';
 
 /// The tallest a Mobile preview is drawn (MOBILE_VIDEO_FORMAT_PLAN D5).
 const _kPortraitPreviewMaxHeight = 360.0;
+
+/// The lone spinner shown until the first plan is there (D6), and only then.
+const kVideoPlanLoadingKey = ValueKey('video-plan-loading');
 
 class VideoConfigDialog extends StatefulWidget {
   final ProjectRef projectRef;
@@ -118,14 +129,8 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
         if (ok) {
           await _run(_n.acceptConsent);
         } else {
+          // Back to the options, nothing sent (D7).
           _n.declineConsent();
-          // Declining a preview's or a scope switch's consent leaves the
-          // options open, and the full trip's leaves the scope open when a
-          // selection can be made.
-          if (_n.phase == VideoRequestPhase.declined) {
-            _closed = true;
-            Navigator.of(context).pop();
-          }
         }
       case VideoRequestPhase.started:
         _closed = true;
@@ -148,7 +153,16 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
             title: const Text('Create video'),
             content: SizedBox(
               width: 380,
-              child: SingleChildScrollView(child: _body(context)),
+              // The scroll view stays first in this column whatever the
+              // phase, so its position survives each one (D6).
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Flexible(child: SingleChildScrollView(child: _body(context))),
+                  if (_busy && _n.plan != null) _progressLine(context),
+                ],
+              ),
             ),
             actions: [
               TextButton(
@@ -167,66 +181,81 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
     );
   }
 
+  /// A step is running: the options are drawn disabled (D6).
+  bool get _busy => switch (_n.phase) {
+        VideoRequestPhase.loading ||
+        VideoRequestPhase.consentNeeded ||
+        VideoRequestPhase.submitting ||
+        VideoRequestPhase.started =>
+          true,
+        _ => false,
+      };
+
+  /// The line above the buttons while a step runs with the options shown:
+  /// how many tracks are decrypted while a consent is carried out, else a
+  /// small spinner alone (D6).
+  Widget _progressLine(BuildContext context) {
+    final theme = Theme.of(context);
+    final done = _n.consentProgress;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Row(
+        children: [
+          const SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          if (done != null) ...[
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                  'Decrypting tracks on this device: '
+                  '$done of ${_n.consentDecryptCount}',
+                  style: theme.textTheme.bodyMedium),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _body(BuildContext context) {
     final theme = Theme.of(context);
     switch (_n.phase) {
-      case VideoRequestPhase.loading when _n.consentProgress != null:
-        return Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const CircularProgressIndicator(),
-              const SizedBox(height: 16),
-              Text(
-                  'Decrypting tracks on this device: '
-                  '${_n.consentProgress} of ${_n.consentDecryptCount}',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium),
-            ],
-          ),
-        );
       case VideoRequestPhase.loading:
       case VideoRequestPhase.submitting:
       case VideoRequestPhase.consentNeeded:
-      case VideoRequestPhase.declined:
       case VideoRequestPhase.started:
-        return const Padding(
-          padding: EdgeInsets.all(24),
-          child: Center(child: CircularProgressIndicator()),
-        );
+        // The lone spinner only until the first plan (D6); after it, the
+        // options stay, disabled, with what the plan says can't be made.
+        if (_n.plan == null) {
+          return const Padding(
+            key: kVideoPlanLoadingKey,
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          );
+        }
+        final plan = _n.plan!;
+        final notice = !plan.available
+            ? _unavailableNotice(context)
+            : plan.quota.exhausted
+                ? _noneLeftNotice(context)
+                : null;
+        return notice == null
+            ? _options(context)
+            : _optionsUnder(context, notice);
       case VideoRequestPhase.unavailable:
-        return _optionsUnder(
-          context,
-          _notice(
-            context,
-            Icons.cloud_off_outlined,
-            "Video rendering isn't available right now. Please try again later.",
-          ),
-        );
+        return _optionsUnder(context, _unavailableNotice(context));
       case VideoRequestPhase.noneLeft:
-        final q = _n.quota;
-        return _optionsUnder(
-          context,
-          _notice(
-            context,
-            Icons.workspace_premium_outlined,
-            q?.limit == null
-                ? 'You have no videos left this month.'
-                : "You've used all ${q!.limit} video${q.limit == 1 ? '' : 's'} "
-                    'your plan includes this month.',
-            color:
-                theme.brightness == Brightness.dark ? kWarningDark : kWarning,
-          ),
-        );
+        return _optionsUnder(context, _noneLeftNotice(context));
       case VideoRequestPhase.error:
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // A selection the server refuses (nothing to animate on those
-            // days) can still go back to the full trip, and a full trip that
-            // fails (a track this device can't decrypt) to the selection.
+            // A full trip that fails (a track this device can't decrypt) can
+            // still switch to the selection, and try again.
             if (_n.canSelectOnly) ...[
               _scope(context),
               const SizedBox(height: 16),
@@ -241,26 +270,31 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
             ),
           ],
         );
-      case VideoRequestPhase.fullTripDeclined:
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _scope(context),
-            const SizedBox(height: 16),
-            _notice(
-              context,
-              Icons.lock_outline,
-              "This trip's tracks weren't decrypted, so the full trip can't "
-              'be made. Choose Selection only to decrypt just the selected '
-              "days' tracks.",
-            ),
-          ],
-        );
       case VideoRequestPhase.quotaExceeded:
       case VideoRequestPhase.ready:
         return _options(context);
     }
+  }
+
+  Widget _unavailableNotice(BuildContext context) => _notice(
+        context,
+        Icons.cloud_off_outlined,
+        "Video rendering isn't available right now. Please try again later.",
+      );
+
+  Widget _noneLeftNotice(BuildContext context) {
+    final q = _n.quota;
+    return _notice(
+      context,
+      Icons.workspace_premium_outlined,
+      q?.limit == null
+          ? 'You have no videos left this month.'
+          : "You've used all ${q!.limit} video${q.limit == 1 ? '' : 's'} "
+              'your plan includes this month.',
+      color: Theme.of(context).brightness == Brightness.dark
+          ? kWarningDark
+          : kWarning,
+    );
   }
 
   /// [notice] with the options under it, so a preview can still be made when
@@ -294,10 +328,12 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
     final quota = plan.quota;
     final dark = theme.brightness == Brightness.dark;
     final quotaError = _n.quotaError;
-    // A 200 plan with no leg is an encrypted trip planned without its
-    // geometry (no video can be made, so no consent was asked); a trip with
-    // nothing to animate is a 422. Its clip counts are 0, not real.
-    final clipsKnown = plan.legs > 0;
+    // A scope with no leg is pending: an encrypted trip planned without its
+    // geometry (D4), or a selection that can't be made (D5). Its clip counts
+    // are 0, not real.
+    final clipsKnown = _n.legs > 0;
+    // While a step runs no control reacts (D6).
+    final locked = _busy;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -316,8 +352,8 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text('$s s'),
-                    if (clipsKnown && plan.clipCounts[s] != null)
-                      Text(_clips(plan.clipCounts[s]!),
+                    if (clipsKnown && _n.clipCounts[s] != null)
+                      Text(_clips(_n.clipCounts[s]!),
                           style: theme.textTheme.labelSmall),
                   ],
                 ),
@@ -327,7 +363,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           showSelectedIcon: false,
           // Real-time sets the length from the days instead (D12).
           onSelectionChanged:
-              _n.realTime ? null : (s) => _n.setLength(s.first),
+              locked || _n.realTime ? null : (s) => _n.setLength(s.first),
         ),
         _realTime(context),
         const SizedBox(height: 16),
@@ -341,7 +377,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
             ],
             selected: {_n.height ?? plan.resolutions.last},
             showSelectedIcon: false,
-            onSelectionChanged: (s) => _n.setHeight(s.first),
+            onSelectionChanged: locked ? null : (s) => _n.setHeight(s.first),
           ),
         if (!plan.resolutions.contains(1080)) ...[
           const SizedBox(height: 4),
@@ -363,6 +399,7 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
               for (final (value, label, desc) in _cameras)
                 RadioListTile<String>(
                   value: value,
+                  enabled: !locked,
                   contentPadding: EdgeInsets.zero,
                   title: Text(label),
                   subtitle: Text(desc, style: theme.textTheme.bodySmall),
@@ -376,17 +413,17 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
             title: Text('Zoom out for flights and long legs',
                 style: theme.textTheme.bodyMedium),
             value: _n.fixedZoomOut,
-            onChanged: _n.setFixedZoomOut,
+            onChanged: locked ? null : _n.setFixedZoomOut,
           ),
         if (_n.canOverviewOptions) _overviewOptions(context),
         const SizedBox(height: 8),
         _preview(context),
         const SizedBox(height: 16),
         Text(_quotaLine(quota), style: theme.textTheme.bodyMedium),
-        if (plan.skipped > 0) ...[
+        if (_n.skipped > 0) ...[
           const SizedBox(height: 4),
           Text(
-              '${plan.skipped} item${plan.skipped == 1 ? '' : 's'} of this '
+              '${_n.skipped} item${_n.skipped == 1 ? '' : 's'} of this '
               "trip can't be animated and will be left out.",
               style: theme.textTheme.bodySmall),
         ],
@@ -412,7 +449,8 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
               color: dark ? kWarningDark : kWarning),
           const SizedBox(height: 8),
           OutlinedButton(
-            onPressed: () => showUpgradeSheet(context, quotaError),
+            onPressed:
+                locked ? null : () => showUpgradeSheet(context, quotaError),
             child: const Text('See plans'),
           ),
         ],
@@ -529,15 +567,15 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           ],
           selected: {_n.format},
           showSelectedIcon: false,
-          onSelectionChanged: (s) => _n.setFormat(s.first),
+          onSelectionChanged: _busy ? null : (s) => _n.setFormat(s.first),
         ),
       ],
     );
   }
 
   /// What a selection's Overview frames, and whether the rest of the trip
-  /// is drawn faded (VIDEO_OVERVIEW_FRAMING_PLAN D9). A change re-plans, and
-  /// may ask consent: declining it puts the choice back.
+  /// is drawn faded (VIDEO_OVERVIEW_FRAMING_PLAN D9). Local choices: Preview
+  /// and Create ask the consent they need (VIDEO_PLAN_ONCE_PLAN D2).
   Widget _overviewOptions(BuildContext context) {
     final theme = Theme.of(context);
     return Column(
@@ -554,15 +592,16 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           ],
           selected: {_n.overviewFramingTrip ? 'trip' : 'selection'},
           showSelectedIcon: false,
-          onSelectionChanged: (s) =>
-              _run(() => _n.setOverviewFramingTrip(s.first == 'trip')),
+          onSelectionChanged: _busy
+              ? null
+              : (s) => _n.setOverviewFramingTrip(s.first == 'trip'),
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: Text('Show the rest of the trip, faded',
               style: theme.textTheme.bodyMedium),
           value: _n.overviewFaded,
-          onChanged: (v) => _run(() => _n.setOverviewFaded(v)),
+          onChanged: _busy ? null : _n.setOverviewFaded,
         ),
       ],
     );
@@ -570,7 +609,9 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
 
   /// "Full trip" or "Selection only" with its day count (D12); the latter
   /// disabled when nothing is selected or the server is older than it
-  /// (review U6R1-4). Choosing plans the new scope.
+  /// (review U6R1-4, VIDEO_PLAN_ONCE_PLAN D8). Choosing reads the other
+  /// scope from the plan (D1). Under it, why the selection can't be made,
+  /// while it is chosen (D5).
   Widget _scope(BuildContext context) {
     final theme = Theme.of(context);
     final n = _n.selection?.days.length ?? 0;
@@ -596,37 +637,58 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
       // Narrower padding keeps "Selection only" on one line at 360 dp.
       style: SegmentedButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 8)),
-      onSelectionChanged: (s) => _run(() => _n.setSelectionOnly(s.first)),
+      onSelectionChanged:
+          _busy ? null : (s) => _n.setSelectionOnly(s.first),
     );
-    if (_n.plan?.lengthOptions != false) return button;
+    final plan = _n.plan;
+    final olderServer =
+        plan?.lengthOptions == false || plan?.bothScopes == false;
+    final error = _n.selectionError;
+    if (!olderServer && error == null) return button;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         button,
-        const SizedBox(height: 4),
-        Text('Selection only needs a newer server.',
-            style: theme.textTheme.bodySmall),
+        if (olderServer) ...[
+          const SizedBox(height: 4),
+          Text('Selection only needs a newer server.',
+              style: theme.textTheme.bodySmall),
+        ],
+        if (error != null) ...[
+          const SizedBox(height: 8),
+          _notice(
+              context,
+              Icons.error_outline,
+              error.message.isEmpty
+                  ? "This selection can't be made into a video."
+                  : error.message,
+              color: theme.colorScheme.error),
+        ],
       ],
     );
   }
 
   /// The "Real-time" checkbox and, when on, the seconds-per-day stepper and
   /// the length the plan gives for it (D12). Off, it says why: an older
-  /// server, a plan made without an encrypted trip's tracks (no leg known,
-  /// like the clip counts; review U6R1-1), or nothing dated.
+  /// server, a selection that can't be made (VIDEO_PLAN_ONCE_PLAN D5), a
+  /// scope planned without an encrypted trip's tracks and no day known (no
+  /// leg known, like the clip counts; review U6R1-1), or nothing dated.
   Widget _realTime(BuildContext context) {
     final theme = Theme.of(context);
     final s = _n.secondsPerDay;
     final steps = kSecondsPerDaySteps;
     final i = steps.indexOf(s);
     final plan = _n.plan;
+    final locked = _busy;
     final String subtitle;
     if (_n.canRealTime) {
       subtitle = 'Every day gets the same time.';
     } else if (plan?.lengthOptions == false) {
       subtitle = 'Needs a newer server.';
-    } else if ((plan?.legs ?? 0) == 0) {
+    } else if (_n.selectionError != null) {
+      subtitle = 'Not available for this selection.';
+    } else if (_n.legs == 0) {
       subtitle = "Available once this trip's tracks are decrypted: make a "
           'preview first.';
     } else {
@@ -642,8 +704,9 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
           title: const Text('Real-time'),
           subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
           value: _n.realTime,
-          onChanged:
-              _n.canRealTime ? (v) => _n.setRealTime(v ?? false) : null,
+          onChanged: !locked && _n.canRealTime
+              ? (v) => _n.setRealTime(v ?? false)
+              : null,
         ),
         if (_n.realTime) ...[
           Row(
@@ -651,15 +714,16 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
               IconButton(
                 tooltip: 'Fewer seconds per day',
                 icon: const Icon(Icons.remove),
-                onPressed:
-                    i > 0 ? () => _n.setSecondsPerDay(steps[i - 1]) : null,
+                onPressed: !locked && i > 0
+                    ? () => _n.setSecondsPerDay(steps[i - 1])
+                    : null,
               ),
               Text('${_secondsText(s)} per day',
                   style: theme.textTheme.bodyMedium),
               IconButton(
                 tooltip: 'More seconds per day',
                 icon: const Icon(Icons.add),
-                onPressed: i >= 0 && i < steps.length - 1
+                onPressed: !locked && i >= 0 && i < steps.length - 1
                     ? () => _n.setSecondsPerDay(steps[i + 1])
                     : null,
               ),

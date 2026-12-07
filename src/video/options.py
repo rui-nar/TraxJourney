@@ -84,6 +84,26 @@ def days_outside_trip(project: Project, days: Iterable[date]) -> Tuple[date, ...
                         if lo is None or hi is None or not lo <= d <= hi))
 
 
+def trip_day_count(project: Project, geometry: Optional[Mapping[int, str]],
+                   waiting: Iterable[int]) -> int:
+    """The days a real-time video of the whole trip gives screen time to
+    while the encrypted activities *waiting* have no consent geometry yet
+    (docs/plans/VIDEO_PLAN_ONCE_PLAN.md D4): every calendar day from the
+    first to the last date among the legs *geometry* lets
+    :func:`build_legs` draw and the :func:`item_days` days of *waiting*;
+    0 with no date. Reads plaintext dates only.
+
+    Once every one of *waiting* has a line, it is a leg dated by
+    :func:`item_days`, so this equals the day axis of the full trip's
+    legs; it differs only when one of them never gets a line."""
+    on_day = item_days(project)
+    dated = [leg.date for leg in build_legs(project, geometry).legs if leg.date is not None]
+    dated.extend(on_day[key] for key in (("activity", i) for i in waiting) if key in on_day)
+    if not dated:
+        return 0
+    return max(dated).toordinal() - min(dated).toordinal() + 1
+
+
 def real_time_length(day_count: int, seconds_per_day: float) -> float:
     """The total length of a real-time video of *day_count* days at
     *seconds_per_day* (D3): the days' budget plus its cards, the budget at
