@@ -328,6 +328,69 @@ class TestConcurrentStepIdRace:
 # ── Read path: /trips/{id}/steps already_imported ─────────────────────────────
 
 class TestStepsAlreadyImported:
+    @staticmethod
+    def _steps(monkeypatch):
+        """The steps listing for one trip holding a pre-step-id memory (matches
+        step 111 by name+date) and a step-id memory (matches step 222 by id).
+
+        Returns (steps by id, id of the step-id memory)."""
+        from fastapi import FastAPI
+        import api.polarsteps as ps
+        from api.polarsteps import router as ps_router
+        from models.user import PolarstepsToken
+
+        engine = create_engine("sqlite:///:memory:",
+                               connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        monkeypatch.setattr(db_module, "engine", engine)
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as sess:
+            u = UserInfo(display_name="A", email="a@e.com"); sess.add(u); sess.commit(); sess.refresh(u)
+            uid = u.id
+            p = DBProject(user_info_id=uid, name="My Trip"); sess.add(p); sess.commit(); sess.refresh(p)
+            sess.add(PolarstepsToken(user_info_id=uid, remember_token="t", polarsteps_user_id=1))
+            sess.add(DBMemory(project_id=p.id, name="Beuron ", date="2026-03-04", polarsteps_step_id=None))
+            by_id = DBMemory(project_id=p.id, name="Kalmar", date="2026-03-05", polarsteps_step_id=222)
+            sess.add(by_id)
+            sess.commit()
+            sess.refresh(by_id)
+            by_id_memory = by_id.id
+
+        raw = [
+            {"id": 111, "name": "Beuron", "start_time": "2026-03-04T10:00:00", "location": {"lat": 1, "lon": 2}},
+            {"id": 222, "name": "Kalmar", "start_time": "2026-03-05T10:00:00"},
+            {"id": 333, "name": "NewPlace", "start_time": "2026-03-06T10:00:00"},
+        ]
+
+        class _FakeClient:
+            def __init__(self, *a, **k): pass
+            def get_trip_steps(self, trip_id): return raw
+
+        monkeypatch.setattr(ps, "PolarstepsClient", _FakeClient)
+
+        app = FastAPI()
+        app.dependency_overrides[get_current_user] = lambda: {"sub": str(uid), "email": "a@e.com"}
+        app.include_router(ps_router)
+        client = TestClient(app)
+
+        resp = client.get("/api/polarsteps/trips/9/steps", params={"for_trip": _trip_id("My Trip")})
+        assert resp.status_code == 200, resp.text
+        return {s["id"]: s for s in resp.json()}, by_id_memory
+
+    def test_a_step_matched_by_id_names_its_memory(self, monkeypatch):
+        steps, memory_id = self._steps(monkeypatch)
+        assert steps[222]["already_imported"] is True
+        assert steps[222]["memory_id"] == memory_id
+
+    def test_a_step_matched_by_name_and_date_only_names_no_memory(self, monkeypatch):
+        steps, _ = self._steps(monkeypatch)
+        assert steps[111]["already_imported"] is True
+        assert "memory_id" not in steps[111]
+
+    def test_a_new_step_has_neither_flag_nor_memory(self, monkeypatch):
+        steps, _ = self._steps(monkeypatch)
+        assert steps[333]["already_imported"] is False
+        assert "memory_id" not in steps[333]
+
     def test_flags_via_id_and_normalized_name_date(self, monkeypatch, tmp_path):
         from fastapi import FastAPI
         import api.polarsteps as ps
