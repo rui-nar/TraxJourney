@@ -195,9 +195,6 @@ class SharedProjectNotifier extends ProjectNotifier {
   String photoFullUrl(String memId, String uuid) =>
       '$apiBaseUrl/api/share/$token/photos/$memId/$uuid';
 
-  @override
-  Map<String, String> get photoAuthHeaders => const {};
-
   /// Share photos are `/api/share/<token>/…` links that need no session, so
   /// a signed-in viewer's token is not sent with them (issue #703).
   @override

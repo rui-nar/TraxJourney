@@ -42,7 +42,7 @@ void main() {
       SharedPreferences.setMockInitialValues({_tokenKey: 'stored-jwt'});
 
       expect(await AuthService().restoreSession(), isTrue);
-      expect(api.tokenForUpload, 'stored-jwt');
+      expect(api.rawSessionToken, 'stored-jwt');
     });
 
     test('restoreSession() finds no session when the key is absent',
@@ -80,7 +80,7 @@ void main() {
       SharedPreferences.setMockInitialValues({_legacyTokenKey: 'legacy-jwt'});
 
       expect(await AuthService().restoreSession(), isTrue);
-      expect(api.tokenForUpload, 'legacy-jwt');
+      expect(api.rawSessionToken, 'legacy-jwt');
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString(_tokenKey), 'legacy-jwt');
     });
@@ -99,7 +99,7 @@ void main() {
           {_tokenKey: 'new-jwt', _legacyTokenKey: 'legacy-jwt'});
 
       expect(await AuthService().restoreSession(), isTrue);
-      expect(api.tokenForUpload, 'new-jwt');
+      expect(api.rawSessionToken, 'new-jwt');
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString(_tokenKey), 'new-jwt');
     });

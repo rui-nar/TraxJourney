@@ -42,9 +42,11 @@ class ApiClient {
   void clearToken() => _token = null;
   bool get isAuthenticated => _token != null;
 
-  /// Exposes the current JWT for multipart upload requests built outside
-  /// this class (e.g. ProjectsNotifier on web where dart:io is unavailable).
-  String? get tokenForUpload => _token;
+  /// The current JWT, for reading its claims (AuthNotifier's expiry check).
+  /// Never build a request header from it: send through this class, or use
+  /// [authorization] and [checkResponse]. The guard test
+  /// test/api/token_stays_in_api_client_test.dart enforces it (issue #703).
+  String? get rawSessionToken => _token;
 
   /// The signed-in account's user id, from the token's `sub` claim, or null
   /// with no token or one that does not parse. Not verified — the server does

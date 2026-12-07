@@ -170,7 +170,7 @@ void main() {
     test('ends the stored session too', () async {
       respond = _sessionEnded;
       final auth = signedIn(AuthService());
-      await AuthService().persistToken(api.tokenForUpload!);
+      await AuthService().persistToken(api.rawSessionToken!);
 
       await expectLater(api.get('/api/projects'), throwsA(isA<ApiException>()));
       await pumpEventQueue();

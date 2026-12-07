@@ -150,7 +150,7 @@ class AuthNotifier extends ChangeNotifier {
       if (restored) {
         _scopeCache(); // the token is set; the cache follows it now
 
-        final token = api.tokenForUpload;
+        final token = api.rawSessionToken;
         final expiry = token == null ? null : _jwtExpiry(token);
         final comfortablyValid = expiry != null &&
             expiry.difference(DateTime.now().toUtc()) > _kMinTokenLifetime;

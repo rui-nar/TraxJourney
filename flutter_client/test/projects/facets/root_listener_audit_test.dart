@@ -1287,7 +1287,6 @@ class W extends StatelessWidget {
           listen: false);
       final before = tester.widget<MapPanel>(find.byType(MapPanel));
       expect(before.notifier, same(n));
-      expect(before.notifier.photoAuthHeaders, n.photoAuthHeaders);
       expect(before.notifier.shareContentKey, n.shareContentKey);
 
       // A root change with no facet change: the panel is handed again.

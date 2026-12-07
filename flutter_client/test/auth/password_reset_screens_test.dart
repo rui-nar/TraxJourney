@@ -270,7 +270,7 @@ void main() {
       expect(req.url.path, '/api/auth/reset-password');
       expect(jsonDecode(req.body),
           {'token': 'tok-1', 'new_password': 'new-secret'});
-      expect(api.tokenForUpload, token);
+      expect(api.rawSessionToken, token);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('traxjourney_jwt'), token);
       expect(auth.user?.id, '42');
@@ -296,7 +296,7 @@ void main() {
 
       await fillAndSubmit(tester, 'new-secret', 'new-secret');
 
-      expect(api.tokenForUpload, token);
+      expect(api.rawSessionToken, token);
       expect(auth.user?.id, '42');
       expect(find.text('trips'), findsOneWidget);
     });
@@ -310,7 +310,7 @@ void main() {
       await fillAndSubmit(tester, 'new-secret', 'new-secret');
 
       expect(find.text(_deadLinkMessage), findsOneWidget);
-      expect(api.tokenForUpload, isNull);
+      expect(api.rawSessionToken, isNull);
       expect(auth.user, isNull);
 
       await tester.tap(find.text('Ask for a new link'));
@@ -331,7 +331,7 @@ void main() {
       await fillAndSubmit(tester, 'new-secret', 'new-secret');
 
       expect(find.text(_deadLinkMessage), findsOneWidget);
-      expect(api.tokenForUpload, before);
+      expect(api.rawSessionToken, before);
       expect(auth.user?.id, '7');
     });
   });

@@ -2555,18 +2555,12 @@ class ProjectNotifier extends ChangeNotifier
   // ── API config pass-throughs ───────────────────────────────────────────────
 
   String get apiBaseUrl => api.baseUrl;
-  String? get apiToken => api.tokenForUpload;
 
   String photoThumbUrl(String memId, String uuid) =>
       '${api.baseUrl}/api/memories/$memId/photos/$uuid/thumb';
 
   String photoFullUrl(String memId, String uuid) =>
       '${api.baseUrl}/api/memories/$memId/photos/$uuid';
-
-  Map<String, String> get photoAuthHeaders {
-    final token = api.tokenForUpload;
-    return token != null ? {'Authorization': 'Bearer $token'} : {};
-  }
 
   /// The image at [url] (a [photoThumbUrl] or [photoFullUrl]), loaded through
   /// [api] so a session-ended 401 signs the device out (issue #703). The

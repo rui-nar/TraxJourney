@@ -196,7 +196,7 @@ void main() {
           }
           return http.Response('{}', 404);
         }));
-    // No api.setToken(...) is called, so tokenForUpload is null and
+    // No api.setToken(...) is called, so rawSessionToken is null and
     // uploadJournalPhoto returns null immediately — a deterministic stand-in
     // for "the photo upload failed" that needs no real network I/O.
 
