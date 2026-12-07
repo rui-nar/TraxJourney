@@ -1,0 +1,77 @@
+# Review ledger — Crawlable home page, robots.txt and sitemap (#710)
+
+Subject: docs/plans/CRAWLABLE_HOME_PLAN.md
+Envelope: the plan's "Review envelope" section, plus REVIEW.md defaults
+
+## Round 1 — 2026-12-08, reviewed at 2ffd7745
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+
+Envelope questions, answered by the orchestrator: Flutter 3.50.1's generated
+service worker only unregisters itself (read in the SDK template), so nothing
+caches `/` and offline launch is outside the envelope; the web manifest's
+`start_url` moves to the new app entry path so an installed web app does not
+open on the marketing page (written into the plan, U3).
+
+### R1-1 — `/app` is the existing trip editor, and U3 as written redirects every signed-in user out of it
+- Trigger: a signed-in user opens a trip in the editor (`/app?trip=<id>`) → redirected to `/view` or `/projects`; the editor cannot be reached
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=M/shared, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: the entry path is `/start`; `/app` is left alone and a test pins it)
+
+### R1-2 — robots.txt Disallow hides the noindex header, so a linked share URL can be listed with its token
+- Trigger: a user posts a `/share/<token>` link on a public page (what share links are for) → the crawler obeys Disallow, never reads noindex, and can list the bare URL, token included; the same for the validation host
+- Scores: trigger=concrete (orchestrator, step 7: posting a share link in public is the normal use, not an unusual sequence), impact=security (a share token is the credential for the shared trip; F1), detect=silent, later=cheap, fix=S/local, confidence=inferred (Google's documented rule; no crawler run)
+- Decision: Fix now (D3). The triager returned Guard (D9) on trigger=plausible and impact=wrong-visible; raised under step 7 (floors) because the trigger is the feature's ordinary use and the thing exposed is a token
+- Revisit when: —
+- Guard: the triager's guard is kept as well: a post-deploy check of the search console in U4
+- Override: —
+- Outcome: fixed (plan: Decision 7 — robots.txt disallows only `/api/`; indexing is controlled by `X-Robots-Tag`)
+
+### R1-3 — JSON-LD `offers` cannot be built from the catalogue
+- Trigger: the U2 implementer parses `price_label` or hard-codes amounts → a structured price the server does not back
+- Scores: trigger=plausible, impact=wrong-visible, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: `tests/test_home_page.py` asserts the JSON-LD has no `offers` key; the plan drops `offers`
+- Override: —
+- Outcome: guard added (in the plan; lands with U2)
+
+### R1-4 — With `SITE_INDEXABLE` on and `MARKETING_SITE` off, robots.txt advertised a sitemap that answers 404
+- Trigger: a self-hoster sets only `SITE_INDEXABLE=1`
+- Scores: trigger=plausible, impact=cosmetic, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: a WARNING at startup for that combination, with a test (U1). The Decision 7 rewrite for R1-2 also stops robots.txt naming a sitemap that is not served
+- Override: —
+- Outcome: guard added (in the plan; lands with U1)
+
+### R1-5 — The base layout declared no favicon
+- Trigger: a visitor opens the home page → the browser asks for `/favicon.ico` and gets the shell; no tab icon
+- Scores: trigger=concrete, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=verified (triager)
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: `<link rel="icon" href="/favicon.png">` in the base layout, asserted in U1)
+
+### R1-6 — `og:image` is a root-relative path
+- Trigger: a link-preview scraper that requires an absolute `og:image` shows no image
+- Scores: trigger=plausible, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: a link preview of the home page shows no image, or a sharing validator flags `og:image` during launch checks; #712 (share previews) is the natural place to settle absolute image URLs
+- Guard: —
+- Override: —
+- Outcome: open
+
+### R1-7 — U2 replaces the placeholder `<h1>` that U1's test may assert
+- Trigger: U1's test asserts the placeholder text; U2 cannot edit that test and stops on X3
+- Scores: trigger=plausible, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: U2 escalates because `tests/test_marketing_site.py` fails after the body is replaced
+- Guard: —
+- Override: —
+- Outcome: open

@@ -85,14 +85,17 @@ readable HTML.
 
 4. **A signed-in visitor at `/` goes to the app, decided in the browser.** The
    home page's `<head>` carries one small inline script: if `localStorage`
-   holds `flutter.traxjourney_jwt`, `location.replace('/app')`. It runs before
+   holds `flutter.traxjourney_jwt`, `location.replace('/start')`. It runs before
    the body is painted. The server cannot decide this (the session is not a
-   cookie). A stale token costs one hop: `/app` sends a signed-out visitor to
+   cookie). A stale token costs one hop: `/start` sends a signed-out visitor to
    `/login`. *Rules out:* a session cookie just for routing (a new security
    surface for a redirect).
 
-5. **`/app` is a new Flutter route** that does what `/` does for a signed-in
+5. **`/start` is a new Flutter route** that does what `/` does for a signed-in
    user (`rootRedirectTarget`) and sends a signed-out one to `/login`. The
+   name is free: `/app` is the trip editor (`app_router.dart:269`) and must
+   not be touched (R1-1). The web manifest's `start_url` becomes `start`, so
+   an installed web app opens in the app and not on the marketing page. The
    Flutter `/` route and `WelcomeScreen` are untouched: self-hosted servers
    still land on them. On a marketing-enabled server they are reached only by
    an in-app `go('/')` while signed out, which is rare; retiring
@@ -104,16 +107,27 @@ readable HTML.
    (an unknown path answers the shell, which is not indexed). Real files
    served by the catch-all are unaffected.
 
-7. **`/robots.txt` is always served.**
-   - `SITE_INDEXABLE` off: `User-agent: *` / `Disallow: /`, and every HTML
-     page this plan serves, plus the legal pages, carries
-     `X-Robots-Tag: noindex, nofollow`.
-   - `SITE_INDEXABLE` on: allow everything except `/api/`, `/app`, `/share/`,
+7. **Indexing is controlled by headers, not by robots.txt.** A crawler that
+   is forbidden to fetch a URL never reads that URL's `noindex` and may still
+   list the bare address when someone links to it. For `/share/<token>` and
+   `/join/<token>`, which users post in public on purpose, that would put a
+   token in search results (R1-2). So:
+   - `/robots.txt` is always served and disallows only `/api/`. It names the
+     sitemap only when the sitemap is served (Decision 8).
+   - The shell is always `noindex` (Decision 6), which covers `/share/`,
      `/join/`, `/verify-email/`, `/reset-password/`, `/poster/`, `/video/`,
-     `/docs`, `/redoc`, `/scalar`, `/openapi.json`; and a `Sitemap:` line.
-   A self-hosted server therefore gets a "do not index" robots.txt unless it
-   opts in — a private instance should not be in a search engine by accident.
-   **(orchestrator default, owner to confirm)**
+     `/start` and every other app path.
+   - `/docs`, `/redoc`, `/scalar` and `/openapi.json` always carry
+     `X-Robots-Tag: noindex`.
+   - With `SITE_INDEXABLE` off, every response of the server carries
+     `X-Robots-Tag: noindex, nofollow`, set by one middleware.
+   A server that sets nothing is therefore not indexed at all — a private
+   instance should not be in a search engine by accident — and the only
+   indexable URLs anywhere are the marketing and legal pages of a server with
+   `SITE_INDEXABLE` on. Setting `SITE_INDEXABLE` without `MARKETING_SITE`
+   makes only the legal pages indexable and serves no sitemap; the server
+   logs a WARNING at startup saying so (guard for R1-4).
+   **(not indexed by default: orchestrator default, owner to confirm)**
 
 8. **`/sitemap.xml` lists the public pages** from one registry in code
    (`src/web_pages/site.py`): `/`, `/privacy`, `/terms`, and whatever later
@@ -143,7 +157,7 @@ readable HTML.
     screenshots the owner adds later.
 
 13. **`/docs`, `/redoc`, `/scalar` and `/openapi.json` stay public** and are
-    excluded by robots.txt. Closing them is a separate question.
+    marked noindex. Closing them is a separate question.
 
 ## Review envelope
 
@@ -159,19 +173,21 @@ REVIEW.md defaults apply, with these additions:
 - **Search-engine behaviour is outside what tests can prove.** "Indexed
   correctly" is checked by the owner in Search Console after deploy; findings
   that need a crawler's undocumented behaviour are outside the envelope.
-- **Flutter's service worker,** if the build registers one, may answer `/`
-  from its cache for a browser that has already loaded the app. That visitor
-  sees the app's own `/` handling, as today. Accepted.
+- **No service worker caches `/`.** Flutter 3.50.1 generates a service
+  worker that only unregisters itself (checked in the SDK's template), so a
+  browser always asks the server for `/`. Offline launch of the web app is
+  not something the app offers today and is outside the envelope.
 
 ## Boundaries crossed
 
 - **API contract:** none of the JSON API changes. Three new non-API routes.
   `/` changes only on servers that set `MARKETING_SITE`.
-- **Behaviour change for every server:** `/robots.txt` now exists and, by
-  default, disallows crawling; the shell response gains a header.
+- **Behaviour change for every server:** `/robots.txt` now exists; the shell
+  is never indexable; and a server that does not set `SITE_INDEXABLE` marks
+  every response `noindex`.
 - **Schema, stored data, export formats:** none.
-- **Clients (E5):** `/app` is new in the client; a server-rendered link to
-  `/app` reaching an older web bundle is not possible (web and server ship in
+- **Clients (E5):** `/start` is new in the client; a server-rendered link to
+  `/start` reaching an older web bundle is not possible (web and server ship in
   one image). Mobile apps never load `/`.
 
 ## Conventions
@@ -187,12 +203,12 @@ REVIEW.md defaults apply, with these additions:
 
 | # | Decision | Default taken | Affects | Decide by |
 |---|---|---|---|---|
-| O1 | robots.txt disallows by default on servers that do not opt in | Yes | Decision 7 | Before deploy |
+| O1 | A server that does not opt in is not indexed at all (noindex on every response) | Yes | Decision 7 | Before deploy |
 | O2 | Retire the Flutter `WelcomeScreen` on the web | Kept | Decision 5 | After launch |
 | O3 | Product screenshots for the home page | None; a marked slot | U2 | Before the soft launch (owner supplies) |
 | O4 | A French version | English only | U2 | After launch |
 | O5 | The copy itself (headline, plan names "Tier 1–3" as shown by the server) | Drafted in U2 | U2 | Before launch |
-| O6 | Public API docs | Left public, excluded from robots | Decision 13 | Any time |
+| O6 | Public API docs | Left public, marked noindex | Decision 13 | Any time |
 
 ## Execution units
 
@@ -210,11 +226,12 @@ REVIEW.md defaults apply, with these additions:
   - `src/web_pages/templates/site_base.html.jinja2` (new),
     `home.html.jinja2` (new, placeholder body only);
   - `api/router.py` (new routes before the catch-all, the catch-all's shell
-    response, `_legal_page`'s headers);
+    response, one middleware, one log line in `lifespan`);
   - `.env.example`;
   - `tests/test_marketing_site.py` (new);
-  - `tests/test_static_file_serving.py` and `tests/test_legal_pages.py`, only
-    for the new header on existing responses.
+  - `tests/test_static_file_serving.py`, `tests/test_legal_pages.py` and
+    other existing tests, only where they assert a response's exact headers
+    and the new robots header breaks them.
 - **Context:**
   - Read Decisions 1–3, 6–9.
   - `_legal_page` and its three routes (`api/router.py:572–607`) are the
@@ -231,19 +248,22 @@ REVIEW.md defaults apply, with these additions:
        `SITE_INDEXABLE` in (`1`, `true`, `yes`, `on`), read per call;
      - `public_origin()`: `FRONTEND_ORIGIN` without a trailing slash, default
        `http://localhost:5500`;
+     - `sitemap_served()`: both settings on;
      - `PAGES`: an ordered registry of `(path, changefreq)` for the marketing
        pages, starting with `/`; `sitemap_paths()` returns the registry plus
        `/privacy` and `/terms`;
      - `robots_txt() -> str` and `sitemap_xml() -> str` per Decisions 7 and 8;
      - `REDIRECT_SCRIPT` (the exact script text of Decision 4) and
-       `page_headers() -> dict`: `Cache-Control: no-cache`, the CSP of
-       Decision 9 with the script's sha256 (base64) computed at import, and
-       `X-Robots-Tag: noindex, nofollow` when not `indexable()`.
+       `page_headers() -> dict`: `Cache-Control: no-cache` and the CSP of
+       Decision 9 with the script's sha256 (base64) computed at import (the
+       middleware below adds the robots header).
   2. `site_base.html.jinja2`: `<!doctype html>`, `lang="en"`, charset,
      viewport, `color-scheme`, blocks `title`, `description`, `head_extra`,
      `content`; canonical and `og:url` from `public_origin()` + the page path;
      `og:title`, `og:description`, `og:type`, `og:site_name`, `og:image`
-     (`/icons/Icon-512.png`), `twitter:card` `summary`; a header (wordmark
+     (`/icons/Icon-512.png`), `twitter:card` `summary`; `<link rel="icon" type="image/png"
+     href="/favicon.png">` (the web build ships no `favicon.ico`, R1-5); a
+     header (wordmark
      linking `/`, nav: Privacy, Terms, Source code, "Sign in" → `/login`,
      "Start free" → `/register`) and a footer shaped like the legal pages'.
      One `{% block style %}` with a minimal inline `<style>`; U2 owns the
@@ -255,33 +275,45 @@ REVIEW.md defaults apply, with these additions:
      `redirect_script`). Keep `render_strava_return_confirm` untouched.
   5. `api/router.py`, before the catch-all:
      - `GET, HEAD /robots.txt` → `text/plain; charset=utf-8`, no-cache;
-     - `GET, HEAD /sitemap.xml` → `application/xml` when both settings are
-       on, else 404;
+     - `GET, HEAD /sitemap.xml` → `application/xml` when `sitemap_served()`,
+       else 404;
      - `GET, HEAD /` → the home page with `page_headers()` when
        `marketing_enabled()`; otherwise exactly today's answer: the shell
        with no-cache when the web build exists, 404 when it does not. Share
        one helper with the catch-all for "the shell response".
      - The shell response gets `X-Robots-Tag: noindex` (always).
-     - `_legal_page` adds `X-Robots-Tag: noindex, nofollow` when not
-       `indexable()`.
+     - One HTTP middleware: when not `indexable()`, set
+       `X-Robots-Tag: noindex, nofollow` on every response; otherwise set
+       `X-Robots-Tag: noindex` on `/docs`, `/redoc`, `/scalar` and
+       `/openapi.json` only. It never removes or weakens a value a handler
+       already set.
+     - In `lifespan`, log one WARNING when `indexable()` and not
+       `marketing_enabled()`: "SITE_INDEXABLE is set without MARKETING_SITE:
+       only the legal pages are indexable and no sitemap is served".
   6. `.env.example`: `MARKETING_SITE` and `SITE_INDEXABLE`, with a comment
      saying what each does and that a self-hosted server leaves both unset.
 - **Acceptance:** `tests/test_marketing_site.py`, each case with and without
   a web build where that matters:
-  - defaults: `/` is the shell (web build) or 404 (none); robots.txt is
-    `Disallow: /`; sitemap is 404; legal pages and shell carry noindex;
-  - `MARKETING_SITE=1` only: `/` is HTML containing the `<h1>`, not the
+  - defaults: `/` is the shell (web build) or 404 (none); robots.txt
+    disallows only `/api/` and names no sitemap; sitemap is 404; the legal
+    pages, the shell, a JSON API response and `/docs` all carry
+    `noindex, nofollow`;
+  - `MARKETING_SITE=1` only: `/` is HTML containing an `<h1>`, not the
     shell, with the CSP, `noindex, nofollow` and no-cache; HEAD answers 200;
-    sitemap 404; robots disallows;
-  - both on: `/` has no `X-Robots-Tag`; robots.txt allows `/`, disallows each
-    path of Decision 7 and names the sitemap; sitemap.xml is well-formed XML
+    sitemap 404;
+  - both on: `/` and `/privacy` have no `X-Robots-Tag`; `/docs` and the shell
+    (`/login`, `/share/abc`) carry `noindex`; robots.txt disallows only
+    `/api/` and names the sitemap; sitemap.xml is well-formed XML
     listing absolute URLs for `/`, `/privacy`, `/terms` on `FRONTEND_ORIGIN`;
     the shell (`/login`) still carries `noindex`;
   - the CSP's script hash equals the sha256 of the inline script actually
     rendered, and the page contains no other `<script` except
     `application/ld+json` blocks;
   - canonical and `og:url` equal `FRONTEND_ORIGIN + "/"`;
-  - a real file (`/main.dart.js`) carries no `X-Robots-Tag`;
+  - `SITE_INDEXABLE=1` only: robots.txt names no sitemap, sitemap is 404,
+    `/privacy` has no `X-Robots-Tag`, and starting the app logs the WARNING;
+  - both on: a real file (`/main.dart.js`) carries no `X-Robots-Tag`;
+  - the base layout links `/favicon.png`;
   - `/api/nope` is still a JSON 404.
   Commands: `uv run python -m pytest tests/test_marketing_site.py
   tests/test_static_file_serving.py tests/test_legal_pages.py
@@ -296,27 +328,34 @@ REVIEW.md defaults apply, with these additions:
   catch-all cannot share the shell helper without changing its behaviour.
 - **Depends on:** —
 
-#### U3 — Client: the `/app` route
+#### U3 — Client: the `/start` route
 
-- **Goal:** `/app` takes a signed-in user where `/` takes them today and a
+- **Goal:** `/start` takes a signed-in user where `/` takes them today and a
   signed-out one to `/login`.
 - **Scope:** `flutter_client/lib/src/core/app_router.dart`;
+  `flutter_client/web/manifest.json` (`start_url` only);
   `flutter_client/test/core/app_router_redirect_test.dart`.
 - **Context:** Decision 5; the redirect block at `app_router.dart:150–171` and
   the `/` route at 231–242; the existing redirect tests are the example.
 - **Do:**
-  1. Add a `GoRoute(path: '/app')` whose builder is the same neutral splash
+  1. Add a `GoRoute(path: '/start')` whose builder is the same neutral splash
      box native mobile uses for `/`.
-  2. In the redirect: signed in at `/app` → `rootRedirectTarget(auth.user?.id)`;
-     signed out at `/app` → `/login`. `/app` is not a public page. While
-     `auth.isLoading`, keep returning null as for every route.
-  3. Leave `/` exactly as it is.
+  2. In the redirect: signed in at `/start` →
+     `rootRedirectTarget(auth.user?.id)`; signed out at `/start` → `/login`.
+     `/start` is not a public page. While `auth.isLoading`, keep returning
+     null as for every route.
+  3. `manifest.json`: `"start_url": "start"`.
+  4. Leave `/` and the existing `/app` route (the trip editor) exactly as
+     they are.
 - **Acceptance:** new cases in `app_router_redirect_test.dart`: signed in with
-  and without a last opened trip; signed out; loading. The existing case "on
-  web, root keeps showing the marketing page" still passes unchanged.
+  and without a last opened trip; signed out; loading; and `/app?trip=<id>` for a signed-in user still
+  resolves to the editor through the auth redirect (no redirect). The
+  existing case "on web, root keeps showing the marketing page" still passes
+  unchanged.
   Command (test container): `flutter test test/core/app_router_redirect_test.dart`,
   then `flutter analyze`.
-- **Out of scope:** `WelcomeScreen`; `manifest.json`; any `go('/')` call site.
+- **Out of scope:** `WelcomeScreen`; any `go('/')` call site; the `/app`
+  route.
 - **Latitude:** none.
 - **Escalate if:** a file outside Scope is needed.
 - **Depends on:** —
@@ -387,8 +426,9 @@ REVIEW.md defaults apply, with these additions:
      - Footer from the base layout.
   3. JSON-LD in `head_extra`: one `SoftwareApplication` (`name`,
      `applicationCategory: "TravelApplication"`, `operatingSystem: "Web,
-     Android, iOS"`, `url`, and `offers` built from the plans when billing is
-     on). Serialise with `tojson`; never interpolate strings into it by hand.
+     Android, iOS"`, `url`). No `offers`: the catalogue has display labels,
+     not amounts and currencies, and a structured price the server does not
+     back is worse than none (R1-3). Serialise with `tojson`; never interpolate strings into it by hand.
   4. CSS: one inline `<style>` in the base layout; CSS variables for light and
      dark (`prefers-color-scheme`); a single-column layout under 720 px; no
      animation that ignores `prefers-reduced-motion`; text contrast at least
@@ -405,7 +445,8 @@ REVIEW.md defaults apply, with these additions:
     page; billing off: no plan section and no price;
   - trial configured: the sentence carries the configured plan name and days;
     `TRIAL_DAYS=0`: no trial sentence;
-  - the JSON-LD parses as JSON and its `url` is `FRONTEND_ORIGIN + "/"`;
+  - the JSON-LD parses as JSON, its `url` is `FRONTEND_ORIGIN + "/"`, and it
+    has no `offers` key (guard for R1-3);
   - no `http://` or `https://` URL in any `src=`, `@font-face` or stylesheet
     link; the only absolute links are to `REPO_URL` and the canonical/OG
     tags;
@@ -437,9 +478,13 @@ REVIEW.md defaults apply, with these additions:
      `SITE_INDEXABLE=1`; validation sets `MARKETING_SITE=1` only; how to
      check each (`curl -sI`, `curl /robots.txt`); the owner's one-off steps
      after the first production deploy (verify the site in a search console
-     and submit `/sitemap.xml`).
-  2. `README.md`: one paragraph: a self-hosted server serves a robots.txt that
-     asks crawlers to stay away, and how to change that.
+     and submit `/sitemap.xml`), and a check to repeat a few weeks later:
+     the console's report of indexed pages must show no `/share/`, `/join/`
+     or other app URL, and a `site:val.traxjourney.com` search must return
+     nothing (guard for R1-2).
+  2. `README.md`: one paragraph: a self-hosted server tells search engines
+     not to index it; `SITE_INDEXABLE=1` makes its legal pages indexable, and
+     the app itself is never indexed.
   3. `LAUNCH_QA.md`: checks for the home page signed out, signed in (lands in
      the app), on a phone, in dark mode, and with JavaScript disabled.
 - **Acceptance:** `uv run python -m pytest tests/test_docs_layout.py -q`; the
@@ -456,8 +501,8 @@ REVIEW.md defaults apply, with these additions:
   `/robots.txt` is plain text naming the sitemap; `/sitemap.xml` is valid XML.
 - On validation (`MARKETING_SITE` only) the same page is served and every
   response says noindex.
-- On a server with neither setting, `/` is what it was, and robots.txt asks
-  crawlers to stay away.
+- On a server with neither setting, `/` is what it was, and every response
+  says noindex.
 - A signed-in user opening `/` in a browser lands in the app, on the trip
   they last opened.
 - The page makes no third-party request and sets no cookie.
