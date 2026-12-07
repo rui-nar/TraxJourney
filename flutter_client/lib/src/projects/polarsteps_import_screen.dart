@@ -87,6 +87,63 @@ class _PolarstepsImportScreenState
     }
   }
 
+  /// Re-sync (or, after a confirmation, replace) the photos of an imported
+  /// [step] (#565), then reload the trip and poll for the downloads as the
+  /// import does.
+  Future<void> _resync(Map<String, dynamic> step,
+      {required bool replace}) async {
+    final notifier = context.read<PolarstepsImportNotifier>();
+    if (replace) {
+      final name = (step['name'] as String?)?.isNotEmpty == true
+          ? step['name'] as String
+          : 'this step';
+      final count = _photoLinkCount(step);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Replace all photos?'),
+          content: Text(
+              'Every photo of the memory "$name" is deleted first, including '
+              'photos you added by hand and photos upgraded from another '
+              'source. Then the step\'s $count '
+              '${count == 1 ? 'photo is' : 'photos are'} downloaded again '
+              'from Polarsteps.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Replace photos'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
+    final outcome = await notifier.resyncStepPhotos(step, replace: replace);
+    if (!mounted) return;
+
+    if (outcome.prepared) {
+      final projectNotifier = context.read<ProjectNotifier>();
+      projectNotifier.load(widget.projectRef.orKnown(projectNotifier.ref));
+      projectNotifier.startPhotoPolling(widget.projectRef);
+    }
+
+    final queued = '${outcome.queued} '
+        '${outcome.queued == 1 ? 'photo' : 'photos'} queued';
+    final text = outcome.success
+        ? queued
+        : outcome.prepared
+            ? '$queued, ${outcome.failed} failed'
+            : outcome.message ?? 'Could not re-sync the photos';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(text)),
+    );
+  }
+
   void _showFailureDetails(
       BuildContext context, List<ImportFailure> failures) {
     if (!context.mounted) return;
@@ -202,7 +259,7 @@ class _PolarstepsImportScreenState
     }
 
     // Phase 2: step list
-    return _StepList(notifier: notifier);
+    return _StepList(notifier: notifier, onResync: _resync);
   }
 
   Widget _buildBottomBar(
@@ -408,10 +465,54 @@ class _TripList extends StatelessWidget {
 
 // ── Step list (phase 2) ────────────────────────────────────────────────────────
 
+/// How many of [step]'s photos have a link to download from.
+int _photoLinkCount(Map<String, dynamic> step) =>
+    ((step['photos'] as List?)?.cast<Map<String, dynamic>>() ?? [])
+        .where((p) => (p['url'] as String?)?.isNotEmpty == true)
+        .length;
+
+enum _ResyncAction { resync, replace }
+
 class _StepList extends StatelessWidget {
   final PolarstepsImportNotifier notifier;
+  final Future<void> Function(Map<String, dynamic> step,
+      {required bool replace}) onResync;
 
-  const _StepList({required this.notifier});
+  const _StepList({required this.notifier, required this.onResync});
+
+  /// The trailing menu of an imported step that names its memory: "Re-sync
+  /// photos", and for the trip's owner "Replace all photos…" (disabled when
+  /// the step has no photo link). Progress replaces it while a run is going.
+  Widget _resyncMenu(Map<String, dynamic> step, int? id) {
+    if (id != null && notifier.resyncingStepIds.contains(id)) {
+      return const Padding(
+        padding: EdgeInsets.all(12),
+        child: SizedBox(
+          width: 24,
+          height: 24,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      );
+    }
+    return PopupMenuButton<_ResyncAction>(
+      tooltip: 'Photo actions',
+      enabled: !notifier.isImporting,
+      onSelected: (action) =>
+          onResync(step, replace: action == _ResyncAction.replace),
+      itemBuilder: (_) => [
+        const PopupMenuItem(
+          value: _ResyncAction.resync,
+          child: Text('Re-sync photos'),
+        ),
+        if (notifier.ownsTrip)
+          PopupMenuItem(
+            value: _ResyncAction.replace,
+            enabled: _photoLinkCount(step) > 0,
+            child: const Text('Replace all photos…'),
+          ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -473,7 +574,7 @@ class _StepList extends StatelessWidget {
               final selected =
                   !alreadyImported && id != null && notifier.selectedStepIds.contains(id);
 
-              return CheckboxListTile(
+              final tile = CheckboxListTile(
                 value: alreadyImported ? false : selected,
                 onChanged: alreadyImported || id == null || notifier.isImporting
                     ? null
@@ -510,6 +611,13 @@ class _StepList extends StatelessWidget {
                         ),
                       )
                     : null,
+              );
+              if (!alreadyImported || step['memory_id'] == null) return tile;
+              return Row(
+                children: [
+                  Expanded(child: tile),
+                  _resyncMenu(step, id),
+                ],
               );
             },
           ),
