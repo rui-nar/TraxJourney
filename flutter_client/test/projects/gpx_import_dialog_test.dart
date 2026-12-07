@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
+import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/gpx_import_dialog.dart';
 
@@ -198,8 +199,13 @@ Widget _harness(
   String? tripStart,
   String? tripEnd,
   ({String name, Uint8List bytes})? initialFile,
-}) =>
-    MaterialApp(
+  void Function()? onSessionEnded,
+}) {
+  // The dialog sends through the global [api]; the tests' MockClient sits in it.
+  api = ApiClient(httpClient: client ?? recorder.client())
+    ..setToken('tok')
+    ..onSessionEnded = onSessionEnded;
+  return MaterialApp(
       home: Scaffold(
         body: Builder(
           builder: (context) => ElevatedButton(
@@ -208,7 +214,6 @@ Widget _harness(
                 context: context,
                 builder: (_) => GpxImportDialog(
                   projectRef: _ref,
-                  httpClient: client ?? recorder.client(),
                   tripStart: tripStart,
                   tripEnd: tripEnd,
                   initialFile: initialFile,
@@ -220,6 +225,7 @@ Widget _harness(
         ),
       ),
     );
+}
 
 Future<void> _openAndPick(WidgetTester tester) async {
   FilePickerPlatform.instance = _FakeFilePickerPlatform(
@@ -235,6 +241,9 @@ ElevatedButton _confirmButton(WidgetTester tester) => tester
     .widget<ElevatedButton>(find.byKey(const ValueKey('gpx_import_confirm')));
 
 void main() {
+  final savedApi = api;
+  tearDown(() => api = savedApi);
+
   testWidgets('the file is read as soon as it is picked', (tester) async {
     final recorder = _Recorder();
     await tester.pumpWidget(_harness(recorder));
@@ -1025,6 +1034,41 @@ void main() {
 
       expect(find.textContaining('has no times'), findsOneWidget);
       expect(find.text('Which track?'), findsOneWidget);
+    });
+  });
+  group('a session-ended 401', () {
+    http.Response sessionEnded() => http.Response('{"detail":"Session expired"}', 401,
+        headers: {'www-authenticate': 'Bearer error="invalid_token"'});
+
+    Future<int> pickWith(WidgetTester tester, http.Response answer) async {
+      var fired = 0;
+      final recorder = _Recorder();
+      await tester.pumpWidget(_harness(recorder,
+          client: MockClient((_) async => answer),
+          onSessionEnded: () => fired++));
+      await _openAndPick(tester);
+      return fired;
+    }
+
+    testWidgets('on the GPX upload fires onSessionEnded, and the dialog '
+        'still shows its usual refusal', (tester) async {
+      final fired = await pickWith(tester, sessionEnded());
+
+      expect(fired, 1);
+      expect(find.textContaining('Session expired'), findsOneWidget);
+    });
+
+    testWidgets('a plain 401 does not fire it', (tester) async {
+      final fired = await pickWith(tester, http.Response('{"detail":"Bad credentials"}', 401));
+
+      expect(fired, 0);
+      expect(find.textContaining('Bad credentials'), findsOneWidget);
+    });
+
+    testWidgets('a 404 does not fire it', (tester) async {
+      final fired = await pickWith(tester, http.Response('{"detail":"no"}', 404));
+
+      expect(fired, 0);
     });
   });
 }

@@ -246,8 +246,7 @@ class SyncImportNotifier extends ChangeNotifier {
   }
 
   Future<void> _uploadPhotoFromUrl(String memId, String photoUrl) async {
-    final token = _api.tokenForUpload;
-    if (token == null) return;
+    if (!_api.isAuthenticated) return;
     final photoResp = await http.get(Uri.parse(photoUrl));
     if (photoResp.statusCode < 200 || photoResp.statusCode >= 300) return;
     final bytes = photoResp.bodyBytes;
@@ -256,9 +255,8 @@ class SyncImportNotifier extends ChangeNotifier {
     final uploadUri =
         Uri.parse('${_api.baseUrl}/api/memories/$memId/photos');
     final request = http.MultipartRequest('POST', uploadUri)
-      ..headers['Authorization'] = 'Bearer $token'
       ..files
           .add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
-    await request.send();
+    await _api.send(request);
   }
 }

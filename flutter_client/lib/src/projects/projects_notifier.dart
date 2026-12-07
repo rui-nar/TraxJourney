@@ -211,7 +211,7 @@ class ProjectsNotifier extends ChangeNotifier {
     required String filename,
     ImportConflictChoice? onConflict,
   }) async {
-    final token = api.tokenForUpload;
+    final auth = api.authorization();
     final route = filename.toLowerCase().endsWith('.$kProjectZipExtension')
         ? 'import-zip'
         : 'import';
@@ -220,11 +220,12 @@ class ProjectsNotifier extends ChangeNotifier {
       url: onConflict == null
           ? url
           : url.replace(queryParameters: {'on_conflict': onConflict.queryValue}),
-      headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      headers: auth.headers,
       field: 'file',
       filename: filename,
       file: file,
     );
+    api.checkResponse(res.statusCode, res.headers, auth.token);
     if (res.statusCode != 201) {
       throw ApiException(res.statusCode, res.body);
     }
