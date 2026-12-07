@@ -93,6 +93,11 @@ class _PolarstepsImportScreenState
   Future<void> _resync(Map<String, dynamic> step,
       {required bool replace}) async {
     final notifier = context.read<PolarstepsImportNotifier>();
+    // Read before any await: the trip must still reload and poll if the user
+    // leaves this screen mid-run, and the app-wide ProjectNotifier outlives
+    // it — otherwise a replace leaves its deleted photos on screen.
+    final projectNotifier = context.read<ProjectNotifier>();
+    final projectRef = widget.projectRef;
     if (replace) {
       final name = (step['name'] as String?)?.isNotEmpty == true
           ? step['name'] as String
@@ -124,13 +129,12 @@ class _PolarstepsImportScreenState
     }
 
     final outcome = await notifier.resyncStepPhotos(step, replace: replace);
-    if (!mounted) return;
 
     if (outcome.prepared) {
-      final projectNotifier = context.read<ProjectNotifier>();
-      projectNotifier.load(widget.projectRef.orKnown(projectNotifier.ref));
-      projectNotifier.startPhotoPolling(widget.projectRef);
+      projectNotifier.load(projectRef.orKnown(projectNotifier.ref));
+      projectNotifier.startPhotoPolling(projectRef);
     }
+    if (!mounted) return;
 
     final queued = '${outcome.queued} '
         '${outcome.queued == 1 ? 'photo' : 'photos'} queued';
