@@ -32,8 +32,14 @@ class StreamedTripFile implements TripFile {
   Stream<List<int>> openRead() => _open();
 }
 
-/// The server's answer to an upload: its status and its body as text.
-typedef TripFileUploadResponse = ({int statusCode, String body});
+/// The server's answer to an upload: its status, its body as text and its
+/// headers, with lower-cased names as `package:http` gives them (the session
+/// check reads `www-authenticate`, issue #703).
+typedef TripFileUploadResponse = ({
+  int statusCode,
+  String body,
+  Map<String, String> headers,
+});
 
 /// Sends a [TripFile] as the one file part of a multipart POST.
 abstract interface class TripFileUploader {

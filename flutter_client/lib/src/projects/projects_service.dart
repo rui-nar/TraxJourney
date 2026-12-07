@@ -32,10 +32,8 @@ class ProjectsService {
       'POST',
       Uri.parse('${api.baseUrl}/api/projects/import'),
     )
-      ..headers['Authorization'] = 'Bearer ${api.tokenForUpload}'
       ..files.add(await http.MultipartFile.fromPath('file', file.path));
-    final streamed = await request.send();
-    final res = await http.Response.fromStream(streamed);
+    final res = await api.send(request);
     if (res.statusCode != 201) throw ApiException(res.statusCode, res.body);
     if (res.body.isEmpty) return {};
     final decoded = jsonDecode(res.body);

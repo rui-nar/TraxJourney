@@ -85,7 +85,7 @@ Future<_FakeTransport> _pump(WidgetTester tester) async {
     controller: controller,
     caps: const _FakeCaps(true),
     thumbUrl: (memId, uuid) => 'https://example/$memId/$uuid',
-    authHeaders: const {},
+    imageOf: (url) => NetworkImage(url),
   );
 
   await tester.pumpWidget(MaterialApp(

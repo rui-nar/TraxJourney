@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
+import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/photos/immich_source.dart';
 import 'package:traxjourney_client/src/photos/perceptual_hash.dart';
 import 'package:traxjourney_client/src/photos/photo_match.dart';
@@ -23,7 +24,14 @@ Uint8List _checkerboardPngBytes({int size = 32, int block = 4, bool invert = fal
 }
 
 const _baseUrl = 'https://traxjourney.example.com';
-const _authHeaders = {'Authorization': 'Bearer test-token'};
+/// An [ApiClient] on [_baseUrl] signed in as `test-token`, over [mock].
+ApiClient _api(http.Client mock, {void Function()? onSessionEnded}) =>
+    ApiClient(baseUrl: _baseUrl, httpClient: mock)
+      ..setToken('test-token')
+      ..onSessionEnded = onSessionEnded;
+
+http.Response _sessionEnded() => http.Response('{}', 401,
+    headers: {'www-authenticate': 'Bearer error="invalid_token"'});
 
 Map<String, dynamic> _rawCandidate({
   String id = 'asset-1',
@@ -44,6 +52,32 @@ Map<String, dynamic> _rawCandidate({
 
 void main() {
   group('fetchImmichCandidatesForDay', () {
+    test('a session-ended 401 fires onSessionEnded once and yields no candidates', () async {
+      var fired = 0;
+      final candidates = await fetchImmichCandidatesForDay(
+        baseUrl: _baseUrl,
+        dayStartUtc: DateTime.utc(2026, 7, 10),
+        dayEndUtc: DateTime.utc(2026, 7, 11),
+        api: _api(MockClient((_) async => _sessionEnded()), onSessionEnded: () => fired++),
+      );
+      expect(candidates, isEmpty);
+      expect(fired, 1);
+    });
+
+    test('a plain 401 or a 404 does not fire onSessionEnded', () async {
+      var fired = 0;
+      for (final res in [http.Response('{}', 401), http.Response('{}', 404)]) {
+        final candidates = await fetchImmichCandidatesForDay(
+          baseUrl: _baseUrl,
+          dayStartUtc: DateTime.utc(2026, 7, 10),
+          dayEndUtc: DateTime.utc(2026, 7, 11),
+          api: _api(MockClient((_) async => res), onSessionEnded: () => fired++),
+        );
+        expect(candidates, isEmpty);
+      }
+      expect(fired, 0);
+    });
+
     test('parses a well-formed search response', () async {
       final mock = MockClient((req) async {
         expect(req.method, 'POST');
@@ -62,10 +96,9 @@ void main() {
 
       final candidates = await fetchImmichCandidatesForDay(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         dayStartUtc: DateTime.utc(2026, 7, 10),
         dayEndUtc: DateTime.utc(2026, 7, 11),
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(candidates, hasLength(1));
@@ -81,10 +114,9 @@ void main() {
 
       final candidates = await fetchImmichCandidatesForDay(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         dayStartUtc: DateTime.utc(2026, 7, 10),
         dayEndUtc: DateTime.utc(2026, 7, 11),
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(candidates, isEmpty);
@@ -95,10 +127,9 @@ void main() {
 
       final candidates = await fetchImmichCandidatesForDay(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         dayStartUtc: DateTime.utc(2026, 7, 10),
         dayEndUtc: DateTime.utc(2026, 7, 11),
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(candidates, isEmpty);
@@ -109,10 +140,9 @@ void main() {
 
       final candidates = await fetchImmichCandidatesForDay(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         dayStartUtc: DateTime.utc(2026, 7, 10),
         dayEndUtc: DateTime.utc(2026, 7, 11),
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(candidates, isEmpty);
@@ -132,10 +162,9 @@ void main() {
 
       final candidates = await fetchImmichCandidatesForDay(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         dayStartUtc: DateTime.utc(2026, 7, 10),
         dayEndUtc: DateTime.utc(2026, 7, 11),
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(candidates, hasLength(1));
@@ -147,10 +176,9 @@ void main() {
 
       final candidates = await fetchImmichCandidatesForDay(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         dayStartUtc: DateTime.utc(2026, 7, 10),
         dayEndUtc: DateTime.utc(2026, 7, 11),
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(candidates, isEmpty);
@@ -175,10 +203,9 @@ void main() {
 
       final candidates = await fetchImmichCandidatesForDay(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         dayStartUtc: DateTime.utc(2026, 7, 10),
         dayEndUtc: DateTime.utc(2026, 7, 11),
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(candidates[0].localTakenAt, DateTime.utc(2026, 7, 10, 8, 0));
@@ -245,9 +272,8 @@ void main() {
 
       await fetchImmichCandidatesForLocalDay(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         date: '2026-07-10',
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(DateTime.parse(sent!['taken_after'] as String),
@@ -336,9 +362,8 @@ void main() {
 
       final photo = await downloadImmichCandidate(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         candidate: candidate,
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(photo.bytes, bytes);
@@ -356,9 +381,8 @@ void main() {
 
       final photo = await downloadImmichCandidate(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         candidate: candidate,
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(looksLikeSamePhoto(photo.candidate?.pHash, thumbnailHash), isTrue);
@@ -371,12 +395,24 @@ void main() {
 
       final photo = await downloadImmichCandidate(
         baseUrl: _baseUrl,
-        authHeaders: _authHeaders,
         candidate: candidate,
-        httpClient: mock,
+        api: _api(mock),
       );
 
       expect(looksLikeSamePhoto(photo.candidate?.pHash, thumbnailHash), isFalse);
+    });
+
+    test('a session-ended 401 fires onSessionEnded once and throws', () async {
+      var fired = 0;
+      await expectLater(
+        downloadImmichCandidate(
+          baseUrl: _baseUrl,
+          candidate: candidate,
+          api: _api(MockClient((_) async => _sessionEnded()), onSessionEnded: () => fired++),
+        ),
+        throwsA(isA<Exception>()),
+      );
+      expect(fired, 1);
     });
 
     test('a non-2xx response throws instead of returning an unusable photo', () async {
@@ -385,9 +421,8 @@ void main() {
       await expectLater(
         downloadImmichCandidate(
           baseUrl: _baseUrl,
-          authHeaders: _authHeaders,
           candidate: candidate,
-          httpClient: mock,
+          api: _api(mock),
         ),
         throwsA(isA<Exception>()),
       );

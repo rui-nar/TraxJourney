@@ -56,7 +56,7 @@ void showSocialShareDialog(
         controller: controller,
         caps: caps,
         thumbUrl: (memId, uuid) => notifier.photoThumbUrl(memId, uuid),
-        authHeaders: notifier.photoAuthHeaders,
+        imageOf: notifier.photoImage,
         sheet: sheet,
       );
 
@@ -114,7 +114,7 @@ class SocialShareModal extends StatefulWidget {
 
   /// Resolves a thumbnail URL for `(memoryId, photoUuid)`.
   final String Function(String memoryId, String photoUuid) thumbUrl;
-  final Map<String, String> authHeaders;
+  final ImageProvider Function(String url) imageOf;
 
   /// When true, render the bottom-sheet affordances (grab handle, roomy footer).
   final bool sheet;
@@ -125,7 +125,7 @@ class SocialShareModal extends StatefulWidget {
     required this.controller,
     required this.caps,
     required this.thumbUrl,
-    required this.authHeaders,
+    required this.imageOf,
     this.initialMemoryPublicId,
     this.sheet = false,
   });
@@ -334,7 +334,7 @@ class _SocialShareModalState extends State<SocialShareModal> {
             isSelected: _selectedPhotos.contains,
             thumbUrl: (uuid) =>
                 widget.thumbUrl(_memory['id'].toString(), uuid),
-            headers: widget.authHeaders,
+            imageOf: widget.imageOf,
             onToggle: _busy
                 ? null
                 : (uuid) => setState(() {
@@ -654,14 +654,14 @@ class _PhotoStrip extends StatelessWidget {
   final List<String> photos;
   final bool Function(String uuid) isSelected;
   final String Function(String uuid) thumbUrl;
-  final Map<String, String> headers;
+  final ImageProvider Function(String url) imageOf;
   final ValueChanged<String>? onToggle;
 
   const _PhotoStrip({
     required this.photos,
     required this.isSelected,
     required this.thumbUrl,
-    required this.headers,
+    required this.imageOf,
     required this.onToggle,
   });
 
@@ -677,7 +677,7 @@ class _PhotoStrip extends StatelessWidget {
               child: _PhotoChip(
                 key: ValueKey('share_photo_$uuid'),
                 url: thumbUrl(uuid),
-                headers: headers,
+                imageOf: imageOf,
                 selected: isSelected(uuid),
                 onTap: onToggle == null ? null : () => onToggle!(uuid),
               ),
@@ -690,14 +690,14 @@ class _PhotoStrip extends StatelessWidget {
 
 class _PhotoChip extends StatelessWidget {
   final String url;
-  final Map<String, String> headers;
+  final ImageProvider Function(String url) imageOf;
   final bool selected;
   final VoidCallback? onTap;
 
   const _PhotoChip({
     super.key,
     required this.url,
-    required this.headers,
+    required this.imageOf,
     required this.selected,
     required this.onTap,
   });
@@ -724,9 +724,8 @@ class _PhotoChip extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Image.network(
-              url,
-              headers: headers,
+            Image(
+              image: imageOf(url),
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => Container(
                 color: cs.surfaceContainerHighest,

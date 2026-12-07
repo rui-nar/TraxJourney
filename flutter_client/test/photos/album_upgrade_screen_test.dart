@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 
+import 'package:traxjourney_client/src/api/api_image.dart';
 import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/photos/album_upgrade_notifier.dart';
@@ -16,6 +17,10 @@ import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
 const _mb = 1024 * 1024;
+
+/// A valid 1x1 PNG, so a thumbnail decodes.
+final _onePixelPng = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
 
 Map<String, dynamic> _summary({
   Map<String, int> counts = const {},
@@ -120,6 +125,8 @@ class _Server {
     {'id': 'alb1', 'name': 'Japan', 'asset_count': 40, 'start_date': '2026-07-01', 'end_date': '2026-07-20', 'thumb_url': null, 'shared': false},
   ];
   final requests = <http.Request>[];
+  /// Answer for thumbnail requests; null keeps the generic 404.
+  http.Response? thumb;
 
   Iterable<http.Request> where(String method, Pattern path) =>
       requests.where((r) => r.method == method && r.url.path.contains(path));
@@ -132,6 +139,9 @@ class _Server {
   Future<http.Response> handle(http.Request r) async {
     requests.add(r);
     final path = r.url.path;
+    if (thumb != null && (path.endsWith('/thumb') || path.endsWith('/thumbnail'))) {
+      return thumb!;
+    }
     if (path == '/api/immich/status') return _ok({'connected': connected});
     if (path == '/api/immich/albums') return _ok({'albums': albums});
     if (path.endsWith('/photo-upgrade/scans/latest')) {
@@ -512,6 +522,34 @@ void main() {
       expect(tester.widget<Checkbox>(find.byKey(const ValueKey('row-check-1'))).value, isTrue);
     });
 
+    testWidgets('row thumbnails are fetched through the ApiClient with the token', (tester) async {
+      imageCache.clear();
+      imageCache.clearLiveImages();
+      _server.rows = [_row(1)];
+      _server.scan = _scan(summary: _summary(counts: {'proposed': 1}, high: 1));
+      _server.thumb = http.Response.bytes(_onePixelPng, 200);
+      await _pumpApp(tester);
+
+      final thumbs = _server.requests.where((r) => r.url.path.endsWith('/thumb'));
+      expect(thumbs, isNotEmpty);
+      expect(thumbs.every((r) => r.headers['Authorization'] == 'Bearer jwt'), isTrue);
+    });
+
+    testWidgets('a session-ended 401 on a row thumbnail fires onSessionEnded', (tester) async {
+      var fired = 0;
+      api.onSessionEnded = () => fired++;
+      // An earlier test cached these URLs (the key is the URL, as for NetworkImage).
+      imageCache.clear();
+      imageCache.clearLiveImages();
+      _server.rows = [_row(1)];
+      _server.scan = _scan(summary: _summary(counts: {'proposed': 1}, high: 1));
+      _server.thumb = http.Response('{}', 401,
+          headers: {'www-authenticate': 'Bearer error="invalid_token"'});
+      await _pumpApp(tester);
+
+      expect(fired, greaterThan(0));
+    });
+
     testWidgets('compare asks Immich for the preview and never the original', (tester) async {
       _server.rows = [_row(1)];
       _server.scan = _scan(summary: _summary(counts: {'proposed': 1}, high: 1));
@@ -523,7 +561,7 @@ void main() {
       final urls = tester
           .widgetList<Image>(find.byType(Image))
           .map((i) => i.image)
-          .whereType<NetworkImage>()
+          .whereType<ApiImage>()
           .map((i) => i.url)
           .toList();
       expect(urls.where((u) => u.contains('/api/immich/assets/a1/thumbnail?size=preview')),

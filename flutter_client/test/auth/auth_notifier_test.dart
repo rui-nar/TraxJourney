@@ -41,7 +41,7 @@ Map<String, dynamic> _userMap({String email = 'restored@example.com'}) => {
 
 /// Fake AuthService: restoreSession() plants [token] on the real (global)
 /// `api` singleton, exactly like the real AuthService does, so
-/// AuthNotifier's `api.tokenForUpload` read sees it. getMe()/logout() are
+/// AuthNotifier's `api.rawSessionToken` read sees it. getMe()/logout() are
 /// driven explicitly per test.
 class _FakeAuthService extends AuthService {
   _FakeAuthService(this.token,

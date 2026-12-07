@@ -62,7 +62,7 @@ class _FakeUploader implements TripFileUploader {
 }
 
 TripFileUploadResponse _created(String name) =>
-    (statusCode: 201, body: jsonEncode({'trip_id': name, 'name': name, 'outcome': 'created'}));
+    (statusCode: 201, body: jsonEncode({'trip_id': name, 'name': name, 'outcome': 'created'}), headers: const {});
 
 /// A picked file of [size] bytes (null: its length could not be read) that
 /// fails the test if anything reads it.
@@ -150,6 +150,7 @@ void main() {
             'code': 'name_conflict',
             'name': 'Alps',
           }),
+          headers: const {},
         ),
         _created('Alps (2)'),
       ]);
@@ -175,7 +176,7 @@ void main() {
     });
 
     test("maps the uploader's error answer as before", () async {
-      final uploader = _FakeUploader([(statusCode: 413, body: '<html>')]);
+      final uploader = _FakeUploader([(statusCode: 413, body: '<html>', headers: const {})]);
       final notifier =
           ProjectsNotifier(_FakeProjectsService(), uploader: uploader);
 

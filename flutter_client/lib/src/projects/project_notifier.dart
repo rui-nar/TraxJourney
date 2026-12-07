@@ -6,9 +6,10 @@ import 'dart:convert';
 
 import 'package:cryptography_plus/cryptography_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart' show Color;
+import 'package:material_ui/material_ui.dart' show Color, ImageProvider;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../api/api_image.dart';
 import '../api/client.dart';
 import '../billing/billing_service.dart' show QuotaError;
 import '../core/perf_timing.dart';
@@ -2554,7 +2555,6 @@ class ProjectNotifier extends ChangeNotifier
   // ── API config pass-throughs ───────────────────────────────────────────────
 
   String get apiBaseUrl => api.baseUrl;
-  String? get apiToken => api.tokenForUpload;
 
   String photoThumbUrl(String memId, String uuid) =>
       '${api.baseUrl}/api/memories/$memId/photos/$uuid/thumb';
@@ -2562,10 +2562,14 @@ class ProjectNotifier extends ChangeNotifier
   String photoFullUrl(String memId, String uuid) =>
       '${api.baseUrl}/api/memories/$memId/photos/$uuid';
 
-  Map<String, String> get photoAuthHeaders {
-    final token = api.tokenForUpload;
-    return token != null ? {'Authorization': 'Bearer $token'} : {};
-  }
+  /// The image at [url] (a [photoThumbUrl] or [photoFullUrl]), loaded through
+  /// [api] so a session-ended 401 signs the device out (issue #703). The
+  /// public share view overrides it to send no token.
+  ImageProvider photoImage(String url) => ApiImage(api, url);
+
+  /// The bytes at [url], for loaders that keep their own cache (the map
+  /// marker thumbnails). Fetched through [api]; throws on a non-2xx answer.
+  Future<Uint8List> photoBytes(String url) => fetchApiBytes(api, url);
 
   // ── Immich (photo-upgrade source, issue #33) ────────────────────────────────
 

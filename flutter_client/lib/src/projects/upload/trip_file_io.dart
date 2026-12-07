@@ -46,6 +46,6 @@ class HttpTripFileUploader implements TripFileUploader {
           field, streamed.openRead(), streamed.size,
           filename: filename));
     final res = await http.Response.fromStream(await request.send());
-    return (statusCode: res.statusCode, body: res.body);
+    return (statusCode: res.statusCode, body: res.body, headers: res.headers);
   }
 }

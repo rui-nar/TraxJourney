@@ -190,7 +190,6 @@ class _AlbumUpgradeScreenState extends State<AlbumUpgradeScreen> {
 
   Widget _setup(BuildContext context, AlbumUpgradeNotifier n) {
     final theme = Theme.of(context);
-    final headers = n.service.authHeaders;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -219,8 +218,9 @@ class _AlbumUpgradeScreenState extends State<AlbumUpgradeScreen> {
               album: a,
               selected: a.id == n.selectedAlbumId,
               overlapsTrip: n.albumOverlapsTrip(a),
-              thumbUrl: a.thumbUrl == null ? null : n.service.albumThumbUrl(a.thumbUrl!),
-              headers: headers,
+              thumb: a.thumbUrl == null
+                  ? null
+                  : n.service.image(n.service.albumThumbUrl(a.thumbUrl!)),
               onTap: () => n.selectAlbum(a.id),
             ),
         const SizedBox(height: 12),

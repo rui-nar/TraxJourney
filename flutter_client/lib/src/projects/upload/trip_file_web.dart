@@ -82,11 +82,23 @@ class FetchTripFileUploader implements TripFileUploader {
           )
           .toDart;
       final body = (await res.text().toDart).toDart;
-      return (statusCode: res.status, body: body);
+      final responseHeaders = <String, String>{};
+      (res.headers as _IterableHeaders)
+          .forEach((String value, String name, [JSAny? _]) {
+        responseHeaders[name.toLowerCase()] = value;
+      }.toJS);
+      return (statusCode: res.status, body: body, headers: responseHeaders);
     } catch (e) {
       // A rejected fetch is a JS error, not an Exception: give the caller
       // the same ClientException package:http's BrowserClient threw.
       throw http.ClientException('$e', url);
     }
   }
+}
+
+/// `Headers.forEach`, which package:web does not declare; the same
+/// workaround package:http's BrowserClient uses to read response headers.
+@JS()
+extension type _IterableHeaders._(JSObject _) implements JSObject {
+  external void forEach(JSFunction fn);
 }

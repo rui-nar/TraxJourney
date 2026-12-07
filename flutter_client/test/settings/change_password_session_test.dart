@@ -66,7 +66,7 @@ void main() {
       }
       return _json(200, {});
     }));
-    expect(api.tokenForUpload, oldToken);
+    expect(api.rawSessionToken, oldToken);
     auth = AuthNotifier(AuthService())
       ..updateUser({'id': '7', 'email': 'a@example.com'});
   });

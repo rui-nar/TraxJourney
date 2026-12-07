@@ -42,9 +42,11 @@ class ApiClient {
   void clearToken() => _token = null;
   bool get isAuthenticated => _token != null;
 
-  /// Exposes the current JWT for multipart upload requests built outside
-  /// this class (e.g. ProjectsNotifier on web where dart:io is unavailable).
-  String? get tokenForUpload => _token;
+  /// The current JWT, for reading its claims (AuthNotifier's expiry check).
+  /// Never build a request header from it: send through this class, or use
+  /// [authorization] and [checkResponse]. The guard test
+  /// test/api/token_stays_in_api_client_test.dart enforces it (issue #703).
+  String? get rawSessionToken => _token;
 
   /// The signed-in account's user id, from the token's `sub` claim, or null
   /// with no token or one that does not parse. Not verified — the server does
@@ -73,12 +75,75 @@ class ApiClient {
 
   /// Fires [onSessionEnded] when [res] ends the session [sentToken] belongs
   /// to and that session is still the device's (see there).
-  void _checkSessionEnded(http.Response res, String? sentToken) {
-    if (res.statusCode != 401 || sentToken == null || sentToken != _token) {
+  void _checkSessionEnded(http.Response res, String? sentToken) =>
+      checkResponse(res.statusCode, res.headers, sentToken);
+
+  /// The headers that authenticate a request, and the token they carry (null,
+  /// with no headers, when signed out).
+  ///
+  /// Only for a request this class cannot send itself: the web trip upload,
+  /// which `fetch`es the browser's own `File` (issue #703). Hand its answer to
+  /// [checkResponse] with the token returned here. Every other request goes
+  /// through [send] or the methods above, which do both.
+  ({Map<String, String> headers, String? token}) authorization() {
+    final token = _token;
+    return (
+      headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      token: token,
+    );
+  }
+
+  /// The session check every request here runs on its answer, for a request
+  /// sent with [authorization]'s headers: fires [onSessionEnded] when a 401
+  /// whose [headers] (lower-cased keys, as `package:http` gives them) carry
+  /// the `invalid_token` challenge answers a request sent with [sentToken],
+  /// and that token is still the device's.
+  void checkResponse(
+      int statusCode, Map<String, String> headers, String? sentToken) {
+    if (statusCode != 401 || sentToken == null || sentToken != _token) {
       return;
     }
-    final challenge = res.headers['www-authenticate'] ?? '';
+    final challenge = headers['www-authenticate'] ?? '';
     if (_invalidTokenChallenge.hasMatch(challenge)) onSessionEnded?.call();
+  }
+
+  /// Whether [url] is this API's, so a request to it may carry the token: the
+  /// same scheme, host and port as [baseUrl], or, when [baseUrl] is '' (the
+  /// production web build, same origin), no scheme and no host at all.
+  ///
+  /// The token must never reach another host (issue #703), so [send] asserts
+  /// this and, in a release build, sends a foreign request without the token.
+  bool isOwnApiUrl(Uri url) {
+    if (baseUrl.isEmpty) return !url.hasScheme && !url.hasAuthority;
+    final base = Uri.parse(baseUrl);
+    return url.scheme == base.scheme &&
+        url.host == base.host &&
+        url.port == base.port;
+  }
+
+  /// Sends a request the caller built — a multipart upload, say — with the
+  /// current token as its `Authorization` header, replacing any the caller
+  /// set, and runs the session check on the answer (issue #703).
+  ///
+  /// Returns the response whatever its status: callers keep their own
+  /// handling of refusals. Only a failure to reach the server throws. No
+  /// [timeout] means none: an upload on a slow uplink may take minutes.
+  ///
+  /// [request]'s URL must be this API's ([isOwnApiUrl]).
+  Future<http.Response> send(http.BaseRequest request,
+      {Duration? timeout}) async {
+    final own = isOwnApiUrl(request.url);
+    assert(own, 'ApiClient.send to ${request.url}, outside "$baseUrl"');
+    final token = own ? _token : null;
+    request.headers
+        .removeWhere((name, _) => name.toLowerCase() == 'authorization');
+    if (token != null) request.headers['Authorization'] = 'Bearer $token';
+    Future<http.Response> exchange() async =>
+        http.Response.fromStream(await _client.send(request));
+    final res =
+        await (timeout == null ? exchange() : exchange().timeout(timeout));
+    checkResponse(res.statusCode, res.headers, token);
+    return res;
   }
 
   static final _invalidTokenChallenge =
