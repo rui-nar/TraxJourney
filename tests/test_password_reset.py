@@ -263,6 +263,31 @@ def test_a_local_account_whose_profile_carries_another_address_gets_nothing(
     assert _rows(engine) == []
 
 
+def test_a_legacy_mixed_case_login_is_logged_and_gets_nothing(
+        client, engine, mailer, caplog):
+    """Registered before #110, the login is stored as typed: no mail, a warning."""
+    uid, _ = _register(client)
+    local_id = _local_id(engine, uid)
+    _set(engine, LocalUser, local_id, username="Alice@Example.com")
+    with caplog.at_level(logging.DEBUG):
+        r = _forgot(client)
+    assert r.status_code == 200 and r.content == b'{"ok":true}'
+    assert mailer.sent == []
+    warnings = [x for x in caplog.records if x.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "legacy mixed-case" in warnings[0].getMessage()
+    assert str(local_id) in warnings[0].getMessage()
+    assert not [x for x in caplog.records if "no account" in x.getMessage()]
+    assert ADDRESS not in "\n".join(x.getMessage() for x in caplog.records).lower()
+
+
+def test_an_unknown_address_logs_no_account_and_no_warning(client, mailer, caplog):
+    with caplog.at_level(logging.DEBUG):
+        assert _forgot(client, "nobody@example.com").status_code == 200
+    assert [x for x in caplog.records if "no account" in x.getMessage()]
+    assert not [x for x in caplog.records if x.levelno >= logging.WARNING]
+
+
 def test_an_address_over_320_characters_gets_422(client):
     longest = "a" * 64 + "@" + "b" * 251 + ".com"
     assert len(longest) == 320
