@@ -13,6 +13,35 @@ class ImportFailure {
   const ImportFailure(this.stepName, this.reason);
 }
 
+/// What a re-sync or replace of one imported step's photos came to
+/// ([PolarstepsImportNotifier.resyncStepPhotos]).
+class ResyncOutcome {
+  /// The prepare call succeeded and the photos were queued. False when
+  /// nothing was sent, or the server refused the prepare call.
+  final bool success;
+
+  /// The prepare call succeeded: the memory's photos may have changed, so the
+  /// trip must be reloaded even if some posts failed.
+  final bool prepared;
+
+  /// Photos accepted by the server for download.
+  final int queued;
+
+  /// Photos whose post failed.
+  final int failed;
+
+  /// Why it failed (server wording for a refusal); null on success.
+  final String? message;
+
+  const ResyncOutcome({
+    required this.success,
+    this.prepared = false,
+    this.queued = 0,
+    this.failed = 0,
+    this.message,
+  });
+}
+
 /// Per-step outcome of [PolarstepsImportNotifier._importStep], used to build
 /// the batch summary in [PolarstepsImportNotifier.importSelected].
 typedef _StepOutcome = ({
@@ -43,6 +72,15 @@ class PolarstepsImportNotifier extends ChangeNotifier {
   final Set<int> selectedStepIds = {};
   final Set<int> alreadyImportedIds = {};
   bool isLoadingSteps = false;
+
+  /// Whether the signed-in user owns the selected trip, loaded once per trip
+  /// selection; false when it cannot be determined. Gates "Replace all
+  /// photos…", which the server allows to the trip's owner only.
+  bool ownsTrip = false;
+
+  /// Ids of the steps whose photos are being re-synced or replaced now: one
+  /// run at a time per step.
+  final Set<int> resyncingStepIds = {};
 
   // ── Import ─────────────────────────────────────────────────────────────────
   bool isImporting = false;
@@ -116,6 +154,7 @@ class PolarstepsImportNotifier extends ChangeNotifier {
     steps = [];
     selectedStepIds.clear();
     alreadyImportedIds.clear();
+    ownsTrip = false;
     isLoadingSteps = true;
     error = null;
     notifyListeners();
@@ -145,6 +184,15 @@ class PolarstepsImportNotifier extends ChangeNotifier {
           selectedStepIds.add(id);
         }
       }
+
+      // Who may replace photos; an unknown owner reads as "not the owner".
+      if (ref != null) {
+        try {
+          ownsTrip = await _ownsTrip(ref);
+        } on Exception {
+          ownsTrip = false;
+        }
+      }
     } on ApiException catch (e) {
       if (_isPolarstepsAuth(e)) {
         // Keep selectedTrip so the reconnect resumes by reloading these steps.
@@ -166,6 +214,7 @@ class PolarstepsImportNotifier extends ChangeNotifier {
     steps = [];
     selectedStepIds.clear();
     alreadyImportedIds.clear();
+    ownsTrip = false;
     notifyListeners();
   }
 
@@ -396,11 +445,88 @@ class PolarstepsImportNotifier extends ChangeNotifier {
     }
   }
 
-  Future<void> _uploadPhotoFromUrl(String memId, String photoUrl, int order) async {
+  Future<void> _uploadPhotoFromUrl(String memId, String photoUrl, int order,
+      {bool rerank = false}) async {
     await _api.post(
       '/api/memories/$memId/photos/from-url',
-      {'url': photoUrl, 'order': order},
+      {'url': photoUrl, 'order': order, if (rerank) 'rerank': true},
     );
+  }
+
+  // ── Re-sync / replace an imported step's photos (#565) ─────────────────────
+
+  /// Bring the photos of an already-imported [step]'s memory back in line with
+  /// the step. [replace] false adds the photos the memory lacks and puts the
+  /// ones it has back in the step's order; true deletes every photo of the
+  /// memory first. The server prepares the memory in one call, then the
+  /// step's photos are queued as the import queues them.
+  ///
+  /// The step names its memory in `memory_id` (steps listing); without it
+  /// nothing is sent.
+  Future<ResyncOutcome> resyncStepPhotos(Map<String, dynamic> step,
+      {required bool replace}) async {
+    final memId = step['memory_id']?.toString();
+    if (memId == null || memId.isEmpty) {
+      return const ResyncOutcome(
+          success: false, message: 'This step has no memory to re-sync.');
+    }
+    final stepId = step['id'] as int?;
+    if (stepId != null && !resyncingStepIds.add(stepId)) {
+      return const ResyncOutcome(
+          success: false,
+          message: 'This step is already being re-synced.');
+    }
+    notifyListeners();
+
+    try {
+      final photos =
+          (step['photos'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+      final toQueue = [
+        for (final entry in photos.asMap().entries)
+          if ((entry.value['url'] as String?)?.isNotEmpty == true) entry
+      ];
+
+      try {
+        await _api.post('/api/memories/$memId/photos/resync', {
+          'mode': replace ? 'replace' : 'merge',
+          if (replace) 'photo_count': toQueue.length,
+        });
+      } on ApiException catch (e) {
+        if (_isPolarstepsAuth(e)) {
+          tokenExpired = true;
+          _resumeAction = () async {
+            await resyncStepPhotos(step, replace: replace);
+          };
+          return const ResyncOutcome(
+              success: false, message: 'Your Polarsteps session expired.');
+        }
+        return ResyncOutcome(success: false, message: apiErrorDetail(e.body));
+      } on Exception catch (e) {
+        return ResyncOutcome(
+            success: false,
+            message: e.toString().replaceFirst('Exception: ', ''));
+      }
+
+      final results = await Future.wait([
+        for (final entry in toQueue)
+          _uploadPhotoFromUrl(memId, entry.value['url'] as String, entry.key,
+                  rerank: !replace)
+              .then((_) => true)
+              .catchError((_) => false),
+      ]);
+      final queued = results.where((ok) => ok).length;
+      final failed = results.length - queued;
+      return ResyncOutcome(
+        success: failed == 0,
+        prepared: true,
+        queued: queued,
+        failed: failed,
+        message: failed == 0 ? null : '$failed could not be queued',
+      );
+    } finally {
+      if (stepId != null) resyncingStepIds.remove(stepId);
+      notifyListeners();
+    }
   }
 
   /// Whether the signed-in user owns [ref]'s trip, as the server says (#681
@@ -439,5 +565,23 @@ class PolarstepsImportNotifier extends ChangeNotifier {
       }
     }
     throw StateError('unreachable');
+  }
+
+  bool _isDisposed = false;
+
+  /// A no-op once disposed. The route provides this notifier with the screen,
+  /// so leaving the screen disposes it while a run is still in flight; that
+  /// run's later notify would throw in debug builds and replace its result —
+  /// a re-sync would then never reload the trip (#565, I2-2).
+  @override
+  void notifyListeners() {
+    if (_isDisposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    super.dispose();
   }
 }

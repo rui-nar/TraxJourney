@@ -234,7 +234,9 @@ def polarsteps_trip_steps(
     If `for_trip` (our trip's `trip_id`; the path `trip_id` is the Polarsteps
     trip) is provided, each step will include an `already_imported` flag
     indicating whether a memory with that Polarsteps step ID already exists in
-    that trip.
+    that trip. A step matched by its Polarsteps step ID also carries
+    `memory_id`, the id of the memory that holds it; a step matched only by
+    name+date (a memory imported before step IDs existed) carries none.
     """
     user_info_id = int(current_user["sub"])
     client = _require_client(user_info_id)
@@ -247,7 +249,7 @@ def polarsteps_trip_steps(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
     _persist_rotated_token(user_info_id, client)
 
-    imported_ids: set[int] = set()
+    imported_ids: dict[int, int] = {}
     existing_name_dates: set[tuple[str | None, str | None]] = set()
     if for_trip:
         with get_session() as sess:
@@ -260,12 +262,12 @@ def polarsteps_trip_steps(
                 proj = None
             if proj:
                 rows = sess.exec(
-                    select(DBMemory.polarsteps_step_id).where(
+                    select(DBMemory.polarsteps_step_id, DBMemory.id).where(
                         DBMemory.project_id == proj.id,
                         DBMemory.polarsteps_step_id.is_not(None),
                     )
                 ).all()
-                imported_ids = {r for r in rows}
+                imported_ids = {step_id: memory_id for step_id, memory_id in rows}
 
                 # Fallback for memories imported before polarsteps_step_id existed:
                 # match by normalized (name, date) so they're still recognised as
@@ -284,4 +286,6 @@ def polarsteps_trip_steps(
         by_id = s.get('id') in imported_ids
         by_name_date = step_key(s.get('name'), s.get('date')) in existing_name_dates
         s['already_imported'] = by_id or by_name_date
+        if by_id:
+            s['memory_id'] = imported_ids[s['id']]
     return steps
