@@ -128,12 +128,12 @@ receive no token.
    removed once nothing uses them. *Rules out* passing `ApiClient` into every
    widget: the shared view would then send a signed-in viewer's token to share
    links.
-6. **A guard test keeps it that way.** `tokenForUpload` is renamed `token`,
+6. **A guard test keeps it that way.** `tokenForUpload` is renamed `rawSessionToken`,
    since uploads no longer read it. A test reads every file under
    `flutter_client/lib/` and fails, naming the file and line, when a file
    outside `lib/src/api/` does any of these:
    - contains `Bearer `;
-   - reads `.token` on `ApiClient` or calls `.authorization(`. The
+   - reads `rawSessionToken` or calls `.authorization(` (a name used nowhere else in `lib/`, so the scan is exact whatever the receiver; ledger R2-1). The
      allow-list is `auth/auth_notifier.dart` (the JWT-expiry read) and
      `projects/projects_notifier.dart` (the streaming upload, Decision 3);
    - calls `http.get(`, `http.post(`, `http.Client(` or `.send()` on a
@@ -198,11 +198,13 @@ to confirm.
   - `flutter_client/lib/src/projects/upload/trip_file.dart`,
     `trip_file_io.dart` and `trip_file_web.dart`;
   - `flutter_client/lib/src/projects/project_notifier.dart` (add
-    `photoImage` only);
+    `photoImage` and `photoBytes` only);
   - `flutter_client/lib/src/shared/shared_project_screen.dart` (override
-    `photoImage` only);
-  - new tests `flutter_client/test/api/api_client_send_test.dart` and
-    `flutter_client/test/api/api_image_test.dart`;
+    `photoImage` and `photoBytes` only);
+  - new tests `flutter_client/test/api/api_client_send_test.dart`,
+    `flutter_client/test/api/api_image_test.dart` and
+    `flutter_client/test/projects/project_notifier_photo_test.dart`
+    (ledger R2-3);
   - the test fakes of `TripFileUploader` that must return the new field
     (`test/projects/project_import_streaming_test.dart`).
 - **Context:**
@@ -225,6 +227,9 @@ to confirm.
        no token, and an `assert` fails in debug builds. When `baseUrl` is ''
        (production web), only a URL with no scheme and no host gets the token
        (ledger R1-3).
+     - One pure predicate, `ApiClient.isOwnApiUrl(Uri)`, decides both the
+       assert and the token removal, so a test can check the release-mode
+       behaviour directly (ledger R2-5).
   2. `authorization() → ({Map<String, String> headers, String? token})` and
      `checkResponse(int statusCode, Map<String, String> headers, String?
      sentToken)`, per Decision 3. `_checkSessionEnded` becomes a call to
@@ -253,8 +258,10 @@ to confirm.
     - `send` returns non-2xx responses without throwing;
     - a session-ended 401 fires `onSessionEnded` once;
     - a plain 401, a 404, and a 401 on an older token do not fire it;
-    - a URL outside `baseUrl` gets no token, including an absolute
-      `https://other.host/…` URL when `baseUrl` is '';
+    - `isOwnApiUrl` is false for a URL outside `baseUrl`, including an
+      absolute `https://other.host/…` URL and a `//other.host/…` URL when
+      `baseUrl` is ''. It is true for `$baseUrl/api/…`. `send` to a foreign
+      URL throws `AssertionError` under test (ledger R2-5);
     - without a `timeout`, a slow response still completes (no default
       timeout);
     - `checkResponse` behaves the same as the built-in check.
@@ -415,7 +422,7 @@ U2, U3 and U4 share no file.
 - **Goal:** make a bypass impossible to add unnoticed.
 - **Scope:**
   - `flutter_client/lib/src/api/client.dart` (rename `tokenForUpload` to
-    `token`);
+    `rawSessionToken`);
   - `flutter_client/lib/src/auth/auth_notifier.dart` (the rename);
   - `flutter_client/lib/src/projects/project_notifier.dart` (remove
     `apiToken` and `photoAuthHeaders`);
@@ -433,7 +440,9 @@ U2, U3 and U4 share no file.
     time, and each plant is reverted after the check (ledger R1-3):
     - `Image.network(url, headers: {'Authorization': 'Bearer x'})`;
     - `Image.network(url, headers: api.authorization().headers)`;
-    - an `http.get(Uri.parse(url))` in a file that is not allow-listed.
+    - an `http.get(Uri.parse(url))` in a file that is not allow-listed;
+    - `widget.apiClient.rawSessionToken` in a file that is not allow-listed
+      (ledger R2-1).
   - `flutter analyze` is clean, and the full `flutter test` passes.
 - **Out of scope:** any behaviour change.
 - **Latitude:** none.

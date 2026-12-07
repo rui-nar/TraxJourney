@@ -39,7 +39,7 @@ Floor flag (D4): R1-3's empty-`baseUrl` part is an F1 sub-case with a theoretica
   - U5 plants `api.authorization().headers` to prove the test fails;
   - `send()` asserts that the URL has `baseUrl`'s scheme and host, also when baseUrl is '', and a test covers it
 - Override: —
-- Outcome: guard added (in the plan, U1 and U5)
+- Outcome: guard added (in the plan, U1 and U5; the renamed getter is `rawSessionToken`, per R2-1)
 
 ### R1-4 — U2 and U4 run in the same wave and both own the dialog save-result tests
 - Trigger: parallel implementers both edit journal_dialog_save_result_test.dart and memory_dialog_save_result_test.dart → integration conflict
@@ -58,3 +58,52 @@ Floor flag (D4): R1-3's empty-`baseUrl` part is an F1 sub-case with a theoretica
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Round 2 — 2026-12-07, reviewed at b6b9e98e (round-1 fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+
+### R2-1 — Renaming the getter to `token` leaves the guard unable to find token reads by text
+- Trigger: a developer builds a header from `widget.apiClient.token` → the guard passes (42 unrelated `.token` reads make a `.token` rule unusable)
+- Scores: trigger=plausible, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: the getter is renamed `rawSessionToken`, a name used nowhere else in lib/; the guard matches it, and U5 plants `widget.apiClient.rawSessionToken`
+- Override: —
+- Outcome: guard added (in the plan, Decision 6 and U5)
+
+### R2-2 — photoBytes takes the absolute URL but getRaw takes a path
+- Trigger: the implementer writes `api.getRaw(url)` → it passes with baseUrl '' but doubles the base on Android, iOS and self-hosted builds → every marker shows the fallback icon
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: the U1 or U4 diff review finds `photoBytes` passing the absolute URL to `getRaw`, or markers show the fallback with a non-empty baseUrl. Then Do 6 states the strip and the test uses a non-empty baseUrl
+- Guard: —
+- Override: —
+- Outcome: open
+
+### R2-3 — U1 Scope said "photoImage only" and named no notifier test file
+- Trigger: the U1 implementer reaches Do 6 → X3 or drops photoBytes
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in the plan, U1 Scope)
+
+### R2-4 — A "file and line" allow-list breaks on unrelated edits if a line means a line number
+- Trigger: an import is added above an allow-listed call → the guard test fails on a change that adds no request
+- Scores: trigger=plausible, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: the guard test fails after an edit that only moved an allow-listed call. Then key the allow-list on file plus call text or a marker comment
+- Guard: —
+- Override: —
+- Outcome: open
+
+### R2-5 — Under test the assert fires before the token strip can be observed
+- Trigger: every U1 implementer writes the "foreign URL gets no token" test → the assert fires first, so the release-mode strip goes untested
+- Scores: trigger=concrete, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (in the plan, U1: `isOwnApiUrl` predicate tested directly, plus an expected AssertionError)
