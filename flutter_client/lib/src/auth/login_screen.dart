@@ -321,7 +321,17 @@ class _LoginScreenState extends State<LoginScreen> {
                                       ? 'Required'
                                       : null,
                             ),
-                            const SizedBox(height: 24),
+                            // The address rides as `extra`, not in the URL,
+                            // so it stays out of the browser's history.
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(
+                                onPressed: () => context.go('/forgot-password',
+                                    extra: _emailCtrl.text.trim()),
+                                child: const Text('Forgot password?'),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
                             Consumer<AuthNotifier>(
                               builder: (_, auth, _) => auth.isLoading
                                   ? const SizedBox(
