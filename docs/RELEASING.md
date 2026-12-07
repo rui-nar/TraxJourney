@@ -335,7 +335,7 @@ matched by content. What each memory line means:
 and project id in the follow-up issue for this release (or its release notes).
 The script never repairs a flagged memory itself. Repair is in the app, on the
 Polarsteps import screen of the memory's trip: a step shown as "Already
-imported" has a menu with two actions. Which one depends on the flag:
+imported" has a menu with two actions. Which one, if any, depends on the flag:
 
 - `source download failed`: first re-run the script, which fixes the memory
   once the download works again. If the same photo keeps failing, "Re-sync
