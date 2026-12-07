@@ -79,16 +79,30 @@ way.
   changes.
 - `replace`: under `photo_lock`, empties the photo list, applies `clear()`
   (epoch bumped, so downloads still in flight are dropped), and deletes the
-  files with the storage counter following, including files on disk the list
-  does not name (the `delete_memory` rule).
+  files of the photos that were listed, with the storage counter following.
+  Files on disk the list does not name are left alone: they belong to an
+  upload waiting to be placed, which is still placed afterwards, or to a
+  refused download, which removes its own files (R1-3). `delete_memory`'s
+  sweep is right only because the memory row goes with it.
+
+  Replace refuses, before deleting anything, when it can tell the photos
+  would not come back:
+  - the body's `photo_count` (how many photos the app is about to queue,
+    required for `replace`) is 0: 409, "This step has no photos to
+    download." (R1-1);
+  - the trip owner's stored bytes are at or over their plan's storage limit:
+    402 with the wording the upload routes use for a full quota. Downloads
+    after the delete would be declined silently by the same check (R1-2).
 
 The client calls it once, then queues the step's photos as the import does,
 with `rerank: true` in merge mode.
 
 **D4 — Only for a memory that carries a step id.** The route answers 409 for
-a memory whose `polarsteps_step_id` is NULL. Such a memory is adopted by a
-normal import first (the name+date match in `create_memory`), which gives it
-its step id.
+a memory whose `polarsteps_step_id` is NULL. Such a memory (imported before
+step ids existed) is not covered: the app shows its step as "Already
+imported" and never sends it, so nothing gives it a step id today. Deferred
+(R1-5): revisit when someone needs to re-sync one, or when the #237 script
+flags memories without a step id.
 
 **D5 — Who may.** `merge`: whoever may import into the trip (editor, the
 `_get_owned_memory` default). `replace`: the trip's owner only (403
@@ -109,7 +123,16 @@ none, and the app offers it no menu (D4).
 - Downloads run in the background and report nothing back. The app says how
   many photos were queued, as the import does.
 - If Polarsteps cannot serve a photo after "Replace all", that photo is gone.
-  The confirmation says the photos are downloaded again from Polarsteps.
+  The same holds for a photo our side declines after the delete (over 25 MB,
+  refused by `safe_fetch`, or the quota filling up meanwhile), and for the
+  app losing its connection between the prepare call and the queue posts,
+  after which the action can simply be run again. The confirmation says the
+  photos are deleted first and then downloaded again from Polarsteps.
+- Re-sync recognises a photo only when Polarsteps serves the same bytes as
+  at import. Where it now serves different files (the #237 script's "no
+  photo matched" and "only N/M matched" flags), re-sync would add the step's
+  photos beside the old copies. Those memories are for "Replace all
+  photos…" (R1-4).
 
 **D8 — No change to stored data shape.** `photo_order_json` keeps its four
 keys; `rerank` only changes a rank and the list order.
@@ -127,8 +150,13 @@ REVIEW.md defaults apply, with these additions:
   is covered by the epoch. Two users re-syncing the same memory at once is in
   scope and must leave a valid list (no photo twice, no placeholder).
 - **Out of the envelope:** Polarsteps changing a photo's bytes between two
-  downloads (it would then count as a new photo), and journal entries
-  (Polarsteps import creates memories only).
+  downloads (it then counts as a new photo; orchestrator default on the
+  reviewer's envelope question, see D7), and journal entries (Polarsteps
+  import creates memories only).
+- **Replace is destructive by request.** It refuses up front when it can
+  tell the photos would not come back (D3). A single photo failing after the
+  delete is accepted (D7; orchestrator default on the reviewer's second
+  envelope question).
 
 ## Boundaries crossed
 
@@ -199,11 +227,17 @@ owner-only, merge is for editors).
      `_get_owned_memory` (editor), hash unhashed photos before the lock, then
      `fill_hashes` through `mutate_photos` under `photo_lock`; 409 with
      `PHOTO_CONFLICT_DETAIL` on `PhotoWriteConflict`. `replace`: trip owner
-     only (403 otherwise); under `photo_lock`, `mutate_photos` writes an
-     empty list with `clear(state)`, then `_delete_photo_files` for the
-     listed photos plus the files on disk the list does not name, as
-     `delete_memory` does; bust the caches. The memory row, its item row and
-     its directory stay.
+     only (403 otherwise). The body carries `photo_count: int` (ge=0,
+     required for `replace`, ignored for `merge`): 409 "This step has no
+     photos to download." when it is 0. 402, worded as the upload routes'
+     full-quota answer, when the trip owner's stored bytes are at or over
+     their plan's storage limit; read this through an existing read-only
+     helper in `src/billing/entitlements.py`. Both refusals come before
+     anything is deleted. Then, under `photo_lock`, `mutate_photos` writes an
+     empty list with `clear(state)`, and `_delete_photo_files` removes the
+     files of the photos that were listed, and only those: no sweep of the
+     directory (D3). Bust the caches. The memory row, its item row and its
+     directory stay.
   5. Tests (see Acceptance).
 - **Acceptance:** `tests/test_photo_order.py`: `rerank` moves a photo
   forward and backward among ranked and unranked photos, keeps hash and
@@ -216,7 +250,12 @@ owner-only, merge is for editors).
   (c) without `rerank` a duplicate download changes nothing (today's
   behaviour); (d) replace empties the list, bumps the epoch, deletes the
   files and lowers the owner's storage usage by their size, and a download
-  queued before it is dropped; (e) replace by a non-owner editor → 403;
+  queued before it is dropped; (d2) replace with `photo_count` 0 → 409 and
+  nothing deleted; (d3) replace for an owner at or over their storage limit
+  → 402 and nothing deleted; (d4) a hand upload whose files are on disk but
+  not yet placed when replace runs is still placed afterwards with its files
+  present (replace does not sweep the directory); (e) replace by a non-owner
+  editor → 403;
   (f) either mode on a memory with no step id → 409; (g) a re-rank queued
   under an older epoch changes nothing. Run:
   `uv run python -m pytest tests/test_photo_order.py tests/test_memories_photo_order.py tests/test_memory_photo_resync.py tests/test_polarsteps_dedup.py -q`
@@ -227,7 +266,8 @@ owner-only, merge is for editors).
 - **Latitude:** local design (helper names and where the re-rank helper
   lives inside `api/memories.py`); list each choice in the report.
 - **Escalate if:** a file outside Scope is needed (X3); the storage counter
-  cannot be made to follow a replace with the existing helpers; `rerank`
+  cannot be made to follow a replace with the existing helpers; no read-only
+  helper tells whether the owner is at or over their storage limit; `rerank`
   cannot be expressed without changing `place`'s behaviour for existing
   callers.
 - **Depends on:** —
@@ -270,7 +310,8 @@ owner-only, merge is for editors).
   1. Notifier: `Future<ResyncOutcome> resyncStepPhotos(Map<String, dynamic>
      step, {required bool replace})`: read the step's `memory_id` (return a
      failure outcome when absent); `POST /api/memories/$id/photos/resync`
-     with `{'mode': replace ? 'replace' : 'merge'}`; then post each photo
+     with `{'mode': 'merge'}`, or `{'mode': 'replace', 'photo_count': N}`
+     where N is the number of photos about to be queued; then post each photo
      with a non-empty `url` to `/photos/from-url` with `order` = its index
      and, in merge mode, `rerank: true`; count queued and failed posts as
      `_importStep` does. Polarsteps-auth errors are handled as the notifier
@@ -281,21 +322,27 @@ owner-only, merge is for editors).
      determined.
   3. Screen: a step that is already imported and has a `memory_id` gets a
      trailing menu button with "Re-sync photos" and, for the owner only,
-     "Replace all photos…". The second opens a confirmation dialog that
-     names the memory, says every photo of it is deleted, including photos
-     added by hand and upgraded ones, and that the step's photos are then
-     downloaded again from Polarsteps; its confirm button reads "Replace
-     photos". While a step's re-sync runs, its menu is disabled and shows
+     "Replace all photos…", disabled when the step has no photo with a
+     link (R1-1). It opens a confirmation dialog that names the memory, says
+     every photo of it is deleted first, including photos added by hand and
+     upgraded ones, and that the step's N photos are then downloaded again
+     from Polarsteps; its confirm button reads "Replace photos". A 402 or
+     409 from the prepare call is shown with the server's message. While a step's re-sync runs, its menu is disabled and shows
      progress. Afterwards a snackbar reports "N photos queued" or the
      failure; photos that could not be queued are counted in it.
-  4. A step that is already imported without `memory_id` keeps today's tile.
+  4. After a re-sync or a replace whose prepare call succeeded, reload the
+     trip and start photo polling exactly as the import does on this screen
+     (`ProjectNotifier.load` and `startPhotoPolling`), so the trip view does
+     not keep the old photo list (R1-6).
+  5. A step that is already imported without `memory_id` keeps today's tile.
 - **Acceptance:** `flutter_client/test/projects/polarsteps_resync_test.dart`:
   merge sends the prepare call with `merge`, then one `from-url` post per
   photo with its index and `rerank: true`; replace sends `replace` and posts
   without `rerank`; a step without `memory_id` sends nothing and fails; a
   failed prepare call queues no photo; the menu shows "Replace all photos…"
-  only to the owner; the confirmation must be accepted before anything is
-  sent. `flutter analyze` reports no issues; the whole Flutter suite passes.
+  only to the owner, disabled for a step without photos; the confirmation
+  must be accepted before anything is sent; replace sends `photo_count`; a
+  successful re-sync reloads the trip and starts photo polling. `flutter analyze` reports no issues; the whole Flutter suite passes.
 - **Out of scope:** any action on the memory's own screen; showing download
   completion; changing the import flow or which steps are pre-selected.
 - **Latitude:** local design (widget structure, names, wording details
@@ -314,13 +361,17 @@ owner-only, merge is for editors).
   ("A flagged memory stays as it is" and the lines after it);
   `docs/plans/README.md`'s table.
 - **Do:** Replace the "no in-app way" paragraph and its delete-and-reimport
-  workaround with the new remedy: the memory's owner opens the Polarsteps
-  import for that trip and uses "Re-sync photos" on the step, or "Replace
-  all photos…" when the photos themselves are wrong, with the limits from
-  D7. Add this plan to `docs/plans/README.md` in alphabetical order with
+  workaround with the new remedy, per flag: for `source download failed`,
+  the memory's owner opens the Polarsteps import for that trip and uses
+  "Re-sync photos" on the step; for `no photo matched the source` and `only
+  N/M local photos matched`, "Replace all photos…" only, because a re-sync
+  there adds the step's photos beside the old copies (D7). State D7's other
+  limits, and that a memory imported before step ids existed has no menu
+  (D4). Add this plan to `docs/plans/README.md` in alphabetical order with
   issue #565.
 - **Acceptance:** `docs/RELEASING.md` no longer says a flagged memory cannot
-  be re-synced and names both actions; the README row exists.
+  be re-synced, names both actions and says which flag gets which; the README
+  row exists.
   `uv run python -m pytest tests/ -q -k "docs or readme or plans"` passes
   (whatever doc-guard tests the suite has).
 - **Out of scope:** user-facing help pages, legal texts.
