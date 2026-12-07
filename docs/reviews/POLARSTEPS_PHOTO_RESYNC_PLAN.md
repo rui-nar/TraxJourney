@@ -104,3 +104,34 @@ Reviewed alone before integration (DELIVERY §5 point 3: the unit deletes stored
 - Guard: —
 - Override: —
 - Outcome: rejected
+
+## Integrated review, round 1 — 2026-12-07, reviewed at 6dfac8e6 (diff from origin/main)
+
+Decisions applied without an approval stop, as the owner asked for this delivery.
+
+### I1-1 — After "Re-sync photos" the trip view can keep the old photo order, because the photo poll only applies a change in photo count
+- Trigger: an editor or owner runs "Re-sync photos" on a memory whose photos are all present but in the wrong order, then goes back to the trip → the memory still shows the old order until the trip is next fully reloaded
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/shared, confidence=verified (triager)
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (1d5f41ea: the poll swaps an item in when its ordered photo ids differ; test `project_notifier_photo_reorder_test.dart`)
+
+### I1-2 — A failed download during "Re-sync photos" moves that photo behind all the others on a memory without ranks, with nothing shown in the app
+- Trigger: Polarsteps fails to serve one photo of a step while its owner runs "Re-sync photos" on a memory without ranks → every other photo is ranked and moves ahead, `[p0,p1,p2]` becomes `[p0,p2,p1]`; the runbook sent exactly the memories whose download keeps failing to this action
+- Scores: trigger=concrete (triager, from plausible), impact=wrong-visible, detect=logged, later=cheap, fix=M/local, confidence=verified (triager)
+- Decision: Fix now (D6), by the runbook; the one-off failure during an in-app re-sync is deferred (D10)
+- Revisit when: a user reports a re-synced memory in the wrong order; an all-or-nothing re-sync per run on the server is the durable fix
+- Guard: —
+- Override: —
+- Outcome: fixed (86d765ef, 77466e94: `docs/RELEASING.md` sends a download that keeps failing to the script and not to "Re-sync photos", and states the limit); the one-off case is open
+
+### I1-3 — Leaving the import screen while a re-sync or replace is in flight skips the trip reload, so the trip view keeps the deleted photos
+- Trigger: the owner confirms "Replace all photos…" and presses Back while the tile spinner is showing → the trip is not reloaded and no polling starts; the memory lists the deleted photos until the trip is reopened
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports broken thumbnails after "Replace all photos…", or `_resync` is touched again
+- Guard: —
+- Override: Fix now, by the orchestrator: the fix is a few lines in the screen the I1-1 unit already had open, and the owner's standing instruction is to prefer the lasting fix. For the owner to confirm.
+- Outcome: fixed (1d5f41ea: the reload and the polling run whether or not the screen is still mounted; screen test in `polarsteps_resync_test.dart`). A lost response to the prepare call still skips the reload.
