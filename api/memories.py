@@ -5,6 +5,7 @@ Routes:
     PUT    /api/memories/{id}                       — update a memory
     DELETE /api/memories/{id}                       — delete a memory + its photos
     POST   /api/memories/{id}/photos                — upload a photo
+    POST   /api/memories/{id}/photos/resync         — prepare a Polarsteps photo re-sync
     DELETE /api/memories/{id}/photos/{uuid}         — delete a specific photo
     PUT    /api/memories/{id}/photos/{uuid}/replace — replace a photo's bytes in place
     GET    /api/memories/{id}/photos/{uuid}         — serve full-res photo
@@ -28,13 +29,13 @@ import threading
 import uuid as uuid_lib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from models.db import get_session
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
@@ -49,8 +50,9 @@ from api.project_access import (
     translate_insert_after,
 )
 from api.photo_locks import photo_lock
-from api.photo_order import fill_hashes, has_hash, load_state, place
+from api.photo_order import clear, fill_hashes, has_hash, load_state, place, uuid_with_hash
 from api.photo_order import remove as remove_from_order
+from api.photo_order import rerank as rerank_in_order
 from api.photo_write import PHOTO_CONFLICT_DETAIL, PhotoWriteConflict, mutate_photos
 from api.photo_replace import PhotoGone, replace_photo_bytes
 from api.project_shared import bust_project_payloads, project_cache_ref
@@ -110,6 +112,10 @@ class UUIDOut(BaseModel):
 
 class QueuedOut(BaseModel):
     queued: bool = Field(description="True when the background download was scheduled")
+
+
+class OkOut(BaseModel):
+    ok: bool = Field(description="True when the request was carried out")
 
 
 class LikerOut(BaseModel):
@@ -735,9 +741,44 @@ def _write_memory_photo(
     return True
 
 
+def _rerank_memory_photo(memory_id: int, content_hash: str, order: int,
+                         epoch: Optional[int] = None) -> bool:
+    """Move the memory's photo carrying *content_hash* to rank *order* (a
+    Polarsteps re-sync, issue #565). Returns False only when no photo listed
+    carries the hash, so the caller places the download as a new photo.
+
+    True otherwise, whether the photo moved, was already in place, or nothing
+    was done because the memory is gone or *epoch* is given and differs from
+    the stored one (a replace since the download was queued). The photo keeps
+    its uuid, files, hash and source.
+
+    Takes ``photo_lock``; the check of the hash inside the compare-and-set is
+    the authoritative one. ``PhotoWriteConflict`` propagates.
+    """
+    found = {"absent": False}
+
+    def move(photos, state, row):
+        photos = [p for p in photos if p]
+        found["absent"] = False
+        if epoch is not None and state["epoch"] != epoch:
+            return None
+        photo_uuid = uuid_with_hash(state, photos, content_hash)
+        if photo_uuid is None:
+            found["absent"] = True
+            return None
+        moved = rerank_in_order(photos, state, photo_uuid, order)
+        return None if moved == (photos, state) else moved
+
+    with photo_lock("memory", memory_id):
+        written = mutate_photos("memory", memory_id, move)
+        if written is not None:
+            bust_project_payloads(written.cache_ref)
+    return not found["absent"]
+
+
 def _download_photo_from_url(
     memory_id: int, url: str, user_id: str, project_id: Optional[int] = None,
-    order: Optional[int] = None, epoch: Optional[int] = None,
+    order: Optional[int] = None, epoch: Optional[int] = None, rerank: bool = False,
 ) -> None:
     try:
         # The client picks this URL: fetch it only from a public address
@@ -760,7 +801,17 @@ def _download_photo_from_url(
             load_state(mem_row.photo_order_json),
             [p for p in json.loads(mem_row.photos_json or "[]") if p], content_hash,
         )
-    if duplicate:
+    if duplicate and rerank and order is not None:
+        # A re-sync (issue #565) puts the photo the memory has at the
+        # download's rank instead. Should it be gone by the time the lock is
+        # held, the download is placed like any photo the memory lacks.
+        try:
+            if _rerank_memory_photo(memory_id, content_hash, order, epoch):
+                return
+        except PhotoWriteConflict:
+            _log.error("Photo re-sync for memory %s not applied: its photo list kept changing", memory_id)
+            return
+    elif duplicate:
         _log.info("Skipped photo download for memory %s: it already has this photo", memory_id)
         return
     uuid_str = str(uuid_lib.uuid4())
@@ -784,6 +835,11 @@ class PhotoFromUrlIn(BaseModel):
         description="Intended position of this photo within the memory's photo list "
                     "(e.g. its index in a Polarsteps step); preserved even if concurrent "
                     "downloads complete out of order. Omit to append.",
+    )
+    rerank: bool = Field(
+        False,
+        description="Polarsteps re-sync: when the memory already has this photo, move it to "
+                    "`order` instead of storing nothing. Needs `order`; ignored without it.",
     )
 
 
@@ -843,8 +899,96 @@ async def queue_photo_from_url(
         epoch = load_state(mem_row.photo_order_json)["epoch"]
     background_tasks.add_task(
         _download_photo_from_url, memory_id, body.url, owner_dir, project_id, body.order, epoch,
+        body.rerank,
     )
     return {"queued": True}
+
+
+class PhotoResyncIn(BaseModel):
+    mode: Literal["merge", "replace"] = Field(
+        description="`merge`: keep every photo and recognise the ones already there, so the "
+                    "downloads that follow (with `rerank`) add the missing ones and reorder the rest. "
+                    "`replace`: delete every photo of the memory first (trip owner only).",
+    )
+    photo_count: Optional[int] = Field(
+        None, ge=0,
+        description="How many photos the app is about to queue. Required for `replace`, "
+                    "ignored for `merge`.",
+    )
+
+    @model_validator(mode="after")
+    def _replace_needs_a_count(self):
+        if self.mode == "replace" and self.photo_count is None:
+            raise ValueError("photo_count is required for mode 'replace'")
+        return self
+
+
+@router.post("/{memory_id}/photos/resync", response_model=OkOut,
+             summary="Prepare a memory for a Polarsteps photo re-sync")
+def resync_photos(
+    memory_id: int,
+    body: PhotoResyncIn,
+    current_user: Annotated[dict, Depends(get_current_user)],
+):
+    """Prepare a memory imported from Polarsteps for its step's photos to be
+    queued again with ``POST /photos/from-url`` (issue #565).
+
+    ``merge`` (editor): each listed photo with no hash gets the sha256 of its
+    file, so the downloads that follow recognise it. Nothing else changes.
+
+    ``replace`` (trip owner): the photo list is emptied, the epoch bumped (so
+    downloads still in flight are dropped), and the files of the photos that
+    were listed are deleted, with the owner's storage counter following.
+    Files the list does not name are left alone: an upload waiting to be
+    placed is still placed. Refused, with nothing deleted, when there is no
+    photo to download (409) or the owner's storage is full (402).
+
+    409 for a memory with no Polarsteps step id, either mode.
+    """
+    user_info_id = int(current_user["sub"])
+    replace = body.mode == "replace"
+    with get_session() as sess:
+        mem_row = _get_owned_memory(sess, memory_id, user_info_id,
+                                    min_role="owner" if replace else "editor")
+        if mem_row.polarsteps_step_id is None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail="This memory was not imported from a Polarsteps step.")
+        owner_dir = _owner_dir_id(sess, mem_row)
+        if replace:
+            if body.photo_count == 0:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                    detail="This step has no photos to download.")
+            # The downloads after the delete would be declined by this same
+            # check; refuse before anything is deleted. 402 via QuotaExceeded.
+            ensure_storage_quota(sess, int(owner_dir), 1)
+        else:
+            # Hashed before the lock is taken, as a re-import does.
+            hashes = _hash_unhashed_photos(owner_dir, mem_row)
+
+    listed: List[str] = []
+
+    def empty(photos, state, row):
+        listed[:] = [p for p in photos if p]
+        return [], clear(state)
+
+    def fill(photos, state, row):
+        filled = fill_hashes(photos, state, hashes)
+        return None if filled == state else (photos, filled)
+
+    with photo_lock("memory", memory_id):
+        try:
+            written = mutate_photos("memory", memory_id, empty if replace else fill)
+        except PhotoWriteConflict:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=PHOTO_CONFLICT_DETAIL)
+        if written is not None:
+            bust_project_payloads(written.cache_ref)
+        if replace:
+            if written is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
+            # Only once the list no longer names them, and only those: files
+            # the list does not name belong to an upload waiting to be placed.
+            _delete_photo_files(owner_dir, memory_id, listed)
+    return {"ok": True}
 
 
 @router.delete("/{memory_id}/photos/{photo_uuid}", status_code=status.HTTP_204_NO_CONTENT,
