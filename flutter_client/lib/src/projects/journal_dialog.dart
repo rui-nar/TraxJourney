@@ -407,14 +407,11 @@ class _JournalDialogState extends State<JournalDialog> {
                             opacity: markedForDelete ? 0.3 : 1.0,
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(6),
-                              child: Image.network(
-                                _photoThumbUrl(jId, uuid),
+                              child: Image(
+                                image: widget.notifier.photoImage(_photoThumbUrl(jId, uuid)),
                                 width: 80,
                                 height: 80,
                                 fit: BoxFit.cover,
-                                headers: widget.notifier.apiToken != null
-                                    ? {'Authorization': 'Bearer ${widget.notifier.apiToken}'}
-                                    : {},
                               ),
                             ),
                           ),

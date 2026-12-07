@@ -130,8 +130,6 @@ class _JournalDetailModalState extends State<_JournalDetailModal> {
     return '${widget.notifier.apiBaseUrl}/api/journal/$jId/photos/$uuid';
   }
 
-  Map<String, String> get _authHeaders => widget.notifier.photoAuthHeaders;
-
   // ── Trip-day info (derived from dayMeta) ───────────────────────────────────
 
   ({int dayNum, int totalDays})? _tripDayInfo(String? dateStr) {
@@ -156,7 +154,7 @@ class _JournalDetailModalState extends State<_JournalDetailModal> {
         photos: photos,
         initialIndex: _photoViewerIndex,
         fullUrlOf: _photoFullUrl,
-        authHeaders: _authHeaders,
+        imageOf: widget.notifier.photoImage,
         onClose: () => setState(() => _photoViewerIndex = -1),
       );
     }
@@ -314,12 +312,11 @@ class _JournalDetailModalState extends State<_JournalDetailModal> {
       onTap: () => setState(() => _photoViewerIndex = index),
       child: Stack(
         children: [
-          Image.network(
-            _photoThumbUrl(uuid),
+          Image(
+            image: widget.notifier.photoImage(_photoThumbUrl(uuid)),
             width: double.infinity,
             height: 200,
             fit: BoxFit.cover,
-            headers: _authHeaders,
             errorBuilder: (_, _, _) => Container(
               height: 200,
               color: _kBgDeep,
@@ -634,14 +631,14 @@ class _PhotoViewer extends StatefulWidget {
   final List<String> photos;
   final int initialIndex;
   final String Function(String uuid) fullUrlOf;
-  final Map<String, String> authHeaders;
+  final ImageProvider Function(String url) imageOf;
   final VoidCallback onClose;
 
   const _PhotoViewer({
     required this.photos,
     required this.initialIndex,
     required this.fullUrlOf,
-    required this.authHeaders,
+    required this.imageOf,
     required this.onClose,
   });
 
@@ -680,10 +677,9 @@ class _PhotoViewerState extends State<_PhotoViewer> {
               controller: _page,
               itemCount: widget.photos.length,
               onPageChanged: (_) => setState(() {}),
-              itemBuilder: (_, i) => Image.network(
-                widget.fullUrlOf(widget.photos[i]),
+              itemBuilder: (_, i) => Image(
+                image: widget.imageOf(widget.fullUrlOf(widget.photos[i])),
                 fit: BoxFit.contain,
-                headers: widget.authHeaders,
               ),
             ),
             Positioned(

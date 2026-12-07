@@ -488,8 +488,6 @@ class _MemoryDetailModalState extends State<_MemoryDetailModal> {
     return widget.notifier.photoFullUrl(id, uuid);
   }
 
-  Map<String, String> get _authHeaders => widget.notifier.photoAuthHeaders;
-
   @override
   Widget build(BuildContext context) {
     final photos = (_current['photos'] as List?)?.cast<String>() ?? [];
@@ -503,7 +501,7 @@ class _MemoryDetailModalState extends State<_MemoryDetailModal> {
         photos: photos,
         initialIndex: _photoViewerIndex,
         fullUrlOf: _photoFullUrl,
-        authHeaders: _authHeaders,
+        imageOf: widget.notifier.photoImage,
         onClose: () => setState(() => _photoViewerIndex = -1),
       );
     }
@@ -571,10 +569,9 @@ class _MemoryDetailModalState extends State<_MemoryDetailModal> {
               fit: StackFit.expand,
               children: [
                 if (photos.isNotEmpty)
-                  Image.network(
-                    _photoThumbUrl(photos[0]),
+                  Image(
+                    image: widget.notifier.photoImage(_photoThumbUrl(photos[0])),
                     fit: BoxFit.cover,
-                    headers: _authHeaders,
                   )
                 else
                   Container(
@@ -681,10 +678,9 @@ class _MemoryDetailModalState extends State<_MemoryDetailModal> {
                           onTap: () => setState(() => _photoViewerIndex = i),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(6),
-                            child: Image.network(
-                              _photoThumbUrl(photos[i]),
+                            child: Image(
+                              image: widget.notifier.photoImage(_photoThumbUrl(photos[i])),
                               width: 60, height: 60, fit: BoxFit.cover,
-                              headers: _authHeaders,
                             ),
                           ),
                         ),
@@ -727,10 +723,9 @@ class _MemoryDetailModalState extends State<_MemoryDetailModal> {
               fit: StackFit.expand,
               children: [
                 if (photos.isNotEmpty)
-                  Image.network(
-                    _photoThumbUrl(photos[0]),
+                  Image(
+                    image: widget.notifier.photoImage(_photoThumbUrl(photos[0])),
                     fit: BoxFit.cover,
-                    headers: _authHeaders,
                   )
                 else
                   const Center(
@@ -763,10 +758,9 @@ class _MemoryDetailModalState extends State<_MemoryDetailModal> {
                           borderRadius: BorderRadius.circular(6),
                           child: SizedBox(
                             height: 60,
-                            child: Image.network(
-                              _photoThumbUrl(photos[i]),
+                            child: Image(
+                              image: widget.notifier.photoImage(_photoThumbUrl(photos[i])),
                               fit: BoxFit.cover,
-                              headers: _authHeaders,
                             ),
                           ),
                         ),
@@ -1366,14 +1360,14 @@ class _PhotoViewer extends StatefulWidget {
   final List<String> photos;
   final int initialIndex;
   final String Function(String uuid) fullUrlOf;
-  final Map<String, String> authHeaders;
+  final ImageProvider Function(String url) imageOf;
   final VoidCallback onClose;
 
   const _PhotoViewer({
     required this.photos,
     required this.initialIndex,
     required this.fullUrlOf,
-    required this.authHeaders,
+    required this.imageOf,
     required this.onClose,
   });
 
@@ -1412,10 +1406,9 @@ class _PhotoViewerState extends State<_PhotoViewer> {
               controller: _page,
               itemCount: widget.photos.length,
               onPageChanged: (_) => setState(() {}),
-              itemBuilder: (_, i) => Image.network(
-                widget.fullUrlOf(widget.photos[i]),
+              itemBuilder: (_, i) => Image(
+                image: widget.imageOf(widget.fullUrlOf(widget.photos[i])),
                 fit: BoxFit.contain,
-                headers: widget.authHeaders,
               ),
             ),
             Positioned(
