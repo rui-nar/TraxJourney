@@ -240,7 +240,7 @@ class PersonAvatar extends StatelessWidget {
           '${notifier.apiBaseUrl}/api/people/${person['id']}/avatar/thumb';
       return CircleAvatar(
         radius: radius,
-        backgroundImage: NetworkImage(url, headers: notifier.photoAuthHeaders),
+        backgroundImage: notifier.photoImage(url),
       );
     }
     return CircleAvatar(

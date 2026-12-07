@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
-import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:vector_map_tiles/vector_map_tiles.dart';
 
@@ -659,7 +658,6 @@ List<Marker> _styleMemoryMarkers(
   dynamic selectedMemoryId,
   bool hasSelection,
   Set<String> effectiveDays,
-  Map<String, String> authHeaders,
   ProjectNotifier notifier,
   void Function(Map<String, dynamic> mem) showDetail,
 ) {
@@ -680,7 +678,7 @@ List<Marker> _styleMemoryMarkers(
             child: _MarkerThumbImage(
               key: ValueKey(thumbUrl),
               url: thumbUrl,
-              headers: authHeaders,
+              notifier: notifier,
               size: size,
             ),
           )
@@ -1750,7 +1748,7 @@ class _MapPanelState extends State<MapPanel>
           _styleSegmentMarkers(_segmentMarkerSpecs, selSegId, hasSelection);
       _cachedMemoryMarkers = _styleMemoryMarkers(
           _memoryMarkerSpecs, selMemId, hasSelection, effectiveDays,
-          notifier.photoAuthHeaders, notifier,
+          notifier,
           (mem) => showMemoryDetail(context, notifier, mem,
               readOnly: true, shareContentKey: notifier.shareContentKey));
       _cachedJournalMarkers =
@@ -2718,7 +2716,7 @@ class ManageMapPanelState extends State<ManageMapPanel>
           _styleSegmentMarkers(_segmentMarkerSpecs, selSegId, hasSelection);
       _cachedMemoryMarkers = _styleMemoryMarkers(
           _memoryMarkerSpecs, selMemId, hasSelection, effectiveDays,
-          notifier.photoAuthHeaders, notifier,
+          notifier,
           (mem) => showMemoryDetail(context, notifier, mem));
       _cachedJournalMarkers = _styleJournalMarkers(
           _journalMarkerSpecs, selJournalId2, hasSelection, notifier);
@@ -3217,12 +3215,12 @@ class _MarkerThumbImage extends StatefulWidget {
   const _MarkerThumbImage({
     super.key,
     required this.url,
-    required this.headers,
+    required this.notifier,
     required this.size,
   });
 
   final String url;
-  final Map<String, String> headers;
+  final ProjectNotifier notifier;
   final double size;
 
   static final ConcurrencyGate _gate = ConcurrencyGate(8);
@@ -3276,11 +3274,7 @@ class _MarkerThumbImageState extends State<_MarkerThumbImage> {
     }
     try {
       final bytes = await _MarkerThumbImage._gate.run(() async {
-        final res = await http.get(Uri.parse(widget.url), headers: widget.headers);
-        if (res.statusCode != 200) {
-          throw Exception('thumb fetch failed: ${res.statusCode}');
-        }
-        return res.bodyBytes;
+        return widget.notifier.photoBytes(widget.url);
       });
       _MarkerThumbImage._cache.put(widget.url, bytes);
       photoThumbCache.write(widget.url, bytes);
