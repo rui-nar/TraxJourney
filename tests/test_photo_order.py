@@ -12,7 +12,7 @@ import json
 import pytest
 
 from api.photo_order import (clear, dump_state, fill_hashes, has_hash, load_state, place, remove, replace,
-                             source_of)
+                             rerank, source_of, uuid_with_hash)
 
 _H1, _H2, _H3 = ("a" * 64, "0123456789abcdef" * 4, "f" * 64)
 
@@ -389,3 +389,85 @@ def test_fill_hashes_with_nothing_to_fill_returns_an_equal_state():
     state = _state({"a": 0}, epoch=2, hashes={"a": _H1}, sources={"a": _S1})
     assert fill_hashes(["a"], state, {}) == state
     assert fill_hashes(["a"], state, {"a": _H2}) == state
+
+
+# ── rerank and uuid_with_hash (issue #565) ──────────────────────────────────
+
+def _rerank(photos, state, uuid, rank):
+    """``rerank``, checking its inputs come back unchanged."""
+    before = (copy.deepcopy(photos), copy.deepcopy(state))
+    result = rerank(photos, state, uuid, rank)
+    assert (photos, state) == before
+    return result
+
+
+def test_rerank_moves_a_photo_forward_among_ranked_and_unranked_photos():
+    photos = ["a", "b", "m", "c"]
+    state = _state({"a": 0, "b": 1}, epoch=4)
+    # "c" was placed before ranks existed: unranked, after a manual upload.
+    photos2, state2 = _rerank(photos, state, "c", 1)
+    assert photos2 == ["a", "b", "c", "m"]
+    assert state2 == _state({"a": 0, "b": 1, "c": 1}, epoch=4)
+    photos3, state3 = _rerank(photos, state, "c", 0)
+    assert photos3 == ["a", "c", "b", "m"]
+    assert state3["ranks"] == {"a": 0, "b": 1, "c": 0}
+
+
+def test_rerank_moves_a_photo_backward_among_ranked_and_unranked_photos():
+    photos = ["c", "a", "b", "m"]
+    state = _state({"c": 0, "a": 1, "b": 2})
+    photos2, state2 = _rerank(photos, state, "c", 3)
+    assert photos2 == ["a", "b", "c", "m"]
+    assert state2["ranks"] == {"a": 1, "b": 2, "c": 3}
+
+
+def test_rerank_of_an_unranked_photo_ahead_of_ranked_ones():
+    # An import from before #237: nothing ranked, wrong order.
+    photos = ["p2", "p0", "m", "p1"]
+    state = _state()
+    for uuid, rank in (("p2", 2), ("p0", 0), ("p1", 1)):
+        photos, state = _rerank(photos, state, uuid, rank)
+    assert photos == ["p0", "p1", "p2", "m"]
+    assert state["ranks"] == {"p0": 0, "p1": 1, "p2": 2}
+
+
+def test_rerank_keeps_hash_source_and_epoch():
+    photos = ["a", "b"]
+    state = _state({"a": 0, "b": 1}, epoch=9, hashes={"a": _H1, "b": _H2}, sources={"a": _S1})
+    photos2, state2 = _rerank(photos, state, "a", 5)
+    assert photos2 == ["b", "a"]
+    assert state2 == _state({"a": 5, "b": 1}, epoch=9, hashes={"a": _H1, "b": _H2}, sources={"a": _S1})
+
+
+def test_rerank_of_an_unknown_uuid_is_a_no_op():
+    photos = ["a", "b"]
+    state = _state({"a": 0}, epoch=2, hashes={"a": _H1, "gone": _H2}, sources={"b": _S2})
+    photos2, state2 = _rerank(photos, state, "gone", 0)
+    assert (photos2, state2) == (photos, state)
+    assert photos2 is not photos and state2 is not state
+    assert state2["ranks"] is not state["ranks"] and state2["hashes"] is not state["hashes"]
+
+
+def test_rerank_to_the_rank_it_has_returns_an_equal_list_and_state():
+    photos, state = ["a", "b", "m"], _state({"a": 0, "b": 1}, hashes={"b": _H1})
+    assert _rerank(photos, state, "b", 1) == (photos, state)
+
+
+def test_uuid_with_hash_finds_the_first_listed_photo():
+    state = _state(hashes={"a": _H1, "b": _H2, "c": _H2})
+    before = copy.deepcopy(state)
+    assert uuid_with_hash(state, ["a", "b", "c"], _H2) == "b"
+    assert uuid_with_hash(state, ["c", "b"], _H2) == "c"
+    assert uuid_with_hash(state, ["a"], _H3) is None
+    assert state == before
+
+
+def test_uuid_with_hash_ignores_stale_entries():
+    state = _state(hashes={"a": _H1, "gone": _H2})
+    assert uuid_with_hash(state, ["a", "b"], _H2) is None
+
+
+@pytest.mark.parametrize("bad", [None, "", "junk", _H1.upper(), _H1[:63], _H1 + "\n"])
+def test_uuid_with_hash_never_matches_a_missing_or_malformed_hash(bad):
+    # Even a malformed entry already stored in the state does not match.
+    assert uuid_with_hash(_state(hashes={"a": _H1, "m": bad}), ["a", "m", "u"], bad) is None

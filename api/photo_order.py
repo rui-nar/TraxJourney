@@ -29,7 +29,9 @@ Here ``order`` is a *rank*, kept beside the list in ``photo_order_json``::
   writer passes a full state, so writers that only change the order keep
   the hashes. ``fill_hashes`` records hashes for listed photos that have
   none yet (a memory's photos before a Polarsteps adopt-and-refresh), and
-  never overwrites one.
+  never overwrites one. ``rerank`` moves a photo the memory already has to
+  the place a new rank calls for (a Polarsteps re-sync, issue #565), keeping
+  its hash and source.
 * ``sources`` names where a photo came from, ``"immich:<asset id>"`` for an
   original taken from an Immich album (issue #33). ``place`` records it,
   ``remove`` drops it and ``clear`` empties it. Unlike a hash, ``replace``
@@ -231,6 +233,35 @@ def has_hash(state: dict, photos: list, content_hash: str) -> bool:
         return False
     hashes = state["hashes"]
     return any(hashes.get(uuid) == content_hash for uuid in photos)
+
+
+def uuid_with_hash(state: dict, photos: list, content_hash: str) -> Optional[str]:
+    """The first UUID in *photos* that carries *content_hash*, or ``None``.
+
+    Same rules as ``has_hash``: a stale entry for a UUID no longer in
+    *photos* does not count, and a missing or malformed *content_hash* never
+    matches.
+    """
+    if not _is_hash(content_hash):
+        return None
+    hashes = state["hashes"]
+    return next((uuid for uuid in photos if hashes.get(uuid) == content_hash), None)
+
+
+def rerank(photos: list, state: dict, uuid: str, rank: int) -> Tuple[list, dict]:
+    """Move *uuid* to the position *rank* calls for, and give it that rank.
+
+    A Polarsteps re-sync (issue #565) uses it for a photo the memory already
+    has: it is taken out of the list and put back where ``place`` would put a
+    new photo of that rank. Its hash and source stay, and so does the epoch.
+    When *uuid* is not in *photos*, the list and the state come back as they
+    are (as new objects).
+    """
+    if uuid not in photos:
+        return list(photos), {"epoch": state["epoch"], "ranks": dict(state["ranks"]),
+                              "hashes": dict(state["hashes"]), "sources": dict(state["sources"])}
+    return place([p for p in photos if p != uuid], state, uuid, rank,
+                 content_hash=state["hashes"].get(uuid), source=state["sources"].get(uuid))
 
 
 def source_of(state: dict, photos: list, uuid: str) -> Optional[str]:
