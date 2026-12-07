@@ -75,7 +75,27 @@ class AuthNotifier extends ChangeNotifier {
   bool _isRestoring = false;
   String? _error;
 
-  AuthNotifier(this._service);
+  /// The client this notifier listens to for a session the server ended
+  /// (issue #693): `api` as it was when the notifier was created, which is
+  /// after main() has swapped in a self-hosted server's.
+  final ApiClient _client;
+
+  /// True while [_onSessionEnded] signs the device out, so several requests
+  /// failing together sign out once.
+  bool _endingSession = false;
+
+  AuthNotifier(this._service) : _client = api {
+    _client.onSessionEnded = _onSessionEnded;
+  }
+
+  @override
+  void dispose() {
+    // Only our own handler: a newer notifier may have replaced it.
+    if (_client.onSessionEnded == _onSessionEnded) {
+      _client.onSessionEnded = null;
+    }
+    super.dispose();
+  }
 
   User? get user => _user;
   bool get isLoading => _isLoading;
@@ -209,6 +229,28 @@ class AuthNotifier extends ChangeNotifier {
       }
     } catch (_) {
       // Offline/timeout — keep the optimistically-restored session.
+    }
+  }
+
+  /// Ends the session when any request learns the server has ended it
+  /// (issue #693) — a password reset or change on another device, say — the
+  /// same way a 401 from getMe() does in [_refreshMeInBackground]. Not
+  /// [logout]: the on-device caches stay (see [_endSession]).
+  ///
+  /// `_service.logout()` clears the client's token before its first await,
+  /// so later failures of the same token no longer reach here; the flag
+  /// covers a service whose logout is still running.
+  Future<void> _onSessionEnded() async {
+    if (_endingSession) return;
+    _endingSession = true;
+    try {
+      await _service.logout();
+    } catch (_) {
+      // Signed out in memory whatever the storage does, as in [logout].
+    } finally {
+      _endSession();
+      _endingSession = false;
+      notifyListeners();
     }
   }
 
@@ -377,6 +419,21 @@ class AuthNotifier extends ChangeNotifier {
   Future<void> verifyEmail(String token) async {
     await _service.verifyEmail(token);
     if (_user != null) await refreshProfile();
+  }
+
+  /// Completes a password reset from an emailed link (issue #693): the server
+  /// sets the password, ends every other session and signs this device in,
+  /// and the service stores that token as a sign-in does. A device already
+  /// signed in, perhaps to another account, ends that session first, as a
+  /// sign-out would. Rethrows so the screen can show why a link failed; the
+  /// current session is untouched then.
+  Future<void> resetPassword(String token, String newPassword) async {
+    final map = await _service.resetPassword(token, newPassword);
+    if (_user != null) _endSession();
+    _user = User.fromMap(map);
+    _error = null;
+    await _unlockEncryption();
+    notifyListeners();
   }
 
   /// Request a fresh verification email. Rethrows [ApiException] so the caller

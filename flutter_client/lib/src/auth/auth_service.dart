@@ -104,6 +104,28 @@ class AuthService {
     await api.post('/api/auth/resend-verification', {});
   }
 
+  /// POST /api/auth/forgot-password — asks for a reset link to [email]
+  /// (issue #693). The server answers the same 200 whether or not an account
+  /// uses the address, so there is nothing to return. Throws only when the
+  /// request itself fails.
+  Future<void> forgotPassword(String email) async {
+    await api.post('/api/auth/forgot-password', {'email': email});
+  }
+
+  /// POST /api/auth/reset-password — sets [newPassword] with an emailed reset
+  /// [token] (issue #693) and stores the session the server returns, so the
+  /// device is signed in. Throws [ApiException] 404 when the link is unknown,
+  /// expired or used.
+  Future<Map<String, dynamic>> resetPassword(
+      String token, String newPassword) async {
+    final data = await api.post('/api/auth/reset-password', {
+      'token': token,
+      'new_password': newPassword,
+    });
+    await _persist(data['access_token'] as String);
+    return data['user'] as Map<String, dynamic>;
+  }
+
   /// Fetches the current user's profile from the server.
   /// Requires a valid token to already be set on [api].
   Future<Map<String, dynamic>> getMe() async {

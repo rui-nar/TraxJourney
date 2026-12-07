@@ -8,6 +8,8 @@ Routes:
     POST   /api/auth/apple/callback  — Apple's form_post, relayed to the Android app
     POST   /api/auth/verify-email    — confirm an address from an emailed token
     POST   /api/auth/resend-verification — reissue and resend that token
+    POST   /api/auth/forgot-password — e-mail a password-reset link
+    POST   /api/auth/reset-password  — set a new password from that link → JWT
     GET    /api/auth/me              — current user profile
     PUT    /api/auth/me              — update display name → refreshed JWT
     POST   /api/auth/change-password — change password (local accounts only)
@@ -25,10 +27,11 @@ from fastapi.responses import RedirectResponse
 from google.auth.transport import requests as google_requests
 from google.oauth2.id_token import verify_oauth2_token
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func, update
 from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import select
 
-from src.auth import apple
+from src.auth import apple, password_reset, session_epoch
 from src.auth.email_verification import (
     consume_token,
     issue_token,
@@ -41,7 +44,7 @@ from models.db import get_session
 from models.user import LocalUser
 
 from models.user import AppleToken, UserInfo
-from api.deps import create_access_token, get_current_user
+from api.deps import _SESSION_ENDED, create_access_token, get_current_user
 import os
 
 from src.config.settings import Config
@@ -187,6 +190,17 @@ class VerifyEmailRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(description="Current password for verification")
     new_password: str = Field(description="New password to set")
+
+class ForgotPasswordRequest(BaseModel):
+    # A plain string, not validated as an address: a non-address must get the
+    # same 200 as an unknown one (#693, Decision 2). 320 characters is the
+    # longest valid address, and bounds the rate limiter's keys.
+    email: str = Field(max_length=320, description="The account's e-mail address")
+
+class ResetPasswordRequest(BaseModel):
+    # Issued tokens are 43 characters; the cap only bounds what is hashed.
+    token: str = Field(max_length=256, description="Reset token from the emailed link")
+    new_password: str = Field(min_length=1, description="New password to set")
 
 class AppOpenedRequest(BaseModel):
     session_state: Literal["resumed", "login_required"] = Field(
@@ -614,6 +628,135 @@ def resend_verification(
         return {"ok": True}
 
 
+_PASSWORDLESS_PROVIDERS = {"google": "Google", "apple": "Apple"}
+
+
+@router.post("/forgot-password", response_model=OkOut,
+             summary="E-mail a password-reset link")
+def forgot_password(
+    body: ForgotPasswordRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+):
+    """Send a reset link to a local account's address (#693).
+
+    Public, so it must not tell its caller which addresses are registered:
+    every outcome below, rate-limited included, answers the same 200, and
+    every e-mail is sent from a background task after the response. Each case
+    mails only the address that was entered:
+
+    - a local account whose login is that address gets the link;
+    - otherwise, a Google or Apple account with that address is told it has
+      no password;
+    - otherwise nothing is sent.
+
+    A disabled local account counts as no account.
+    """
+    ok = {"ok": True}
+    address = normalize_email(body.email)
+    # Without a peer address every request shares one key: stricter, never
+    # looser.
+    ip = request.client.host if request.client else "unknown"
+    if not password_reset.allow_request(ip, address):
+        return ok
+    if not is_valid_email(address):
+        _log.info("Password reset requested: no account")
+        return ok
+
+    with get_session() as sess:
+        local_user = sess.exec(
+            select(LocalUser).where(LocalUser.username == address)
+        ).first()
+        user_info = (
+            _user_info_for_local_id(sess, local_user.id)
+            if local_user is not None and local_user.enabled and local_user.password_hash
+            else None
+        )
+        # The link only works while the account carries the address it was
+        # sent to, so it is only sent when the profile's address is this one.
+        if user_info is not None and normalize_email(user_info.email) == address:
+            token = password_reset.issue(sess, user_info)
+            _log.info("Password reset requested: link issued for user %s", user_info.id)
+            background_tasks.add_task(
+                password_reset.send_reset_email, address, user_info.id, token)
+            return ok
+
+        passwordless = sess.exec(
+            select(UserInfo.id, UserInfo.auth_provider).where(
+                func.lower(UserInfo.email) == address,
+                UserInfo.auth_provider.in_(_PASSWORDLESS_PROVIDERS),
+            ).order_by(UserInfo.id)
+        ).all()
+        if passwordless:
+            providers = " or ".join(sorted(
+                {_PASSWORDLESS_PROVIDERS[p] for _, p in passwordless}))
+            user_id = passwordless[0][0]
+            _log.info("Password reset requested: passwordless notice for user %s", user_id)
+            background_tasks.add_task(
+                password_reset.send_no_password_email, address, user_id, providers)
+            return ok
+
+        # A login registered before #110 may still be stored as typed, which
+        # the exact match above cannot see. Nothing is sent, but it is logged.
+        legacy_id = sess.exec(
+            select(LocalUser.id).where(
+                func.lower(LocalUser.username) == address,
+                LocalUser.username != address,
+            ).order_by(LocalUser.id)
+        ).first()
+        if legacy_id is not None:
+            _log.warning(
+                "Password reset requested: address matches a legacy mixed-case "
+                "username for local user %s", legacy_id)
+            return ok
+
+    _log.info("Password reset requested: no account")
+    return ok
+
+
+_RESET_LINK_INVALID = "This reset link is invalid or has expired. Ask for a new one."
+
+
+@router.post("/reset-password", response_model=TokenResponse,
+             summary="Set a new password from a reset link")
+def reset_password(body: ResetPasswordRequest):
+    """Spend a reset token: set the password, end every other session, and
+    sign this device in (#693, Decision 7).
+
+    The token proves the inbox it was sent to, so the address is marked
+    verified too: ``consume`` only returns an account that still carries it.
+    """
+    invalid = HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=_RESET_LINK_INVALID)
+    with get_session() as sess:
+        user_info = password_reset.consume(sess, body.token)
+        if user_info is None:
+            raise invalid
+        # Deleted first, so of two requests spending one token only one gets
+        # past here.
+        if not password_reset.claim(sess, body.token):
+            sess.rollback()
+            raise invalid
+        local_user = (sess.get(LocalUser, user_info.local_auth_id)
+                      if user_info.local_auth_id is not None else None)
+        # A disabled account must not get a session this way: login refuses it.
+        if local_user is None or not local_user.password_hash or not local_user.enabled:
+            sess.commit()  # the token is spent either way
+            raise invalid
+        local_user.password_hash = LocalUser.hash_password(body.new_password)
+        local_user.password_change_required = False
+        sess.add(local_user)
+        user_info.email_verified = True
+        sess.add(user_info)
+        # Ends every other session, in the same transaction as the new hash.
+        epoch = session_epoch.bump(sess, user_info)
+        sess.commit()
+        session_epoch.remember(user_info.id, epoch)
+        sess.refresh(user_info)
+        _log.info("Password reset completed for user %s", user_info.id)
+        return _token_response(user_info)
+
+
 @router.get("/me", summary="Get current user profile")
 def me(current_user: Annotated[dict, Depends(get_current_user)]):
     """Return the current user's profile decoded from the JWT.
@@ -650,16 +793,39 @@ def update_me(
     body: UpdateProfileRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
-    """Update display name and return a refreshed JWT."""
+    """Update display name and return a refreshed JWT.
+
+    The refreshed JWT is minted from the row, so it must never carry an epoch
+    the caller's token did not (#693, review U1R1-1): a session a password
+    change is ending could otherwise pass the dependency's check just before
+    the bump and leave with a new token at the new epoch. The name is written
+    only while the row's epoch is still the caller's, in the same statement,
+    and the row the token is minted from is checked again after the commit.
+    """
     user_info_id = int(current_user["sub"])
+    sep = current_user.get("sep", 0)
+    session_ended = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED, detail="Session ended",
+        headers=_SESSION_ENDED,
+    )
     with get_session() as sess:
         user_info = sess.get(UserInfo, user_info_id)
         if user_info is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-        user_info.display_name = body.display_name
-        sess.add(user_info)
+        written = sess.execute(
+            update(UserInfo)
+            .where(UserInfo.id == user_info_id, UserInfo.session_epoch == sep)
+            .values(display_name=body.display_name)
+        ).rowcount
+        if written != 1:
+            sess.rollback()
+            raise session_ended
         sess.commit()
         sess.refresh(user_info)
+        if user_info.session_epoch != sep:
+            # Bumped between the commit and this read: the name was written
+            # while the session was current, but it is over now.
+            raise session_ended
         return _token_response(user_info)
 
 
@@ -696,7 +862,11 @@ def change_password(
         # A successful change satisfies any forced-change requirement.
         local_user.password_change_required = False
         sess.add(local_user)
+        # Ends every other session, in the same transaction as the new hash
+        # (#693). The token returned below carries the new epoch.
+        epoch = session_epoch.bump(sess, user_info)
         sess.commit()
+        session_epoch.remember(user_info_id, epoch)
         sess.refresh(user_info)
         return _token_response(user_info, local_user.password_change_required)
 
@@ -711,5 +881,8 @@ def delete_account(current_user: Annotated[dict, Depends(get_current_user)]):
         if sess.get(UserInfo, user_info_id) is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
         delete_user_and_data(sess, user_info_id)
+    # The deletion has committed: end the account's sessions on every other
+    # device, which this request's own lookup just cached (#693).
+    session_epoch.forget(user_info_id)
     purge_user_files(user_info_id)
     return {"ok": True}

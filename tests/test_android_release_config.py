@@ -26,7 +26,7 @@ ANDROID_NS = "http://schemas.android.com/apk/res/android"
 PACKAGE = "com.traxjourney.app"
 # Every out-of-band link a user can receive. Each needs its own pathPrefix in
 # the App Links filter, or that link type silently opens in a browser.
-DEEP_LINK_PREFIXES = ("/share", "/join", "/verify-email")
+DEEP_LINK_PREFIXES = ("/share", "/join", "/verify-email", "/reset-password")
 
 
 def _attr(element, name):

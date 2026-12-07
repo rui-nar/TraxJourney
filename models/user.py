@@ -65,6 +65,10 @@ class UserInfo(sqlmodel.SQLModel, table=True):
     # The server still holds no keys; this only signals clients to expect
     # ciphertext for in-scope fields. Backed by device_key / recovery_wrap rows.
     encryption_enabled: bool = sqlmodel.Field(default=False)
+    # Session epoch (#693): every session token carries it as ``sep``, and a
+    # token is accepted only while the two match. Incrementing it ends every
+    # session issued before (src/auth/session_epoch.py).
+    session_epoch: int = sqlmodel.Field(default=0, sa_column_kwargs={"server_default": "0"})
 
 
 class StravaToken(sqlmodel.SQLModel, table=True):
@@ -163,4 +167,27 @@ class EmailVerification(sqlmodel.SQLModel, table=True):
         default_factory=lambda: uuid.uuid4().hex, index=True, unique=True)
     email: str = sqlmodel.Field(default="")
     created_at: float = sqlmodel.Field(default_factory=time.time)
+    expires_at: float = sqlmodel.Field(default=0.0)
+
+
+class PasswordReset(sqlmodel.SQLModel, table=True):
+    """A live password-reset link (#693, src/auth/password_reset.py).
+
+    At most one row per user: asking again replaces it, so an older link stops
+    working. Only the SHA-256 of the token is stored. Unlike a verification
+    token, a reset token grants the account, so a database backup must not be
+    enough to use a pending one.
+
+    ``email`` records the address the link was sent to; the link only works
+    while the account still carries that address.
+    """
+
+    __tablename__ = "passwordreset"
+
+    id: Optional[int] = sqlmodel.Field(default=None, primary_key=True)
+    user_info_id: int = sqlmodel.Field(
+        foreign_key="userinfo.id", ondelete="CASCADE", unique=True, index=True
+    )
+    token_hash: str = sqlmodel.Field(index=True, unique=True)
+    email: str = sqlmodel.Field(default="")
     expires_at: float = sqlmodel.Field(default=0.0)

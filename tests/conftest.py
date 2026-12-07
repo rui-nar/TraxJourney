@@ -52,6 +52,18 @@ def _reset_project_payload_cache():
     _geo_gen.clear()
 
 
+@pytest.fixture(autouse=True)
+def _reset_session_epochs():
+    """Empty the process-wide session-epoch cache around every test (#693):
+    every test's fresh database restarts ids at 1, so one test's epochs and
+    tombstones would otherwise apply to the next one's accounts."""
+    from src.auth import session_epoch
+
+    session_epoch.reset()
+    yield
+    session_epoch.reset()
+
+
 def release_per_test_engines():
     """Drop the library caches that keep each test's engine alive (issue #540).
 

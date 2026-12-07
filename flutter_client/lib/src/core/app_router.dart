@@ -9,9 +9,11 @@ import 'package:provider/provider.dart';
 import '../admin/admin_screen.dart';
 import '../auth/auth_notifier.dart';
 import '../auth/forced_change_password_screen.dart';
+import '../auth/forgot_password_screen.dart';
 import '../auth/login_screen.dart';
 import '../auth/onboarding_screen.dart';
 import '../auth/register_screen.dart';
+import '../auth/reset_password_screen.dart';
 import '../auth/verify_email_screen.dart';
 import '../auth/welcome_screen.dart';
 import '../billing/billing_service.dart' show kPlanRoute;
@@ -102,6 +104,13 @@ Future<String?> authRedirectTarget(
   // no session — and a signed-in user must not be bounced to /projects before
   // the token is consumed.
   if (loc.startsWith('/verify-email/')) return null;
+
+  // Password-reset links (issue #693): the same. A signed-in user who opens
+  // one sets the password and is signed in to the account it was sent for.
+  // The forgot-password form is public too, and reachable signed in, since a
+  // dead reset link offers it.
+  if (loc.startsWith('/reset-password/')) return null;
+  if (loc == '/forgot-password') return null;
 
   // Poster-ready/failed notification links (issue #14) — same reasoning as
   // /verify-email/ above: reached from an email, possibly with no session.
@@ -363,6 +372,17 @@ GoRouter buildRouter(BuildContext context) {
         path: '/verify-email/:token',
         builder: (context, state) =>
             VerifyEmailScreen(token: state.pathParameters['token']!),
+      ),
+      GoRoute(
+        path: '/forgot-password',
+        // The login screen passes the address it holds as `extra`.
+        builder: (context, state) => ForgotPasswordScreen(
+            initialEmail: state.extra is String ? state.extra as String : null),
+      ),
+      GoRoute(
+        path: '/reset-password/:token',
+        builder: (context, state) =>
+            ResetPasswordScreen(token: state.pathParameters['token']!),
       ),
       GoRoute(
         path: '/poster/:token',

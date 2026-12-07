@@ -40,6 +40,7 @@ def test_serves_the_exact_association(client, monkeypatch):
                         {"/": "/share/*"},
                         {"/": "/join/*"},
                         {"/": "/verify-email/*"},
+                        {"/": "/reset-password/*"},
                     ],
                 }
             ]

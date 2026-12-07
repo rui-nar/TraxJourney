@@ -30,6 +30,7 @@ from models.project_db import DBActivity, DBMemory, DBProject
 from models.user import LocalUser, UserInfo
 from src.admin.storage import cached_user_storage, refresh_storage_cache
 from src.admin.tiers import user_encryption_tier, user_encryption_tiers
+from src.auth import session_epoch
 from src.billing.entitlements import (
     governing_row,
     plan_display_name,
@@ -671,7 +672,11 @@ def reset_password(
         local_user.password_hash = LocalUser.hash_password(temp_password)
         local_user.password_change_required = True
         sess.add(local_user)
+        # Ends every session the user has, in the same transaction as the
+        # temporary password (#693). The admin's own session is untouched.
+        epoch = session_epoch.bump(sess, user_info)
         sess.commit()
+    session_epoch.remember(user_info_id, epoch)
 
     _log.info(
         "Admin reset password for user_info_id=%s (tier=%s)", user_info_id, tier
@@ -719,6 +724,9 @@ def delete_user(
                 "docs/BILLING.md.",
                 status_code=exc.status_code, code=exc.code,
             ) from exc
+    # The deletion has committed: end the user's sessions, which may already
+    # be cached (#693).
+    session_epoch.forget(user_info_id)
     purge_user_files(user_info_id)
 
     _log.info("Admin deleted user_info_id=%s", user_info_id)

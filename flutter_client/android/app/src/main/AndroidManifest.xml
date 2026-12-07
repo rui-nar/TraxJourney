@@ -36,9 +36,10 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- Android App Links: the three link shapes a user receives out of
-                 band — a shared trip, a trip invite, an email verification —
-                 open in the app instead of the browser. autoVerify requires
+            <!-- Android App Links: the four link shapes a user receives out of
+                 band — a shared trip, a trip invite, an email verification, a
+                 password reset — open in the app instead of the browser.
+                 autoVerify requires
                  https://traxjourney.com/.well-known/assetlinks.json to list this
                  package with the release keystore's SHA-256 (served by
                  api/router.py from ANDROID_CERT_FINGERPRINTS). -->
@@ -49,6 +50,7 @@
                 <data android:scheme="https" android:host="traxjourney.com" android:pathPrefix="/share"/>
                 <data android:scheme="https" android:host="traxjourney.com" android:pathPrefix="/join"/>
                 <data android:scheme="https" android:host="traxjourney.com" android:pathPrefix="/verify-email"/>
+                <data android:scheme="https" android:host="traxjourney.com" android:pathPrefix="/reset-password"/>
             </intent-filter>
             <!-- The return from Strava consent in the system browser: the
                  server's OAuth callback redirects an app-started connect to

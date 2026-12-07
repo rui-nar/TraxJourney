@@ -67,6 +67,13 @@ class KeyedRateLimiter:
                 events.popleft()
             return self._max_events - len(events)
 
+    def key_count(self) -> int:
+        """How many keys the limiter holds. It never forgets one until the
+        process restarts, so a caller choosing keys from untrusted input can
+        watch this grow."""
+        with self._lock:
+            return len(self._events)
+
     def reset(self) -> None:
         """Forget every key. For tests — instances are module-level, so without
         this one test's calls count against the next."""

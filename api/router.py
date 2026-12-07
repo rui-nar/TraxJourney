@@ -541,7 +541,7 @@ IOS_BUNDLE_ID = "com.traxjourney.app"
 async def apple_app_site_association():
     """Universal Links file that lets the iOS app claim our URLs.
 
-    Same three path prefixes as the Android intent filters. Apple fetches it
+    Same four path prefixes as the Android intent filters. Apple fetches it
     directly and does not follow redirects, so it is served in place with a
     JSON content type (the file has no extension). 404s when APPLE_TEAM_ID is
     unset, as assetlinks does: the app ID cannot be built without it.
@@ -559,6 +559,7 @@ async def apple_app_site_association():
                             {"/": "/share/*"},
                             {"/": "/join/*"},
                             {"/": "/verify-email/*"},
+                            {"/": "/reset-password/*"},
                         ],
                     }
                 ]
