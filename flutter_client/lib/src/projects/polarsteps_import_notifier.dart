@@ -566,4 +566,22 @@ class PolarstepsImportNotifier extends ChangeNotifier {
     }
     throw StateError('unreachable');
   }
+
+  bool _isDisposed = false;
+
+  /// A no-op once disposed. The route provides this notifier with the screen,
+  /// so leaving the screen disposes it while a run is still in flight; that
+  /// run's later notify would throw in debug builds and replace its result —
+  /// a re-sync would then never reload the trip (#565, I2-2).
+  @override
+  void notifyListeners() {
+    if (_isDisposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    super.dispose();
+  }
 }
