@@ -696,6 +696,20 @@ def forgot_password(
                 password_reset.send_no_password_email, address, user_id, providers)
             return ok
 
+        # A login registered before #110 may still be stored as typed, which
+        # the exact match above cannot see. Nothing is sent, but it is logged.
+        legacy_id = sess.exec(
+            select(LocalUser.id).where(
+                func.lower(LocalUser.username) == address,
+                LocalUser.username != address,
+            ).order_by(LocalUser.id)
+        ).first()
+        if legacy_id is not None:
+            _log.warning(
+                "Password reset requested: address matches a legacy mixed-case "
+                "username for local user %s", legacy_id)
+            return ok
+
     _log.info("Password reset requested: no account")
     return ok
 
