@@ -337,9 +337,12 @@ The script never repairs a flagged memory itself. Repair is in the app, on the
 Polarsteps import screen of the memory's trip: a step shown as "Already
 imported" has a menu with two actions. Which one depends on the flag:
 
-- `source download failed`: "Re-sync photos". It adds the step's photos the
-  memory lacks and puts the ones it has back in their Polarsteps order. Nothing
-  is deleted. Anyone who may import into the trip can run it.
+- `source download failed`: first re-run the script, which fixes the memory
+  once the download works again. If the same photo keeps failing, "Re-sync
+  photos" does not help: a photo it cannot download is not ranked, so the
+  re-sync can move it behind the others. Leave the memory as it is, or, the
+  owner's call, use "Replace all photos…" (below), which loses any photo
+  Polarsteps no longer serves.
 - `no photo matched the source` and `only N/M local photos matched`:
   "Replace all photos…" only. A re-sync there would not recognise the stored
   photos, because Polarsteps now serves different files, so it would add the
@@ -353,6 +356,8 @@ The limits of both actions:
 - Photos added by hand keep no rank and stay after the ranked ones on a
   re-sync. "Replace all photos…" deletes them, and the photos upgraded from
   Immich, along with the rest.
+- If a download fails during a re-sync, that photo can end up after the
+  others. Running the re-sync again once the photo downloads puts it right.
 - A photo upgraded from Immich before it ever had a hash is not recognised as
   the Polarsteps original, so a re-sync adds the original beside it. The owner
   removes whichever they do not want.
