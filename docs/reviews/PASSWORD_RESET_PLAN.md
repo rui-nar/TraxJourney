@@ -154,3 +154,27 @@ Delivery note: the iOS association entry (plan U2 Do step 5) was moved to U4 by 
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Integrated round 1 — 2026-12-07, reviewed at b1cbc3af (feature diff vs origin/main 112e0eb1)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+
+Envelope question: is a web build served from another origin than the API inside the envelope? CORSMiddleware sets no `expose_headers`, so such a client cannot read `WWW-Authenticate` and never signs out mid-session. Orchestrator default, owner to confirm: no — production web is same-origin and mobile has no CORS; a cross-origin web deployment is D1.
+
+### I1-1 — A stale web tab's sign-out deletes the new session's stored token
+- Trigger: a web user changes or resets the password in tab B while tab A is open on the old token → tab A's next request gets the session-ended 401 → `AuthService.logout()` removes the shared `traxjourney_jwt` key → tab B is signed out on its next reload
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: R1-5 is taken up (one fix covers both: remove the stored token only if it still equals the token that got the session-ended 401), or a web user or QA pass is signed out on reload after changing or resetting the password with another tab open
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-2 — forgot-password never finds a legacy account whose username has an uppercase letter
+- Trigger: a user registered before #110 with a mixed-case address (username stored as typed) asks for a reset → the lowercased address does not equal the stored username → no e-mail, neutral confirmation, log says "no account"
+- Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: the guard fires, or the owner's read-only production query `SELECT count(*) FROM localuser WHERE username <> lower(username) AND username LIKE '%@%.%'` is non-zero
+- Guard: when the exact username lookup finds nothing, a `func.lower(LocalUser.username) == address` lookup logs a warning with the account id only (never the address); nothing is sent
+- Override: —
+- Outcome: open
