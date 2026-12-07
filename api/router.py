@@ -7,7 +7,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from scalar_fastapi import get_scalar_api_reference
 from starlette.convertors import PathConvertor, register_url_convertor
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -81,6 +81,8 @@ from src.auth.credentials_crypto import credentials_keyring
 from src.backup.backup_service import backup_db
 from src.billing.usage import reconcile_all_usage
 from src.utils.logging import configure_logging, env_level, get_logger, request_id_var
+from src.web_pages import site
+from src.web_pages.render import render_home
 from src.utils.metrics import (
     JOB_EVENT_MASK,
     STALE_WRITES,
@@ -134,6 +136,10 @@ async def lifespan(_app: FastAPI):
     # failure mode was silence (issue #156). Fail at boot rather than on the
     # first login, so a bad deploy is obvious immediately.
     jwt_secret()
+    if site.indexable() and not site.marketing_enabled():
+        _log.warning(
+            "SITE_INDEXABLE is set without MARKETING_SITE: only the legal pages "
+            "are indexable and no sitemap is served")
     # Same for the key the connected-service credentials are stored under:
     # without it no Strava, Polarsteps or Immich connection can be read or saved.
     credentials_keyring()
@@ -300,6 +306,18 @@ app.add_middleware(
 
 # request_id/user_id correlation + one access-log line per request (issue #205).
 install_middleware(app)
+
+
+# Decision 6 of docs/plans/CRAWLABLE_HOME_PLAN.md (issue #710): every response
+# says noindex, except the marketing and legal pages of a server that opted in.
+# The only place the header is set. robots.txt forbids nothing: a crawler kept
+# from fetching a URL never reads its noindex.
+@app.middleware("http")
+async def robots_header_middleware(request, call_next):
+    response = await call_next(request)
+    if not (site.indexable() and request.url.path in site.indexable_paths()):
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
 
 app.include_router(activities_router)
 app.include_router(activity_fields_router)
@@ -685,6 +703,40 @@ class _SpaPathConvertor(PathConvertor):
 
 register_url_convertor("spa_path", _SpaPathConvertor())
 
+def _shell_response() -> FileResponse:
+    """The Flutter web shell, never cached."""
+    resp = FileResponse(os.path.join(_web_dir, "index.html"))
+    resp.headers["Cache-Control"] = _NO_CACHE
+    return resp
+
+
+# ── Crawler-facing site (issue #710), registered before the catch-all ─────────
+@app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
+async def robots_txt():
+    return PlainTextResponse(
+        site.robots_txt(), media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": _NO_CACHE})
+
+
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
+async def sitemap_xml():
+    if not site.sitemap_served():
+        raise StarletteHTTPException(status_code=404)
+    return Response(
+        site.sitemap_xml(), media_type="application/xml",
+        headers={"Cache-Control": _NO_CACHE})
+
+
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+async def home_page():
+    if site.marketing_enabled():
+        return HTMLResponse(render_home(), headers=site.page_headers())
+    # What a server that does not opt in has always answered.
+    if os.path.isdir(_web_dir):
+        return _shell_response()
+    raise StarletteHTTPException(status_code=404)
+
+
 if os.path.isdir(_web_dir):
     @app.get("/{full_path:spa_path}", include_in_schema=False)
     async def spa_fallback(full_path: str):
@@ -696,6 +748,4 @@ if os.path.isdir(_web_dir):
             # keeps main.dart.js's no-cache policy.
             resp.headers["Cache-Control"] = _cache_control_for(relative)
             return resp
-        resp = FileResponse(os.path.join(_web_dir, "index.html"))
-        resp.headers["Cache-Control"] = _NO_CACHE
-        return resp
+        return _shell_response()
