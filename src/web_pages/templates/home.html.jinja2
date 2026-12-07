@@ -1,0 +1,10 @@
+{% extends "site_base.html.jinja2" %}
+{% block title %}{{ app_name }}{% endblock %}
+{% block description %}{{ app_name }} is a journal for the trips you take.{% endblock %}
+{% block head_extra %}
+<script>{{ redirect_script | safe }}</script>
+{% endblock %}
+{% block content %}
+<h1>{{ app_name }}</h1>
+<p>A journal for the trips you take.</p>
+{% endblock %}

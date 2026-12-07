@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{% block title %}{{ app_name }}{% endblock %}</title>
+<meta name="description" content="{% block description %}{% endblock %}">
+<link rel="canonical" href="{{ origin }}{{ path }}">
+<link rel="icon" type="image/png" href="/favicon.png">
+<meta property="og:url" content="{{ origin }}{{ path }}">
+<meta property="og:title" content="{{ self.title() }}">
+<meta property="og:description" content="{{ self.description() }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{ app_name }}">
+<meta property="og:image" content="{{ origin }}/icons/Icon-512.png">
+<meta name="twitter:card" content="summary">
+{% block head_extra %}{% endblock %}
+<style>
+{% block style %}
+  :root { --bg: #F8FAFC; --fg: #0F172A; --fg2: #475569; --rule: #E2E8F0; --link: #1D4ED8; --accent: #DC2626; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0B1420; --fg: #E2E8F0; --fg2: #94A3B8; --rule: #1E3350; --link: #60A5FA; --accent: #EF4444; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.65 Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif; }
+  a { color: var(--link); }
+  header, main, footer { max-width: 56rem; margin: 0 auto; padding: 0 1.25rem; }
+  header { padding-top: 2rem; display: flex; flex-wrap: wrap; gap: .5rem 1.5rem;
+           align-items: baseline; justify-content: space-between; }
+  .brand { font-weight: 700; font-size: 1.25rem; text-decoration: none; color: var(--fg); }
+  .brand span { color: var(--accent); }
+  nav a { margin-left: 1rem; font-size: .95rem; }
+  footer { margin-top: 3rem; padding-top: 1.5rem; padding-bottom: 3rem;
+           border-top: 1px solid var(--rule); color: var(--fg2); font-size: .9rem; }
+{% endblock %}
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/">Trax<span>Journey</span></a>
+  <nav>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+    <a href="{{ repo_url }}">Source code</a>
+    <a href="/login">Sign in</a>
+    <a href="/register">Start free</a>
+  </nav>
+</header>
+
+<main>
+{% block content %}{% endblock %}
+</main>
+
+<footer>
+  <p>{{ app_name }} is free software, licensed under the
+  <a href="{{ repo_url }}/blob/main/LICENSE">GNU Affero General Public License v3</a>.
+  <a href="{{ repo_url }}">Get the source code</a> ·
+  <a href="/privacy">Privacy Policy</a> ·
+  <a href="/terms">Terms of Service</a></p>
+</footer>
+</body>
+</html>
