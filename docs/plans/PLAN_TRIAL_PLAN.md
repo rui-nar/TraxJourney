@@ -138,16 +138,19 @@ paths.
    One rule computes the reasons, `over_plan.reasons` (U1), and the refusal
    (U3), `/me` (U4) and the e-mail (U5) all call it.
 
-   The 402 body gains `on_trial` (true when the refused account's plan comes
-   from a trial). `plan` and `status` keep their meaning: during a trial with
+   The 402 body gains `subscribed` (true when the refused account has a live
+   subscription in any store), so the upgrade sheet knows whether to start a
+   checkout or a plan change without guessing from `plan`, which during a
+   trial is not what the account pays for. `plan` and `status` keep their meaning: during a trial with
    no subscription, `plan` is the trial's plan and `status` is `"none"`.
 
 8. **What the user is told.**
    - In the app: a notice on the trips screen and on the plan page while the
      trial runs ("Tier 2 is included until 21 December. Nothing is charged
      when it ends."), and another when the account is over its plan
-     ("Everything you have stays available. To add more, choose a plan or
-     remove some trips."). During a trial every paid plan stays buyable.
+     ("Everything you have stays available. Adding is paused because this
+     account holds more than your plan covers", followed by the reasons —
+     the exact text is in U6 step 5). During a trial every paid plan stays buyable.
    - By e-mail: one message three days before the end and one at the end,
      sent by an hourly job, at most once each, skipped when the account pays
      for a plan at least as strong as the trial's. English, like every other
@@ -267,15 +270,20 @@ REVIEW.md defaults apply, with these additions:
      - `stronger(plan_a, plan_b) -> str`: pure, by `PLAN_ORDER`; an unknown
        plan ranks as `free`.
   4. In `entitlements.py`, add
-     `plan_state(sess, user_info_id, now=None) -> tuple[str, bool]` returning
-     the plan in force and whether it comes from a trial grant (true only
-     when no override applies and the grant outranks the paid plan). Make
-     `plan_for` return `plan_state(...)[0]`. Billing off still returns the top
+     `plan_state(sess, user_info_id, now=None) -> PlanState`, a frozen
+     dataclass with `plan` (the plan in force), `from_trial` (true only when
+     no override applies and a trial grant outranks the paid plan),
+     `subscribed_plan` (what the governing store row grants now, `free` when
+     none does) and `subscribed` (a store row with a live status exists,
+     `subscription_is_live`). Make `plan_for` return `plan_state(...).plan`.
+     Billing off still returns the top
      plan first.
-  5. Give `QuotaExceeded` an `on_trial: bool = False` keyword and fix its
-     stale `resource` comment (it also carries `videos` and `video_height`).
-     Make every `ensure_*` in `entitlements.py` pass `on_trial` from
-     `plan_state`. `_quota_handler` adds `"on_trial"` to the 402 body.
+  5. Give `QuotaExceeded` a `subscribed: bool | None = None` keyword and fix
+     its stale `resource` comment (it also carries `videos` and
+     `video_height`). Make every `ensure_*` in `entitlements.py` pass
+     `subscribed` from `plan_state`. `_quota_handler` adds `"subscribed"` to
+     the 402 body when it is not `None` (`api/video.py` raises its own
+     `video_height` refusal and is not in this unit's Scope).
   6. In `src/billing/over_plan.py`, add
      `reasons(sess, owner_id, project_id=None, plan=None, now=None) ->
      list[Reason]` where `Reason` is a small frozen dataclass
@@ -293,15 +301,17 @@ REVIEW.md defaults apply, with these additions:
      commented like their neighbours.
 - **Acceptance:** `tests/test_plan_grants.py` covers:
   - no grant ⇒ plan unchanged in every existing case;
-  - live trial, no subscription ⇒ trial plan, `on_trial` true;
-  - trial weaker than the paid plan ⇒ paid plan, `on_trial` false;
+  - live trial, no subscription ⇒ trial plan, `from_trial` true,
+    `subscribed` false;
+  - trial weaker than the paid plan ⇒ paid plan, `from_trial` false;
   - trial stronger than the paid plan ⇒ trial plan until `ends_at`, the paid
     plan from `ends_at` on (boundary instants included);
-  - admin override present ⇒ the override, `on_trial` false;
+  - admin override present ⇒ the override, `from_trial` false;
   - billing off ⇒ top plan with a grant row present;
   - `trial_config` for unset, `0`, negative, non-numeric, `free`, unknown plan;
   - a second trial row for the same account violates the constraint;
-  - a 402 from `ensure_project_quota` carries `on_trial`;
+  - a 402 from `ensure_project_quota` carries `subscribed` false for a
+    trial-only account and true for a Tier 1 subscriber on a Tier 2 trial;
   - `over_plan.reasons`: inside the plan, exactly on each limit, over each
     limit alone and over all three (order), with and without `project_id`,
     with an explicit `plan`.
@@ -387,14 +397,15 @@ REVIEW.md defaults apply, with these additions:
   1. `over_plan.ensure_can_add(sess, owner_id, project_id=None, now=None)`:
      returns at once when quotas are not enforced; otherwise raises
      `QuotaExceeded` for the first of U1's `reasons(...)` with
-     `needed = used`, `on_trial` from `plan_state`, and one message per
+     `needed = used`, `subscribed` from `plan_state`, and one message per
      resource:
      - `projects`: "This account has <used> trips and your plan covers
        <limit>. Everything you have stays available. To add more, choose a
        plan or remove some trips.";
-     - `storage`: "This account stores more photos than your plan covers.
-       Everything you have stays available. To add more, choose a plan or
-       remove some photos.";
+     - `storage`: "This account stores <used> of photos and your plan covers
+       <limit>. Everything you have stays available. To add more, choose a
+       plan or remove some photos." (sizes formatted like the plan cards,
+       `plans._format_bytes`);
      - `trip_days`: "This trip is <used> days long and your plan covers
        <limit>. Everything in it stays available. To add to it, choose a
        plan.".
@@ -584,17 +595,25 @@ REVIEW.md defaults apply, with these additions:
     `admin_screen_test`.
 - **Do:**
   1. Parse `trial`, `trial_grants_plan`, `trial_ended_at`, `over_plan`,
-     `over_plan_reasons`, `subscribed_plan` in the billing status (absent ⇒ defaults, for an older server) and `on_trial`
-     in `QuotaError`.
+     `over_plan_reasons`, `subscribed_plan` in the billing status (absent ⇒ defaults, for an older server) and `subscribed`
+     in `QuotaError` (nullable: absent on an older server and on a
+     `video_height` refusal).
   2. `isPaid` becomes false when `trialGrantsPlan` and `status == 'none'`.
      Check every use listed in the plan's Current state: the label
      "See plans & upgrade", the post-checkout retry loop, and the
      delete-account warning must treat a trial-only account as not paying.
-  3. `showUpgradeSheet`: `subscribed` is false when `error.onTrial`.
-  4. `PlanChoices`: the "current" card for purchase purposes is
-     `subscribedPlan`, never the trial's plan. With no subscription no card
-     is current and every paid plan has its buy button (Stripe on web, the
-     store on mobile). With a subscription weaker than the running trial
+  3. `showUpgradeSheet`: `subscribed` is `error.subscribed` when the server
+     sent it, and the old `error.plan != 'free'` when it did not. A
+     subscriber on a trial must reach `change-plan`, a trial-only account
+     `checkout` (R2-1).
+  4. `PlanChoices`: only while `trialGrantsPlan` is true, the "current" card
+     for purchase purposes is `subscribedPlan` instead of `plan`. In every
+     other case it stays `plan`, as today — an admin-granted plan is still
+     marked current and not offered for sale (R2-2), and a server that does
+     not send the new fields changes nothing (R2-3). During a trial with no
+     subscription no card is current and every paid plan has its buy button
+     (Stripe on web, the store on mobile). With a subscription weaker than
+     the running trial
      (Tier 1 bought during a Tier 2 trial), Tier 1 is the current card and
      Tier 2 and Tier 3 offer the change — the plan page must never send
      `change-plan` for the plan the subscription already has (R1-1).
@@ -614,7 +633,9 @@ REVIEW.md defaults apply, with these additions:
   fields; `isPaid` in the four combinations of trial and subscription; buy
   buttons present for all paid plans during a trial; a Tier 1 subscription
   during a Tier 2 trial shows Tier 1 as current and a working change to
-  Tier 2; both notices and their absence, the over-plan one for each reason; the upgrade sheet opened from a 402 with `on_trial`; the admin
+  Tier 2; both notices and their absence, the over-plan one for each reason; the upgrade sheet opened from a 402 with `subscribed` false (checkout),
+  true (plan change) and absent (old rule); an admin-granted Tier 3 with no
+  trial still shows Tier 3 as current with no buy button; the admin
   chip. Command: the Flutter suite in the test container
   (`flutter test test/billing test/projects test/admin test/settings`), then
   `flutter analyze`.

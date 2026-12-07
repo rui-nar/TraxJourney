@@ -64,3 +64,52 @@ account e-mails; either enforcement mode may be live when the first trials end.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: U4 Scope names `stats` and `search_users`)
+
+## Round 2 — 2026-12-07, reviewed at 12699335 (the round 1 fixes)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+
+### R2-1 — The upgrade sheet sends a subscriber on a trial to checkout, which refuses
+- Trigger: a user with a live Tier 1 subscription during the Tier 2 trial hits a limit and taps a plan in the upgrade sheet → "Could not start checkout" on every tile
+- Scores: trigger=concrete (triager, from plausible), impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: the 402 body carries `subscribed` instead of `on_trial`; U1 step 5, U6 step 3)
+
+### R2-2 — "Current card is subscribedPlan" un-marks an admin-granted plan and offers to sell it
+- Trigger: an account comped to Tier 3 with no subscription opens the plan page → no card is current and "Choose Tier 3" starts a paid checkout
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified (triager)
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: U6 step 4 applies only while `trialGrantsPlan`)
+
+### R2-3 — `subscribed_plan` absent on an older server defaults to "free"
+- Trigger: a client with U6 talks to a server without U4; a live subscriber opens the plan page → offered the plan they already have, 409
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: a rollback past U4 is planned while U6 clients are live, or a mobile build with U6 ships before the server
+- Guard: —
+- Override: —
+- Outcome: never happened (the R2-2 fix removes the case: without `trial_grants_plan` the old rule applies)
+
+### R2-4 — U3 acceptance asks every message to name numbers, but the storage message had none
+- Trigger: the U3 implementer cannot write the test for the storage message
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: the storage message names used and limit)
+
+### R2-5 — Decision 8 still quoted the old over-plan notice
+- Trigger: the U6 or U7 implementer reads Decision 8 and follows the text Decision 6 forbids
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 8 points at U6 step 5)
