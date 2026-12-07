@@ -94,8 +94,9 @@ class _PolarstepsImportScreenState
       {required bool replace}) async {
     final notifier = context.read<PolarstepsImportNotifier>();
     // Read before any await: the trip must still reload and poll if the user
-    // leaves this screen mid-run, and the app-wide ProjectNotifier outlives
-    // it — otherwise a replace leaves its deleted photos on screen.
+    // leaves this screen mid-run with the trip still open, and the app-wide
+    // ProjectNotifier outlives it — otherwise a replace leaves its deleted
+    // photos on screen.
     final projectNotifier = context.read<ProjectNotifier>();
     final projectRef = widget.projectRef;
     if (replace) {
@@ -130,7 +131,10 @@ class _PolarstepsImportScreenState
 
     final outcome = await notifier.resyncStepPhotos(step, replace: replace);
 
-    if (outcome.prepared) {
+    // Off this screen, only while the app still has this trip open: the
+    // notifier is app-wide, and a load replaces whatever trip is open — the
+    // user may have opened another one since (I2-1). No trip open, no reload.
+    if (outcome.prepared && (mounted || projectNotifier.ref == projectRef)) {
       projectNotifier.load(projectRef.orKnown(projectNotifier.ref));
       projectNotifier.startPhotoPolling(projectRef);
     }

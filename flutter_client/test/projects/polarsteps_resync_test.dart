@@ -244,8 +244,10 @@ void main() {
       await tester.pumpWidget(MaterialApp(
         home: MultiProvider(
           providers: [
-            ChangeNotifierProvider<PolarstepsImportNotifier>.value(
-                value: notifier),
+            // Created with the screen and disposed with it, as the route
+            // does; the project notifier is app-wide.
+            ChangeNotifierProvider<PolarstepsImportNotifier>(
+                create: (_) => notifier),
             ChangeNotifierProvider<ProjectNotifier>.value(value: project),
           ],
           child: const PolarstepsImportScreen(tripId: 'Trip'),
@@ -346,10 +348,10 @@ void main() {
       expect(project.polled, hasLength(1));
     });
 
-    testWidgets('leaving the screen mid-run still reloads and polls the trip',
-        (tester) async {
-      // A replace deletes the memory's photos first: without the reload the
-      // trip view keeps showing them, as 404 thumbnails.
+    /// Starts a re-sync, leaves the screen while its prepare call is out, sets
+    /// the trip the app has open to [openTrip], then lets the run finish.
+    Future<void> leaveMidRun(WidgetTester tester,
+        {required ProjectRef? openTrip}) async {
       final hold = Completer<void>();
       _prepareHold = hold.future;
       await pump(tester, steps: [_step()]);
@@ -358,15 +360,43 @@ void main() {
       await tester.pump();
       expect(_posts('/photos/resync'), hasLength(1));
 
-      // Back: the screen goes, the app-wide notifiers stay.
+      // Back: the screen and its import notifier go, the project notifier
+      // stays.
       await tester.pumpWidget(const SizedBox());
+      expect(() => ChangeNotifier.debugAssertNotDisposed(notifier),
+          throwsFlutterError);
+      project.ref = openTrip;
       hold.complete();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(_posts('/photos/from-url'), hasLength(3));
-      expect(project.loaded, hasLength(1));
+    }
+
+    testWidgets('leaving the screen mid-run still reloads and polls the trip',
+        (tester) async {
+      // A replace deletes the memory's photos first: without the reload the
+      // trip view keeps showing them, as 404 thumbnails.
+      await leaveMidRun(tester, openTrip: _ref);
+
+      expect(project.loaded, [_ref]);
       expect(project.polled, hasLength(1));
+    });
+
+    testWidgets('leaving mid-run for another trip, or none, reloads nothing',
+        (tester) async {
+      // The project notifier is app-wide: a load would put this trip in the
+      // screen of the trip opened since.
+      const other =
+          ProjectRef(id: 'Other', name: 'Other', ownerId: 1, role: 'owner');
+      await leaveMidRun(tester, openTrip: other);
+      expect(project.loaded, isEmpty);
+      expect(project.polled, isEmpty);
+
+      _sent.clear();
+      await leaveMidRun(tester, openTrip: null);
+      expect(project.loaded, isEmpty);
+      expect(project.polled, isEmpty);
     });
 
     testWidgets('a refused prepare call shows the server message, no reload',
