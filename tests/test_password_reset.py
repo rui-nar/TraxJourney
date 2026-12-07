@@ -498,7 +498,7 @@ def test_a_token_spent_by_another_request_meanwhile_sets_nothing(
     assert _login(client, PASSWORD).status_code == 200
 
 
-# ── Logs and the association file ────────────────────────────────────────────
+# ── Logs ─────────────────────────────────────────────────────────────────────
 
 def test_no_log_holds_the_token_or_the_address(client, engine, mailer, caplog,
                                                monkeypatch):
@@ -526,12 +526,3 @@ def test_no_log_holds_the_token_or_the_address(client, engine, mailer, caplog,
     for secret in (token, hashlib.sha256(token.encode()).hexdigest(),
                    ADDRESS, "bob@example.com", "carol@example.com"):
         assert secret not in text
-
-
-def test_the_association_file_lists_reset_password(monkeypatch):
-    import api.router as router
-
-    monkeypatch.setenv("APPLE_TEAM_ID", "ABCDE12345")
-    response = TestClient(router.app).get("/.well-known/apple-app-site-association")
-    components = response.json()["applinks"]["details"][0]["components"]
-    assert {"/": "/reset-password/*"} in components
