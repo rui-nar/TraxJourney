@@ -9,18 +9,16 @@ import '../billing/billing_service.dart' show formatBytes;
 import '../core/design_tokens.dart';
 import 'album_upgrade_service.dart';
 
-/// A network image that falls back to a photo icon, with the API's auth
-/// headers (the photo routes are not public).
+/// An API image that falls back to a photo icon. [image] comes from
+/// [AlbumUpgradeService.image]: the photo routes are not public.
 class UpgradeImage extends StatelessWidget {
-  final String url;
-  final Map<String, String> headers;
+  final ImageProvider image;
   final double size;
   final BoxFit fit;
 
   const UpgradeImage({
     super.key,
-    required this.url,
-    required this.headers,
+    required this.image,
     this.size = 64,
     this.fit = BoxFit.cover,
   });
@@ -33,9 +31,8 @@ class UpgradeImage extends StatelessWidget {
       color: Theme.of(context).colorScheme.surfaceContainerHighest,
       child: const Icon(Icons.photo_outlined, size: 20),
     );
-    return Image.network(
-      url,
-      headers: headers,
+    return Image(
+      image: image,
       width: size,
       height: size,
       fit: fit,
@@ -160,8 +157,7 @@ class AlbumTile extends StatelessWidget {
   final ImmichAlbum album;
   final bool selected;
   final bool overlapsTrip;
-  final String? thumbUrl;
-  final Map<String, String> headers;
+  final ImageProvider? thumb;
   final VoidCallback onTap;
 
   const AlbumTile({
@@ -169,8 +165,7 @@ class AlbumTile extends StatelessWidget {
     required this.album,
     required this.selected,
     required this.overlapsTrip,
-    required this.thumbUrl,
-    required this.headers,
+    required this.thumb,
     required this.onTap,
   });
 
@@ -201,14 +196,14 @@ class AlbumTile extends StatelessWidget {
         onTap: onTap,
         leading: ClipRRect(
           borderRadius: BorderRadius.circular(6),
-          child: thumbUrl == null
+          child: thumb == null
               ? Container(
                   width: 48,
                   height: 48,
                   color: theme.colorScheme.surfaceContainerHighest,
                   child: const Icon(Icons.photo_library_outlined, size: 20),
                 )
-              : UpgradeImage(url: thumbUrl!, headers: headers, size: 48),
+              : UpgradeImage(image: thumb!, size: 48),
         ),
         title: Text(album.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text(
@@ -309,7 +304,6 @@ class SuggestionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final headers = service.authHeaders;
     final (status, statusColor) = _status(theme);
     final canAct = enabled && !busy;
     final state = row.state;
@@ -351,7 +345,7 @@ class SuggestionRow extends StatelessWidget {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(6),
                       child: UpgradeImage(
-                          url: service.currentThumbUrl(row), headers: headers),
+                          image: service.image(service.currentThumbUrl(row))),
                     ),
                     if (row.hasAsset) ...[
                       const Padding(
@@ -361,7 +355,7 @@ class SuggestionRow extends StatelessWidget {
                       ClipRRect(
                         borderRadius: BorderRadius.circular(6),
                         child: UpgradeImage(
-                            url: service.assetThumbUrl(row.assetId!), headers: headers),
+                            image: service.image(service.assetThumbUrl(row.assetId!))),
                       ),
                     ],
                   ],
@@ -427,7 +421,6 @@ class SuggestionRow extends StatelessWidget {
 /// Current and proposed photo side by side, each pinch/scroll zoomable.
 Future<void> showCompareDialog(
     BuildContext context, AlbumUpgradeService service, UpgradeSuggestion row) {
-  final headers = service.authHeaders;
   Widget pane(String caption, String url) => Expanded(
         child: Column(
           children: [
@@ -437,9 +430,8 @@ Future<void> showCompareDialog(
               child: ClipRect(
                 child: InteractiveViewer(
                   maxScale: 8,
-                  child: Image.network(
-                    url,
-                    headers: headers,
+                  child: Image(
+                    image: service.image(url),
                     fit: BoxFit.contain,
                     errorBuilder: (_, _, _) =>
                         const Center(child: Icon(Icons.broken_image_outlined)),
@@ -490,7 +482,6 @@ Future<String?> showCandidateSheet(
   required Future<List<AlbumCandidate>> candidates,
   required String? currentAssetId,
 }) {
-  final headers = service.authHeaders;
   return showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
@@ -546,8 +537,7 @@ Future<String?> showCandidateSheet(
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(6),
                               child: UpgradeImage(
-                                  url: service.assetThumbUrl(c.assetId),
-                                  headers: headers,
+                                  image: service.image(service.assetThumbUrl(c.assetId)),
                                   size: 96),
                             ),
                           ),
