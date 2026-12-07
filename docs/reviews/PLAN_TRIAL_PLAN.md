@@ -113,3 +113,31 @@ Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: Decision 8 points at U6 step 5)
+
+## Round 3 — 2026-12-07, reviewed at 43514a40 (the round 2 fixes)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+No Fix now decision: the plan review stops here (§6).
+
+### R3-1 — The 402's `subscribed` describes the trip owner, but the upgrade sheet uses it for the caller's purchase flow
+- Trigger: a companion with their own live subscription adds to a shared trip whose owner is over plan on a plan the owner does not pay for → the sheet goes to checkout, which refuses the companion's own subscription
+- Scores: trigger=plausible, impact=wrong-visible (triager, from degraded-ux), detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: #716 reworks the upgrade sheet (tell a non-owner the limit is the owner's); a companion reports a failed checkout on a shared trip; in any case before `BILLING_ENFORCE_QUOTAS` is on in production
+- Guard: —
+- Override: —
+- Outcome: open
+
+## Delivery
+
+Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Grants and the plan in force | Opus | S4 | | | | |
+| U2 | Start the trial at sign-up | Opus | S5 | | | | |
+| U3 | An over-plan account cannot add data | Opus | S5 | | | | |
+| U4 | `/me` and the admin view report the trial | Opus | S4 | | | | |
+| U5 | Trial e-mails | Opus | S5 | | | | |
+| U6 | Client: show the trial and the pause | Sonnet | — | | | | |
+| U7 | Documentation and terms | Sonnet | — | | | | |
