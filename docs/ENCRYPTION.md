@@ -351,10 +351,14 @@ the user decides, per video:
    endpoint (`start_latlng_json`/`end_latlng_json`) is an envelope
    (`is_encrypted_activity` in `src/video/legs.py`, the one definition the
    routes and the timeline share).
-2. `POST /api/projects/{name}/video/plan` and `POST …/video` answer **409
-   `consent_required`** with the ids of every encrypted activity the request
-   brought no line for — before building the timeline, so a trip made only of
-   encrypted activities still reaches the question instead of a 422.
+2. `POST /api/projects/{name}/video` and `POST …/video/preview` answer **409
+   `consent_required`** with the ids of every encrypted activity in the
+   video's scope the request brought no line for — before building the
+   timeline, so a trip made only of encrypted activities still reaches the
+   question instead of a 422. The plan never asks (item 6), so the user is
+   asked when they press Preview or Create, for exactly the scope and options
+   that request will draw (docs/plans/VIDEO_PLAN_ONCE_PLAN.md D3). Declining
+   sends nothing and goes back to the options.
 3. After the user agrees, the client decrypts locally and resends with
    `decrypted_geometry`: activity id → Google-encoded polyline (for an
    activity with no track, its decrypted 2-point start–end line). The server
@@ -372,8 +376,18 @@ the user decides, per video:
    hourly sweep never deletes the file of a job still pending or running: that
    job would render without the tracks it was given. A job that stays pending
    24 h or running past its time limit is failed first, which deletes it.
-6. `/video/plan` receives the same plaintext to count clips, holds it only in
-   memory for that request, and writes nothing.
+6. `POST …/video/plan` never answers 409. The dialog asks for it once, when
+   it opens, with the trip view's selected days as `selection_days`, and gets
+   the full trip's figures at the top level and the selection's in
+   `selection` (`both_scopes: true`; a selection that can't be made is
+   reported in `selection.error`, not as a 422). A scope whose encrypted
+   activities don't all have a line is **pending**: no leg, no clip, nothing
+   skipped, and a day count from plaintext dates alone (`item_days`), so
+   real-time lengths are known without consent. The client sends the plan no
+   overview options and no `trip_bounds` (a box sent anyway is validated,
+   then ignored), and sends it lines only after a preview's consent, to make
+   the clip counts real. The plan holds them only in memory for that
+   request, and writes nothing.
 
 What stays after the job: the **MP4 itself** is a picture of the decrypted
 route, kept on the server for 30 days under `data/users/<uid>/videos/` and
