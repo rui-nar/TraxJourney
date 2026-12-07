@@ -284,7 +284,7 @@ REVIEW.md defaults apply, with these additions:
        `marketing_enabled()`; otherwise exactly today's answer: the shell
        with no-cache when the web build exists, 404 when it does not. Share
        one helper with the catch-all for "the shell response".
-     - One HTTP middleware implements Decision 7: it sets
+     - One HTTP middleware implements Decision 6: it sets
        `X-Robots-Tag: noindex, nofollow` on every response, except when
        `indexable()` and the request path is in `site.indexable_paths()`.
        It is the only place the header is set; no handler sets it.
