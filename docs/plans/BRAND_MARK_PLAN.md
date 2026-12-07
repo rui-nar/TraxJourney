@@ -69,13 +69,18 @@ plan feature and is not removable.
 
 2. **Who may remove it: one server rule.**
    `entitlements.brand_mark_removable(sess, user_info_id) -> bool` is `True`
-   when billing is off, or when the plan in force (`plan_for`) is not Free.
+   when billing is off, or when the plan in force is not Free **and does not
+   come from a trial** (#718's `plan_state(...)`: `plan != FREE and not
+   from_trial`; an administrator's override to a paid plan counts as paid).
    It does not look at `quotas_enforced()`: the mark is a plan feature, not a
-   quota, and applies as soon as billing is on. A trial (#718) is a plan in
-   force, so the mark is removable during it; exports made after the trial
-   carry it again and earlier exports are not touched. *Rules out* tying it
-   to quota enforcement, which would make "removable on paid plans" false on
-   a server that sells plans but has not switched enforcement on.
+   quota, and applies as soon as billing is on. *Rules out* tying it to quota
+   enforcement, which would make "removable on paid plans" false on a server
+   that sells plans but has not switched enforcement on.
+   **A trial does not remove the mark.** The owner's words were "removable
+   on paid plans"; under #718 every new account starts in a trial, which is
+   when first exports are made, so counting the trial would switch the
+   feature off for exactly the exports it exists for. *Orchestrator default,
+   owner to confirm (round 1 envelope question).*
 
 3. **Self-hosted servers may remove it.** Billing off means the top plan
    everywhere else in the product; the mark follows. *Orchestrator default,
@@ -122,12 +127,18 @@ plan feature and is not removable.
      style `label` (6.5 pt, muted), on the same surface the legend uses so it
      reads on any map: the mark (when on), then the map credit. Its rectangle
      joins `obstacles` so no card is placed over it. The preview draws it
-     too.
+     too. The footer is drawn last, after the title card and the legend. The
+     title card can be dragged anywhere, including this corner (R1-1): when
+     its resolved rectangle intersects the footer's, the title card is moved
+     up until its bottom edge is one gutter above the footer. The footer is
+     one line of 6.5 pt text, so the move is a few millimetres.
    - *Video:* the end card's footer. Mark on: `BRAND_MARK`; below it, smaller,
      the map credit. Mark off: the credit only. The title card is unchanged.
-   - *Share image:* a strip at the bottom of the composited canvas, inside
-     the image's existing size: mark at the left (when on), credit at the
-     right, small text on a translucent white band.
+   - *Share image:* a strip along the bottom edge **of the map area**, not
+     of the canvas — when the elevation chart is included it sits below the
+     map and the strip must not cover its axis (R1-2). Mark at the left
+     (when on), credit at the right, small text on a translucent white band,
+     inside the image's existing size.
 
 10. **Advertised on the paid plan cards.** `_EXTRA_FEATURES` for the three
     paid plans gains `"Exports without the TraxJourney mark"`, listed in
@@ -149,8 +160,8 @@ REVIEW.md defaults apply, with these additions:
   the mark. New client against an old server: Decision 6.
 - Poster and video jobs already queued when the server is upgraded carry no
   `brand_mark` and render with the mark.
-- Delivery starts after #718 (trial) is merged, so `plan_for` already
-  returns the plan in force.
+- Delivery starts after #718 (trial) is merged; Decision 2 uses its
+  `plan_state`.
 
 ## Boundaries crossed
 
@@ -180,9 +191,13 @@ REVIEW.md defaults apply, with these additions:
 
 - **O1 — wording and defaults** (Decisions 1, 3, 4): owner to confirm after
   seeing it on validation. Changing any of them is a one-line change.
-- **O2 — map credit on every video frame** (Decision 8): owner's reading of
-  the Mapbox terms. Not blocking; the end-card credit is strictly more than
-  today.
+- **O2 — map credit: wording, and every video frame** (Decision 8): the
+  owner's reading of the providers' terms. The basemaps are satellite
+  styles; the providers may ask for an imagery-supplier credit (for example
+  Maxar), the Mapbox wordmark on static or printed maps, or Esri's
+  data-provider line. Not blocking: the credits here are strictly more than
+  today, and the wording is two constants plus the regenerated golden
+  images.
 - **O3 — the interactive map shows no tile credit either.** Out of scope
   here; to be raised as its own issue.
 
@@ -196,6 +211,7 @@ REVIEW.md defaults apply, with these additions:
   the client, and the paid plan cards advertise it.
 - **Scope:** `src/brand.py`; `src/billing/entitlements.py`; `api/billing.py`
   (the `/me` response only); `src/billing/plans.py`; `tests/test_brand.py`;
+  `src/poster/tile_stitcher.py` (the credit constant only);
   `tests/test_plan_features_backed.py`; `tests/test_brand_mark_rule.py`
   (new); the billing API test file that asserts the `/me` body, only where
   it asserts the exact key set.
@@ -205,7 +221,9 @@ REVIEW.md defaults apply, with these additions:
   existing `_EXTRA_FEATURES[FREE]` and its `_CODE_BACKED` entries are the
   example for a plan-card line.
 - **Do:**
-  1. `src/brand.py`: `SITE_HOST`, `BRAND_MARK` (Decision 1).
+  1. `src/brand.py`: `SITE_HOST`, `BRAND_MARK` (Decision 1);
+     `tile_stitcher.MAP_CREDIT = "© Mapbox © OpenStreetMap"` (Decision 8;
+     here so that U2 and U3 both import it, R1-4).
   2. `entitlements.brand_mark_removable(sess, user_info_id, now=None)`
      (Decision 2).
   3. `/api/billing/me`: add `brand_mark_removable`.
@@ -215,7 +233,8 @@ REVIEW.md defaults apply, with these additions:
 - **Acceptance:** `tests/test_brand_mark_rule.py`: billing off → `True`;
   billing on and Free → `False`, with quotas enforced and not enforced;
   billing on and each paid plan → `True`; admin override to a paid plan →
-  `True`; `/api/billing/me` carries the field in each case.
+  `True`; an account in a live trial with no subscription → `False`; an
+  account with a paid subscription and a trial → `True`; `/api/billing/me` carries the field in each case.
   `tests/test_brand.py` pins `BRAND_MARK` contains `APP_NAME` and
   `SITE_HOST`. `pytest tests/test_brand_mark_rule.py tests/test_brand.py
   tests/test_plan_features_backed.py tests/test_billing*.py -q` passes, and
@@ -229,7 +248,6 @@ REVIEW.md defaults apply, with these additions:
 - **Goal:** Every poster and poster preview prints the map credit, and the
   mark unless a permitted account turned it off.
 - **Scope:** `api/poster.py`; `src/poster/poster_renderer.py`;
-  `src/poster/tile_stitcher.py` (the credit constant only);
   `tests/test_poster_renderer.py`; `tests/test_poster_api.py`;
   `tests/test_poster_consent.py` only if a scrub assertion needs the new
   config key.
@@ -246,22 +264,26 @@ REVIEW.md defaults apply, with these additions:
      rendered: if `brand_mark` is false and
      `not brand_mark_removable(sess, requester)`, set it to true
      (Decision 5).
-  3. `tile_stitcher.MAP_CREDIT = "© Mapbox © OpenStreetMap"`.
-  4. `_draw_footer_mark(...)` in the renderer per Decision 9, called from
-     `_compose_poster_image` for both layouts; its rectangle is computed
-     before card placement and added to `obstacles`. A `config` without the
-     key (older stored requests) means mark on.
+  3. `_draw_footer_mark(...)` in the renderer per Decision 9, using
+     `BRAND_MARK` and `tile_stitcher.MAP_CREDIT` (both from U1), called last
+     from `_compose_poster_image` for both layouts; its rectangle is computed
+     before card placement and added to `obstacles`, and the title card's
+     rectangle is moved up when the two intersect (Decision 9). A `config`
+     without the key (older stored requests) means mark on.
 - **Acceptance:** renderer tests: the footer function is called with the
   mark and the credit by default; with `brand_mark: false` it is called with
   the credit only; its rectangle lies inside the page margin at the
   bottom-right in A4 and A0, portrait and landscape, and no card rectangle
-  intersects it in the perimeter layout; pixels of the footer surface are
+  intersects it in the perimeter layout; with `title_position` `{x: 1, y: 1}`
+  the title card's rectangle ends above the footer's and the footer is drawn
+  after it; pixels of the footer surface are
   present in that corner. API tests: a Free account (billing on) posting
   `brand_mark: false` has `true` stored and rendered, on create and on
   preview; a paid account and a billing-off server keep `false`; a request
   without the field stores `true`. `pytest tests/test_poster*.py
   tests/test_card*.py -q` passes.
-- **Not in scope:** the poster e-mails; the title card; client files.
+- **Not in scope:** the poster e-mails; the title card beyond the move of
+  Decision 9; client files.
 
 #### U3 — Video: end-card mark, map credit, the gate
 
@@ -285,9 +307,8 @@ REVIEW.md defaults apply, with these additions:
      `request_json` only when false.
   2. `VideoPlanOut.brand_mark_removable`.
   3. `Overlay(..., brand_mark=True)`; `_end_card` footer per Decision 9,
-     using `BRAND_MARK` and `tile_stitcher.MAP_CREDIT` (import the constant;
-     if U2 has not merged, define it in `tile_stitcher.py` identically — the
-     merge is then a no-op). Both lines go through `_fit_text` so they stay
+     using `BRAND_MARK` and `tile_stitcher.MAP_CREDIT` (both from U1). Both
+     lines go through `_fit_text` so they stay
      inside the content rectangle in portrait and at preview size.
   4. Regenerate the two end-card golden images in the Linux container with
      `VIDEO_UPDATE_GOLDEN=1`, and look at them before committing.
@@ -321,10 +342,8 @@ REVIEW.md defaults apply, with these additions:
   field must be in it). `plan.formats` is the example of reading a
   capability flag that may be absent.
 - **Do:**
-  1. `brand.dart`: `kSiteHost`, `kBrandMark`; replace the two hand-written
-     `traxjourney.com` literals in `plan_widgets.dart` and the one in
-     `welcome_screen.dart` only if they are plain host strings (leave them
-     if they are part of longer copy).
+  1. `brand.dart`: `kSiteHost`, `kBrandMark`. The hand-written
+     `traxjourney.com` strings elsewhere are parts of longer copy and stay.
   2. `BillingStatus.brandMarkRemovable` (`bool?`, null when absent).
   3. Poster dialog: fetch the status when the dialog opens (injectable
      `BillingService`, as `plan_screen.dart` does); when
@@ -351,6 +370,8 @@ REVIEW.md defaults apply, with these additions:
 - **Scope:** `flutter_client/lib/src/projects/image_export.dart`;
   `lib/src/projects/basemaps.dart` (credit constant);
   `lib/src/share/share_asset_source_impl.dart`;
+  `lib/src/share/share_interfaces.dart` (`renderMapImage` gains the
+  parameter) and every fake of it under `flutter_client/test/share/`;
   `lib/src/projects/social_share_dialog.dart`;
   `lib/src/share/social_share_controller.dart`; `lib/src/app_screen.dart`
   (the export call site only); tests under `flutter_client/test/`.
@@ -363,16 +384,22 @@ REVIEW.md defaults apply, with these additions:
   (`BillingStatus.brandMarkRemovable`, `kBrandMark`).
 - **Do:**
   1. Extract the composite pass into a function that takes the captured
-     image, the title and `showBrandMark`, and returns the picture — so it
-     can be tested without tiles. Paint the strip of Decision 9.
+     image, the title, `showBrandMark` and the height of the map area in
+     image pixels, and returns the picture — so it can be tested without
+     tiles. Paint the strip of Decision 9 at the bottom of the map area.
   2. `ImageExportOptions.showBrandMark` (default true). The export dialog
      and the share modal fetch the billing status; the checkbox/toggle
      appears only when `brandMarkRemovable == true`; a null or false flag
-     forces the mark.
+     forces the mark. The share modal's value travels
+     modal → `SocialShareController.share` → `ShareAssetSource.renderMapImage`
+     → `ImageExportOptions`; it does not go through `SocialPostComposer`
+     (the mark is not part of the post's text).
   3. `basemaps.dart`: `kShareImageCredit = '© Esri'`.
 - **Acceptance:** a test renders the composite function over a blank image
-  and finds non-background pixels in the bottom strip, more of them at the
-  left with the mark than without; widget tests for the export dialog and
+  and finds non-background pixels in the strip at the bottom of the map
+  area, more of them at the left with the mark than without; with a map area
+  shorter than the image (chart included) the rows below the map area are
+  untouched; widget tests for the export dialog and
   the share modal: toggle absent for false/null, present for true, and its
   value reaches `performOffscreenExport`'s options (through a fake).
   `flutter analyze` clean; `flutter test` passes.
@@ -385,7 +412,7 @@ REVIEW.md defaults apply, with these additions:
 - **Context:** Decisions 2–5, 8. The existing per-limit section of
   `docs/BILLING.md` is the example.
 - **Do:** a short section in `BILLING.md` (who may remove it, billing off,
-  trial, what is stored, the client-only share image); `LAUNCH_QA.md` rows:
+  that a trial does not, what is stored, the client-only share image); `LAUNCH_QA.md` rows:
   poster, video and share image on a Free and on a paid account, mark on and
   off, legible on a light and a dark poster theme, in a mobile-format video.
 - **Acceptance:** `pytest tests/test_docs_layout.py
@@ -397,8 +424,8 @@ REVIEW.md defaults apply, with these additions:
 
 - A Free account on a billing-enabled server cannot produce a poster or a
   video without the mark, whatever it sends.
-- A paid account, a trial account and a self-hosted server can turn the mark
-  off per export; it is on by default.
+- A paying account and a self-hosted server can turn the mark off per
+  export; it is on by default. An account in a trial cannot.
 - Every poster, video end card and share image prints the map credit.
 - The paid plan cards say so, and a test proves the gate behind the line.
 - Older clients and older stored jobs behave as before, plus the mark.
