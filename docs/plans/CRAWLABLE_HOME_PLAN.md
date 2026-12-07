@@ -101,32 +101,30 @@ readable HTML.
    an in-app `go('/')` while signed out, which is rare; retiring
    `WelcomeScreen` is an open decision, not part of this change.
 
-6. **The app shell is never indexed.** The catch-all's `index.html` response
-   always carries `X-Robots-Tag: noindex`. Indexable content is the HTML
-   pages; the shell has none, and this also disposes of the soft-404 problem
-   (an unknown path answers the shell, which is not indexed). Real files
-   served by the catch-all are unaffected.
+6. **Only the marketing and legal pages are ever indexable; everything else
+   says noindex.** One middleware sets `X-Robots-Tag: noindex, nofollow` on
+   every response, with one exception: when `SITE_INDEXABLE` is on, the
+   paths in the site registry (Decision 8) are left without the header. The
+   app shell, the JSON API, files of the web build, `/docs`, `/redoc`,
+   `/scalar`, `/openapi.json`, `/.well-known/*`, `/delete-account`,
+   robots.txt and the sitemap itself are all noindex on every server. This
+   also disposes of the soft-404 problem: an unknown path answers the shell,
+   which is not indexed.
 
-7. **Indexing is controlled by headers, not by robots.txt.** A crawler that
-   is forbidden to fetch a URL never reads that URL's `noindex` and may still
-   list the bare address when someone links to it. For `/share/<token>` and
-   `/join/<token>`, which users post in public on purpose, that would put a
-   token in search results (R1-2). So:
-   - `/robots.txt` is always served and disallows only `/api/`. It names the
-     sitemap only when the sitemap is served (Decision 8).
-   - The shell is always `noindex` (Decision 6), which covers `/share/`,
-     `/join/`, `/verify-email/`, `/reset-password/`, `/poster/`, `/video/`,
-     `/start` and every other app path.
-   - `/docs`, `/redoc`, `/scalar` and `/openapi.json` always carry
-     `X-Robots-Tag: noindex`.
-   - With `SITE_INDEXABLE` off, every response of the server carries
-     `X-Robots-Tag: noindex, nofollow`, set by one middleware.
+7. **robots.txt forbids nothing.** A crawler that is forbidden to fetch a URL
+   never reads that URL's `noindex` and may still list the bare address when
+   someone links to it. Share links (`/share/<token>`), invitations
+   (`/join/<token>`) and the direct addresses of videos and shared photos
+   under `/api/` carry a token in the path, and users post them in public on
+   purpose; a `Disallow` would be what lets such an address into search
+   results (R1-2, R2-1). So `/robots.txt` is always served, allows
+   everything, and names the sitemap when the sitemap is served
+   (Decision 8). Indexing is decided by Decision 6's header alone.
    A server that sets nothing is therefore not indexed at all — a private
-   instance should not be in a search engine by accident — and the only
-   indexable URLs anywhere are the marketing and legal pages of a server with
-   `SITE_INDEXABLE` on. Setting `SITE_INDEXABLE` without `MARKETING_SITE`
-   makes only the legal pages indexable and serves no sitemap; the server
-   logs a WARNING at startup saying so (guard for R1-4).
+   instance should not be in a search engine by accident. Setting
+   `SITE_INDEXABLE` without `MARKETING_SITE` makes only `/privacy` and
+   `/terms` indexable and serves no sitemap; the server logs a WARNING at
+   startup saying so (guard for R1-4).
    **(not indexed by default: orchestrator default, owner to confirm)**
 
 8. **`/sitemap.xml` lists the public pages** from one registry in code
@@ -175,16 +173,18 @@ REVIEW.md defaults apply, with these additions:
   that need a crawler's undocumented behaviour are outside the envelope.
 - **No service worker caches `/`.** Flutter 3.50.1 generates a service
   worker that only unregisters itself (checked in the SDK's template), so a
-  browser always asks the server for `/`. Offline launch of the web app is
-  not something the app offers today and is outside the envelope.
+  browser always asks the server for `/`. A browser still holding a caching
+  worker from a build older than that upgrade shows the app's own `/`
+  handling, as today, until the worker updates. Offline launch of the web
+  app is not something the app offers and is outside the envelope.
 
 ## Boundaries crossed
 
 - **API contract:** none of the JSON API changes. Three new non-API routes.
   `/` changes only on servers that set `MARKETING_SITE`.
-- **Behaviour change for every server:** `/robots.txt` now exists; the shell
-  is never indexable; and a server that does not set `SITE_INDEXABLE` marks
-  every response `noindex`.
+- **Behaviour change for every server:** `/robots.txt` now exists, and every
+  response carries `X-Robots-Tag: noindex, nofollow` except the marketing
+  and legal pages of a server that sets `SITE_INDEXABLE`.
 - **Schema, stored data, export formats:** none.
 - **Clients (E5):** `/start` is new in the client; a server-rendered link to
   `/start` reaching an older web bundle is not possible (web and server ship in
@@ -217,9 +217,10 @@ REVIEW.md defaults apply, with these additions:
 #### U1 — Site plumbing: settings, layout, `/`, robots.txt, sitemap.xml
 
 - **Goal:** A marketing-enabled server answers `/`, `/robots.txt` and
-  `/sitemap.xml` with correct, crawlable responses, and a server that sets
-  nothing behaves as before apart from robots.txt and the shell's noindex
-  header.
+  `/sitemap.xml` with correct, crawlable responses. A server that sets
+  nothing serves the same content as before on every existing URL; what
+  changes for it is that `/robots.txt` exists and every response carries a
+  noindex header.
 - **Scope:**
   - `src/web_pages/site.py` (new);
   - `src/web_pages/render.py`;
@@ -230,8 +231,8 @@ REVIEW.md defaults apply, with these additions:
   - `.env.example`;
   - `tests/test_marketing_site.py` (new);
   - `tests/test_static_file_serving.py`, `tests/test_legal_pages.py` and
-    other existing tests, only where they assert a response's exact headers
-    and the new robots header breaks them.
+    other existing tests, only where they assert a response's exact set of
+    headers and the new robots header breaks them.
 - **Context:**
   - Read Decisions 1–3, 6–9.
   - `_legal_page` and its three routes (`api/router.py:572–607`) are the
@@ -249,6 +250,8 @@ REVIEW.md defaults apply, with these additions:
      - `public_origin()`: `FRONTEND_ORIGIN` without a trailing slash, default
        `http://localhost:5500`;
      - `sitemap_served()`: both settings on;
+     - `indexable_paths() -> frozenset[str]`: `/privacy` and `/terms`, plus
+       the registry's pages when `marketing_enabled()`;
      - `PAGES`: an ordered registry of `(path, changefreq)` for the marketing
        pages, starting with `/`; `sitemap_paths()` returns the registry plus
        `/privacy` and `/terms`;
@@ -256,7 +259,7 @@ REVIEW.md defaults apply, with these additions:
      - `REDIRECT_SCRIPT` (the exact script text of Decision 4) and
        `page_headers() -> dict`: `Cache-Control: no-cache` and the CSP of
        Decision 9 with the script's sha256 (base64) computed at import (the
-       middleware below adds the robots header).
+       robots header is the middleware's business, not the page's).
   2. `site_base.html.jinja2`: `<!doctype html>`, `lang="en"`, charset,
      viewport, `color-scheme`, blocks `title`, `description`, `head_extra`,
      `content`; canonical and `og:url` from `public_origin()` + the page path;
@@ -281,12 +284,10 @@ REVIEW.md defaults apply, with these additions:
        `marketing_enabled()`; otherwise exactly today's answer: the shell
        with no-cache when the web build exists, 404 when it does not. Share
        one helper with the catch-all for "the shell response".
-     - The shell response gets `X-Robots-Tag: noindex` (always).
-     - One HTTP middleware: when not `indexable()`, set
-       `X-Robots-Tag: noindex, nofollow` on every response; otherwise set
-       `X-Robots-Tag: noindex` on `/docs`, `/redoc`, `/scalar` and
-       `/openapi.json` only. It never removes or weakens a value a handler
-       already set.
+     - One HTTP middleware implements Decision 7: it sets
+       `X-Robots-Tag: noindex, nofollow` on every response, except when
+       `indexable()` and the request path is in `site.indexable_paths()`.
+       It is the only place the header is set; no handler sets it.
      - In `lifespan`, log one WARNING when `indexable()` and not
        `marketing_enabled()`: "SITE_INDEXABLE is set without MARKETING_SITE:
        only the legal pages are indexable and no sitemap is served".
@@ -295,24 +296,26 @@ REVIEW.md defaults apply, with these additions:
 - **Acceptance:** `tests/test_marketing_site.py`, each case with and without
   a web build where that matters:
   - defaults: `/` is the shell (web build) or 404 (none); robots.txt
-    disallows only `/api/` and names no sitemap; sitemap is 404; the legal
-    pages, the shell, a JSON API response and `/docs` all carry
+    disallows nothing and names no sitemap; sitemap is 404; the legal pages,
+    the shell, a JSON API response, a real file and `/docs` all carry
     `noindex, nofollow`;
   - `MARKETING_SITE=1` only: `/` is HTML containing an `<h1>`, not the
     shell, with the CSP, `noindex, nofollow` and no-cache; HEAD answers 200;
     sitemap 404;
-  - both on: `/` and `/privacy` have no `X-Robots-Tag`; `/docs` and the shell
-    (`/login`, `/share/abc`) carry `noindex`; robots.txt disallows only
-    `/api/` and names the sitemap; sitemap.xml is well-formed XML
-    listing absolute URLs for `/`, `/privacy`, `/terms` on `FRONTEND_ORIGIN`;
-    the shell (`/login`) still carries `noindex`;
+  - both on: `/`, `/privacy` and `/terms` have no `X-Robots-Tag`; every other
+    response does — the shell (`/login`, `/share/abc`), `/delete-account`,
+    `/docs`, `/openapi.json`, a JSON API response (`/api/version`), an API
+    404, a real file (`/main.dart.js`), `/robots.txt` and `/sitemap.xml`;
+    robots.txt disallows nothing and names the sitemap; sitemap.xml is
+    well-formed XML listing absolute URLs for `/`, `/privacy`, `/terms` on
+    `FRONTEND_ORIGIN`;
   - the CSP's script hash equals the sha256 of the inline script actually
     rendered, and the page contains no other `<script` except
     `application/ld+json` blocks;
   - canonical and `og:url` equal `FRONTEND_ORIGIN + "/"`;
   - `SITE_INDEXABLE=1` only: robots.txt names no sitemap, sitemap is 404,
-    `/privacy` has no `X-Robots-Tag`, and starting the app logs the WARNING;
-  - both on: a real file (`/main.dart.js`) carries no `X-Robots-Tag`;
+    `/privacy` has no `X-Robots-Tag`, `/` (the shell) has it, and starting
+    the app logs the WARNING;
   - the base layout links `/favicon.png`;
   - `/api/nope` is still a JSON 404.
   Commands: `uv run python -m pytest tests/test_marketing_site.py

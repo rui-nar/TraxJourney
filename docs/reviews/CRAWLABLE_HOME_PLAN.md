@@ -75,3 +75,34 @@ open on the marketing page (written into the plan, U3).
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Round 2 — 2026-12-08, reviewed at a4b6ae4d (the round 1 fixes)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+Both decisions follow directly from the table (a floor with a plausible
+trigger; a plausible, visible, non-floor finding), so no triager run was made
+for this round.
+
+Envelope questions, answered by the orchestrator and written into the plan:
+only the marketing and legal pages are indexable, static files and
+`/.well-known/*` are not (Decision 6); a browser still holding a caching
+service worker from a build older than the Flutter upgrade is covered (it
+shows the app's own `/`, as today).
+
+### R2-1 — `Disallow: /api/` still hides token-carrying API URLs from their noindex, and with `SITE_INDEXABLE` on they carried none
+- Trigger: a user posts the direct address of a trip video (`/api/video/<token>/download`) on a public page → the crawler obeys the Disallow and can list the bare URL with its token
+- Scores: trigger=plausible, impact=security, detect=silent, later=cheap, fix=S/local, confidence=inferred (same basis as R1-2)
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: robots.txt forbids nothing; one middleware marks every response noindex except the registered pages of an indexable server — Decisions 6 and 7, U1)
+
+### R2-2 — U1's Goal still said a default server changes only by robots.txt and the shell header
+- Trigger: the implementer or verifier checks the diff against the Goal and finds the every-response middleware contradicts it
+- Scores: trigger=plausible, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: U1's verification is flagged on the Goal sentence
+- Guard: —
+- Override: —
+- Outcome: never happened (the R2-1 rewrite of U1 restated the Goal)
