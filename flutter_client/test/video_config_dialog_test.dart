@@ -9,11 +9,15 @@
 // and brings the real clip counts of an encrypted trip (F2-1); and the length
 // options (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6): 10 s, Full trip /
 // Selection only, Real-time with its length line and why it is off, the 90 s
-// preview caption, a declined scope switch, a declined or undecryptable full
-// trip that still offers the selection (review I1-1), an older server, and the
-// whole dialog on a 360 dp phone; and the format
-// (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4): Wide / Mobile only when the plan
-// lists Mobile, what is sent, and the preview box's shape and size.
+// preview caption, a declined or undecryptable full trip that still offers the
+// selection (review I1-1), an older server, and the whole dialog on a 360 dp
+// phone; and the format (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4): Wide /
+// Mobile only when the plan lists Mobile, what is sent, and the preview box's
+// shape and size; and the plan loaded once (docs/plans/VIDEO_PLAN_ONCE_PLAN.md,
+// U2): no consent at open, toggles that keep the options and send nothing,
+// the scope's own figures, a selection that can't be made, declining at
+// Create back to the options, a server without `both_scopes`, and the
+// options held, disabled, at the same scroll offset through every step.
 //
 // The dialog shows a CircularProgressIndicator while busy, so pumpAndSettle
 // would never return then: fixed frames are pumped instead.
@@ -65,9 +69,11 @@ Map<String, double?> _realTimeLengths(int days) => {
         (k / 2).toStringAsFixed(1): _realTimeLength(days, k / 2),
     };
 
-/// A current server's plan of a 4-day trip. [olderServer]: a server older
-/// than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days` or
-/// `real_time_lengths`. [formats]: the `formats` it lists, none when null.
+/// A current server's plan of a 4-day trip, answering both scopes
+/// (docs/plans/VIDEO_PLAN_ONCE_PLAN.md, D1, D8). [olderServer]: a server older
+/// than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days`,
+/// `real_time_lengths` or `both_scopes`. [formats]: the `formats` it lists,
+/// none when null.
 Map<String, dynamic> _plan(
         {bool available = true,
         List<int> res = const [720],
@@ -84,11 +90,44 @@ Map<String, dynamic> _plan(
       if (!olderServer) ...{
         'days': 4,
         'real_time_lengths': _realTimeLengths(4),
+        'both_scopes': true,
+        'selection': _selectionScope(),
       },
       'skipped': [],
       'consent_required': [],
       'quota': quota,
       'resolutions': res,
+    };
+
+/// The selection's figures in a plan of both scopes: [days] days, one clip
+/// per length and 2 items it can't animate; or a selection that can't be
+/// made, with [error] (D5).
+Map<String, dynamic> _selectionScope(
+        {int days = 3, Map<String, dynamic>? error}) =>
+    error != null
+        ? {
+            'legs': 0,
+            'clip_counts': {'10': 0, '30': 0, '60': 0, '90': 0},
+            'days': 0,
+            'real_time_lengths': _realTimeLengths(0),
+            'skipped': [],
+            'error': error,
+          }
+        : {
+            'legs': 1,
+            'clip_counts': {'10': 1, '30': 1, '60': 1, '90': 1},
+            'days': days,
+            'real_time_lengths': _realTimeLengths(days),
+            'skipped': [{}, {}],
+            'error': null,
+          };
+
+/// An encrypted trip's plan without its geometry (D4): pending, its days
+/// known from dates alone.
+Map<String, dynamic> _pending(Map<String, dynamic> plan) => {
+      ...plan,
+      'legs': 0,
+      'clip_counts': {'10': 0, '30': 0, '60': 0, '90': 0},
     };
 
 final _consent409 = {
@@ -177,8 +216,25 @@ void main() {
     expect(find.text('1 of 1 video left this month.'), findsOneWidget);
   });
 
-  testWidgets('encrypted trip: decline sends nothing and closes', (tester) async {
-    await open(tester, (_) async => _json(409, _consent409));
+  /// An encrypted trip on a current server (VIDEO_PLAN_ONCE_PLAN D3): the
+  /// plan is pending and never asks; a create without geometry does.
+  Future<http.Response> encryptedTrip(http.Request req) async {
+    if (req.url.path.endsWith('/plan')) return _json(200, _pending(_plan()));
+    return hasGeometry(req)
+        ? _json(201, {'job_id': 11})
+        : _json(409, _consent409);
+  }
+
+  testWidgets("encrypted trip: no consent at open; declining Create's sends "
+      'nothing and keeps the options (D7)', (tester) async {
+    await open(tester, encryptedTrip);
+    expect(find.byType(VideoConsentDialog), findsNothing);
+    expect(find.text('Length'), findsOneWidget);
+    await tester.tap(find.text('30 s'));
+    await _frames(tester);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Create video'));
+    await _frames(tester);
     expect(find.byType(VideoConsentDialog), findsOneWidget);
     expect(find.textContaining('deleted as soon as it finishes'), findsOneWidget);
 
@@ -186,34 +242,39 @@ void main() {
     await _frames(tester);
 
     expect(find.byType(VideoConsentDialog), findsNothing);
-    expect(find.byType(VideoConfigDialog), findsNothing);
-    expect(sent, hasLength(1));
-    expect(hasGeometry(sent.single), isFalse);
+    expect(find.byType(VideoConfigDialog), findsOneWidget);
+    expect(
+        tester
+            .widget<SegmentedButton<int>>(find.byType(SegmentedButton<int>).first)
+            .selected,
+        {30},
+        reason: 'the settings are intact');
+    expect(
+        tester
+            .widget<FilledButton>(
+                find.widgetWithText(FilledButton, 'Create video'))
+            .onPressed,
+        isNotNull);
+    expect(sent, hasLength(2));
+    expect(sent.where(hasGeometry), isEmpty);
+    expect(startedJob, isNull);
   });
 
-  testWidgets('encrypted trip: geometry is sent only after accepting, then '
-      'the video is created with it', (tester) async {
-    await open(tester, (req) async {
-      if (!hasGeometry(req)) return _json(409, _consent409);
-      return req.url.path.endsWith('/plan')
-          ? _json(200, _plan())
-          : _json(201, {'job_id': 11});
-    });
+  testWidgets('encrypted trip: geometry is sent only after accepting at '
+      'Create, then the video is created with it', (tester) async {
+    await open(tester, encryptedTrip);
+    expect(find.byType(VideoConsentDialog), findsNothing);
+    expect(sent, hasLength(1));
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Create video'));
+    await _frames(tester);
     expect(find.byType(VideoConsentDialog), findsOneWidget);
     expect(sent.where(hasGeometry), isEmpty);
 
     await tester.tap(find.text('Send and continue'));
     await _frames(tester);
 
-    expect(sent, hasLength(2));
-    final geometry = (jsonDecode(sent.last.body) as Map)['decrypted_geometry'];
-    expect(geometry, {'7': _track});
-    expect(find.text('Includes 1 decrypted track, deleted after the render.'),
-        findsOneWidget);
-
-    await tester.tap(find.widgetWithText(FilledButton, 'Create video'));
-    await _frames(tester);
-
+    expect(sent, hasLength(3), reason: 'plan, create, create: no re-plan');
     expect(sent.last.url.path, '/api/projects/Trip/video');
     expect((jsonDecode(sent.last.body) as Map)['decrypted_geometry'],
         {'7': _track});
@@ -303,41 +364,64 @@ void main() {
       expect(sent, hasLength(1));
     });
 
-    testWidgets('a 409 with no video left: says so, no consent',
-        (tester) async {
-      await open(tester, noGeometry(_json(409, consent409(quota: _quotaNone))));
-      expect(find.byType(VideoConsentDialog), findsNothing);
-      expect(find.textContaining("You've used all 1 video"), findsOneWidget);
-      expectCreateDisabled(tester);
-      expect(sent, hasLength(1));
-    });
-
-    testWidgets('a 409 that says unavailable: says so, no consent',
-        (tester) async {
-      await open(tester, noGeometry(_json(409, consent409(available: false))));
-      expect(find.byType(VideoConsentDialog), findsNothing);
-      expect(find.textContaining("Video rendering isn't available"),
-          findsOneWidget);
-      expectCreateDisabled(tester);
-      expect(sent, hasLength(1));
-    });
-
-    testWidgets('unlimited quota on an encrypted trip still asks consent and '
-        'creates', (tester) async {
-      await open(tester, (req) async {
-        if (!hasGeometry(req)) {
-          return _json(409, consent409(quota: _quotaUnlimited));
-        }
-        return req.url.path.endsWith('/plan')
-            ? _json(200, _plan(quota: _quotaUnlimited))
-            : _json(201, {'job_id': 21});
+    for (final (name, detail, notice) in [
+      (
+        'no video left',
+        consent409(quota: _quotaNone),
+        "You've used all 1 video"
+      ),
+      (
+        'unavailable',
+        consent409(available: false),
+        "Video rendering isn't available"
+      ),
+    ]) {
+      testWidgets("a create's 409 that says $name: says so, no consent",
+          (tester) async {
+        await open(tester, (req) async {
+          expect(hasGeometry(req), isFalse,
+              reason: 'no decrypted geometry may leave the device');
+          return req.url.path.endsWith('/plan')
+              ? _json(200, _pending(_plan()))
+              : _json(409, detail);
+        });
+        await tester.tap(find.widgetWithText(FilledButton, 'Create video'));
+        await _frames(tester);
+        expect(find.byType(VideoConsentDialog), findsNothing);
+        expect(find.textContaining(notice), findsOneWidget);
+        expectCreateDisabled(tester);
+        expect(sent, hasLength(2));
       });
-      expect(find.byType(VideoConsentDialog), findsOneWidget);
-      await tester.tap(find.text('Send and continue'));
-      await _frames(tester);
+    }
+
+    testWidgets("a plan's 409, from an older server, is a plan error with no "
+        'consent (D8)', (tester) async {
+      await open(tester, noGeometry(_json(409, consent409())));
+      expect(find.byType(VideoConsentDialog), findsNothing);
+      expect(find.text('Could not plan the video. Please try again.'),
+          findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expectCreateDisabled(tester);
+      expect(sent, hasLength(1));
+    });
+
+    testWidgets('unlimited quota on an encrypted trip still asks consent at '
+        'Create and creates', (tester) async {
+      await open(tester, (req) async {
+        if (req.url.path.endsWith('/plan')) {
+          return _json(200, _pending(_plan(quota: _quotaUnlimited)));
+        }
+        return hasGeometry(req)
+            ? _json(201, {'job_id': 21})
+            : _json(409, consent409(quota: _quotaUnlimited));
+      });
+      expect(find.byType(VideoConsentDialog), findsNothing);
       expect(find.text('Unlimited videos on your plan.'), findsOneWidget);
 
       await tester.tap(find.widgetWithText(FilledButton, 'Create video'));
+      await _frames(tester);
+      expect(find.byType(VideoConsentDialog), findsOneWidget);
+      await tester.tap(find.text('Send and continue'));
       await _frames(tester);
       expect(startedJob, 21);
     });
@@ -397,6 +481,15 @@ void main() {
       await _frames(tester);
       expect(find.text('Decrypting tracks on this device: 0 of 1'),
           findsOneWidget);
+      // The options stay, disabled, under the progress line (D6).
+      expect(find.text('Length'), findsOneWidget);
+      expect(find.byKey(kVideoPlanLoadingKey), findsNothing);
+      expect(
+          tester
+              .widget<FilledButton>(
+                  find.widgetWithText(FilledButton, 'Create video'))
+              .onPressed,
+          isNull);
 
       gate.complete({
         'id': 7,
@@ -608,8 +701,10 @@ void main() {
             Map<String, dynamic>? plan}) =>
         (req) async {
           final path = req.url.path;
+          // The plan never asks (VIDEO_PLAN_ONCE_PLAN D3).
           if (consentOn != null &&
               req.method == 'POST' &&
+              !path.endsWith('/plan') &&
               path.endsWith(consentOn) &&
               !hasGeometry(req)) {
             return _json(409, {
@@ -791,17 +886,18 @@ void main() {
       });
     }
 
-    testWidgets('consent given for the plan covers the preview and the video',
-        (tester) async {
+    testWidgets('an encrypted trip opens on its options; the consent a '
+        'preview asks covers the video (D3)', (tester) async {
       await openPreview(tester, server(consentOn: ''));
+      expect(find.byType(VideoConsentDialog), findsNothing);
+      expect(find.text('Preview'), findsOneWidget);
+
+      await tapPreview(tester);
       expect(find.byType(VideoConsentDialog), findsOneWidget);
       await tester.tap(find.text('Send and continue'));
       await _frames(tester);
-
-      await tapPreview(tester);
-      expect(find.byType(VideoConsentDialog), findsNothing);
       expect(find.text('Low-resolution preview'), findsOneWidget);
-      expect((body(sent.singleWhere(isPreviewCreate))['decrypted_geometry']
+      expect((body(sent.lastWhere(isPreviewCreate))['decrypted_geometry']
           as Map), {'7': _track});
 
       await tester.tap(find.widgetWithText(FilledButton, 'Create video'));
@@ -1052,14 +1148,15 @@ void main() {
       expect(sent, hasLength(1), reason: 'no new plan');
     });
 
-    testWidgets('"Selection only" shows the day count, re-plans and sends '
-        'the days', (tester) async {
+    testWidgets('"Selection only" shows the day count, sends no plan, and '
+        'Create sends the days', (tester) async {
       await openWith(tester, server(), selection: selection);
       expect(find.text('3 days'), findsOneWidget);
-      await tap(tester, find.text('Selection only'));
-      expect(sent, hasLength(2));
       const sorted = ['2026-07-01', '2026-07-02', '2026-07-04'];
-      expect(body(sent.last)['days'], sorted);
+      expect(body(sent.single)['selection_days'], sorted);
+      expect(body(sent.single).containsKey('days'), isFalse);
+      await tap(tester, find.text('Selection only'));
+      expect(sent, hasLength(1), reason: 'the plan answered both scopes');
 
       await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
       expect(sent.last.url.path, '/api/projects/Trip/video');
@@ -1067,22 +1164,85 @@ void main() {
       expect(startedJob, 60);
     });
 
-    testWidgets('a selection with nothing to animate can go back to the '
-        'full trip', (tester) async {
-      await openWith(tester, (req) async {
-        if (body(req).containsKey('days')) {
-          return _json(422, {'detail': 'Nothing in the selected days can be '
-              'animated'});
-        }
-        return _json(200, plan());
-      }, selection: selection);
+    testWidgets('the three toggles keep the options on screen and send '
+        'nothing (D1, D2, D6)', (tester) async {
+      await openWith(
+          tester, server({...plan(), 'overview_options': true}),
+          selection: selection);
+      await tap(tester, find.text('Overview'));
+      for (final f in [
+        find.text('Selection only'),
+        find.text('Whole trip'),
+        find.text('Show the rest of the trip, faded'),
+        find.text('Selection'),
+        find.text('Full trip'),
+      ]) {
+        await tester.ensureVisible(f);
+        await tester.tap(f);
+        // One frame: a re-plan would have put the spinner up at once.
+        await tester.pump();
+        expect(find.byKey(kVideoPlanLoadingKey), findsNothing, reason: '$f');
+        expect(find.text('Length'), findsOneWidget, reason: '$f');
+        await _frames(tester);
+      }
+      expect(sent, hasLength(1));
+    });
+
+    testWidgets("the scope's figures switch with the toggle: clip counts, "
+        'real-time length and the skipped line', (tester) async {
+      await openWith(tester, server(), selection: selection);
+      await tap(tester, find.text('Real-time'));
+      expect(find.text('2 clips'), findsOneWidget);
+      expect(find.text('Video length: 47 s'), findsOneWidget);
+      expect(find.textContaining("can't be animated"), findsNothing);
+
+      await tap(tester, find.text('Selection only'));
+      expect(find.text('2 clips'), findsNothing);
+      expect(find.text('1 clip'), findsNWidgets(4));
+      // Three days at 1 s, plus the cards: the selection's own length.
+      expect(find.text('Video length: 10 s (minimum)'), findsOneWidget);
+      expect(
+          find.text("2 items of this trip can't be animated and will be left "
+              'out.'),
+          findsOneWidget);
+
+      await tap(tester, find.text('Full trip'));
+      expect(find.text('2 clips'), findsOneWidget);
+      expect(find.text('Video length: 47 s'), findsOneWidget);
+      expect(find.textContaining("can't be animated"), findsNothing);
+      expect(sent, hasLength(1));
+    });
+
+    testWidgets('a selection that cannot be made: its notice, Create and '
+        'Preview off; the full trip still works (D5)', (tester) async {
+      await openWith(
+          tester,
+          server({
+            ...plan(),
+            'selection': _selectionScope(error: {
+              'code': 'nothing_to_animate',
+              'message': 'Nothing in the selected days can be animated',
+              'days': null,
+            }),
+          }),
+          selection: selection);
+      expect(find.text('Nothing in the selected days can be animated'),
+          findsNothing);
       await tap(tester, find.text('Selection only'));
       expect(find.text('Nothing in the selected days can be animated'),
           findsOneWidget);
+      expect(button(tester, 'Create video').onPressed, isNull);
+      expect(button(tester, 'Preview').onPressed, isNull);
+
       await tap(tester, find.text('Full trip'));
-      expect(body(sent.last).containsKey('days'), isFalse);
-      expect(find.widgetWithText(FilledButton, 'Create video'), findsOneWidget);
+      expect(find.text('Nothing in the selected days can be animated'),
+          findsNothing);
       expect(button(tester, 'Create video').onPressed, isNotNull);
+      expect(button(tester, 'Preview').onPressed, isNotNull);
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(body(sent.last).containsKey('days'), isFalse);
+      expect(startedJob, 60);
+      expect(sent, hasLength(2));
     });
 
     testWidgets('real-time: length line for a normal, minimum and too-long '
@@ -1216,67 +1376,12 @@ void main() {
       expect(find.text(notDecrypted), findsNothing);
     });
 
-    testWidgets('declining the consent of a switch to the full trip keeps '
-        'the selection and its preview (review U6R1-2)', (tester) async {
-      // Rendering is down, so the plan asks no consent; the selection's
-      // preview asks for activity 7. Rendering then comes back, and the
-      // full trip's plan asks for 8 as well.
-      var available = false;
-      await openWith(tester, (req) async {
-        final path = req.url.path;
-        if (req.method == 'POST' &&
-            (available || path.endsWith('/video/preview'))) {
-          final b = body(req);
-          final scope = b['days'] == null ? ['7', '8'] : ['7'];
-          final have = ((b['decrypted_geometry'] as Map?) ?? const {}).keys;
-          final missing = [
-            for (final id in scope)
-              if (!have.contains(id)) int.parse(id),
-          ];
-          if (missing.isNotEmpty) {
-            return _json(409, {
-              'detail': {
-                ...(_consent409['detail'] as Map),
-                'consent_required': missing,
-                'quota': _quotaOne,
-                'available': true,
-              }
-            });
-          }
-        }
-        if (path.endsWith('/plan')) {
-          return _json(200, {...plan(), 'available': available});
-        }
-        return server()(req);
-      }, selection: selection);
-      await tap(tester, find.text('Selection only'));
-      await tap(tester, find.text('Preview'));
-      await tester.tap(find.text('Send and continue'));
-      await _frames(tester);
-      expect(find.text('Low-resolution preview'), findsOneWidget);
-
-      available = true;
-      await tap(tester, find.text('Full trip'));
-      expect(find.byType(VideoConsentDialog), findsOneWidget);
-      await tester.tap(find.text('Decline'));
-      await _frames(tester);
-
-      expect(find.byType(VideoConfigDialog), findsOneWidget);
-      final scope = tester
-          .widget<SegmentedButton<bool>>(find.byType(SegmentedButton<bool>));
-      expect(scope.selected, {true});
-      expect(find.text('Low-resolution preview'), findsOneWidget);
-      for (final r
-          in sent.where((r) => r.method == 'POST' && hasGeometry(r))) {
-        expect((body(r)['decrypted_geometry'] as Map).keys, ['7']);
-      }
-    });
-
     /// An encrypted trip: activity 7 on the selected days, 8 outside them.
-    /// A POST without geometry for every encrypted activity in its scope is
-    /// a 409 listing the missing ones, as the server's `_consent` does (D9).
+    /// A create or preview without geometry for every encrypted activity in
+    /// its scope is a 409 listing the missing ones, as the server's
+    /// `_consent` does (D9); the plan never is (VIDEO_PLAN_ONCE_PLAN D3).
     Future<http.Response> Function(http.Request) encrypted() => (req) async {
-          if (req.method == 'POST') {
+          if (req.method == 'POST' && !req.url.path.endsWith('/plan')) {
             final b = body(req);
             final scope = b['days'] == null ? ['7', '8'] : ['7'];
             final have = ((b['decrypted_geometry'] as Map?) ?? const {}).keys;
@@ -1298,21 +1403,55 @@ void main() {
           return server()(req);
         };
 
+    testWidgets("declining Create's consent for the full trip keeps the "
+        'scope chosen and the selection\'s preview (D7, review U6R1-2)',
+        (tester) async {
+      await openWith(tester, encrypted(), selection: selection);
+      await tap(tester, find.text('Selection only'));
+      await tap(tester, find.text('Preview'));
+      await tester.tap(find.text('Send and continue'));
+      await _frames(tester);
+      expect(find.text('Low-resolution preview'), findsOneWidget);
+
+      await tap(tester, find.text('Full trip'));
+      expect(find.byType(VideoConsentDialog), findsNothing,
+          reason: 'a switch asks nothing');
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(find.byType(VideoConsentDialog), findsOneWidget);
+      await tester.tap(find.text('Decline'));
+      await _frames(tester);
+
+      expect(find.byType(VideoConfigDialog), findsOneWidget);
+      final scope = tester
+          .widget<SegmentedButton<bool>>(find.byType(SegmentedButton<bool>));
+      expect(scope.selected, {false}, reason: 'the settings are intact');
+      expect(find.text('Low-resolution preview'), findsNothing);
+      expect(find.text('Preview is for the previous settings'), findsOneWidget);
+      expect(button(tester, 'Create video').onPressed, isNotNull);
+      for (final r
+          in sent.where((r) => r.method == 'POST' && hasGeometry(r))) {
+        expect((body(r)['decrypted_geometry'] as Map).keys, ['7']);
+      }
+    });
+
     /// Activity 8's stored track, which this device can't decrypt.
     Future<Map<String, dynamic>?> locked8(int id) async => {
           'id': id,
           'map': {'summary_polyline': 'v1.locked.cipher'},
         };
 
+    /// Chooses "Selection only" (asking nothing), then creates: consent for
+    /// 7 alone is asked and accepted.
     Future<void> createSelection(WidgetTester tester) async {
       await tap(tester, find.text('Selection only'));
+      expect(find.byType(VideoConsentDialog), findsNothing);
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
       expect(find.byType(VideoConsentDialog), findsOneWidget);
       expect(find.textContaining('its encrypted activity'), findsOneWidget);
       expect(body(sent.last)['days'],
           ['2026-07-01', '2026-07-02', '2026-07-04']);
       await tester.tap(find.text('Send and continue'));
       await _frames(tester);
-      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
       expect(startedJob, 60);
       final create = body(sent.last);
       expect(sent.last.url.path, '/api/projects/Trip/video');
@@ -1320,19 +1459,20 @@ void main() {
       expect(create['days'], ['2026-07-01', '2026-07-02', '2026-07-04']);
     }
 
-    testWidgets("declining the full trip's consent keeps the dialog open on "
-        "the scope, and the selection asks only for its days' tracks "
+    testWidgets("declining the full trip's consent keeps the dialog on its "
+        "options, and the selection asks only for its days' tracks "
         '(review I1-1)', (tester) async {
       await openWith(tester, encrypted(), selection: selection);
-      expect(find.byType(VideoConsentDialog), findsOneWidget);
+      expect(find.byType(VideoConsentDialog), findsNothing);
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
       await tester.tap(find.text('Decline'));
       await _frames(tester);
 
       expect(find.byType(VideoConfigDialog), findsOneWidget);
-      expect(find.textContaining("tracks weren't decrypted"), findsOneWidget);
-      expect(button(tester, 'Create video').onPressed, isNull);
-      expect(sent, hasLength(1));
-      expect(hasGeometry(sent.single), isFalse);
+      expect(find.text('Length'), findsOneWidget);
+      expect(button(tester, 'Create video').onPressed, isNotNull);
+      expect(sent, hasLength(2));
+      expect(sent.where(hasGeometry), isEmpty);
 
       await createSelection(tester);
     });
@@ -1341,13 +1481,29 @@ void main() {
         'still lets the selection be made (review I1-1)', (tester) async {
       await openWith(tester, encrypted(),
           selection: selection, fetchTrack: locked8);
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
       await tester.tap(find.text('Send and continue'));
       await _frames(tester);
       expect(find.textContaining("can't be decrypted on this device"),
           findsOneWidget);
       expect(sent.where(hasGeometry), isEmpty);
 
-      await createSelection(tester);
+      await tap(tester, find.text('Selection only'));
+      await tap(tester, find.text('Try again'));
+      expect(find.text('Length'), findsOneWidget);
+      // Selection only is still chosen after the new plan.
+      expect(
+          tester
+              .widget<SegmentedButton<bool>>(
+                  find.byType(SegmentedButton<bool>))
+              .selected,
+          {true});
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(find.textContaining('its encrypted activity'), findsOneWidget);
+      await tester.tap(find.text('Send and continue'));
+      await _frames(tester);
+      expect(startedJob, 60);
+      expect((body(sent.last)['decrypted_geometry'] as Map).keys, ['7']);
     });
 
     testWidgets('an older server: no 10 s, "Selection only" and real-time '
@@ -1374,6 +1530,30 @@ void main() {
         for (final k in ['pacing', 'seconds_per_day', 'days']) {
           expect(body(r).containsKey(k), isFalse, reason: '${r.url} $k');
         }
+      }
+    });
+
+    testWidgets('a server without both_scopes: "Selection only" off with '
+        'the newer-server note, and no request carries days (D8)',
+        (tester) async {
+      await openWith(
+          tester, server({...plan()..remove('both_scopes'), 'selection': null}),
+          selection: selection);
+      final scope = tester
+          .widget<SegmentedButton<bool>>(find.byType(SegmentedButton<bool>));
+      expect(scope.segments.last.enabled, isFalse);
+      expect(find.text('Selection only needs a newer server.'), findsOneWidget);
+      expect(realTimeBox(tester).onChanged, isNotNull,
+          reason: 'only the scope needs both_scopes');
+
+      await tap(tester, find.text('Selection only'));
+      await tap(tester, find.text('Preview'));
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(startedJob, 60);
+      final posts = sent.where((r) => r.method == 'POST').toList();
+      expect(posts, hasLength(3), reason: 'plan, preview and video');
+      for (final r in posts) {
+        expect(body(r).containsKey('days'), isFalse, reason: '${r.url}');
       }
     });
 
@@ -1445,15 +1625,25 @@ void main() {
           },
         };
 
+    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0l'
+        'EQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+
     /// A plan of a current server, or without `overview_options` when
     /// [older]; preview 9 done at once, video 70. When [encrypted], 7 and 8
-    /// are encrypted and a POST is checked as the server's `_consent` does
-    /// (D5, D6).
+    /// are encrypted and a create or preview is checked as the server's
+    /// `_consent` does (D5, D6); the plan never is (VIDEO_PLAN_ONCE_PLAN D3).
     Future<http.Response> Function(http.Request) server(
             {bool older = false, bool encrypted = false}) =>
         (req) async {
           final path = req.url.path;
-          if (req.method == 'POST' && encrypted) {
+          if (path.endsWith('/video/preview/9/bytes')) {
+            return http.Response.bytes(png, 200,
+                headers: {'content-type': 'image/webp'});
+          }
+          if (path.endsWith('/video/preview/9')) {
+            return _json(200, {'status': 'done'});
+          }
+          if (req.method == 'POST' && encrypted && !path.endsWith('/plan')) {
             final b = body(req);
             final isFaded = b['overview_context'] == 'faded';
             final scope = b['days'] == null || isFaded ? ['7', '8'] : ['7'];
@@ -1496,22 +1686,32 @@ void main() {
       await _frames(tester);
     }
 
+    /// Opens the dialog with previews that poll on a short real wait.
+    Future<void> openOverview(
+            WidgetTester tester, Future<http.Response> Function(http.Request) h,
+            {TrackFetcher? fetchTrack, ThemeData? theme}) =>
+        open(tester, h,
+            selection: selection,
+            fetchTrack: fetchTrack,
+            theme: theme,
+            wait: (_) => Future<void>.delayed(const Duration(milliseconds: 50)));
+
     Future<void> overviewOnSelection(WidgetTester tester) async {
       await tap(tester, find.text('Overview'));
       await tap(tester, find.text('Selection only'));
     }
 
-    /// Declines the full trip's consent, accepts the selection's (7), then
-    /// picks Overview.
+    /// Picks Overview and the selection, which asks nothing, then accepts
+    /// the selection's consent (7) at Preview.
     Future<void> consentToSelection(WidgetTester tester) async {
-      await tester.tap(find.text('Decline'));
-      await _frames(tester);
-      await tap(tester, find.text('Selection only'));
+      await overviewOnSelection(tester);
+      expect(find.byType(VideoConsentDialog), findsNothing);
+      expect(find.text('Frame'), findsOneWidget);
+      await tap(tester, find.text('Preview'));
       expect(find.text('Send decrypted tracks?'), findsOneWidget);
       await tester.tap(find.text('Send and continue'));
       await _frames(tester);
-      await tap(tester, find.text('Overview'));
-      expect(find.text('Frame'), findsOneWidget);
+      expect(find.text('Low-resolution preview'), findsOneWidget);
     }
 
     testWidgets('shown only with Overview and Selection only; sent when '
@@ -1526,10 +1726,8 @@ void main() {
       expect(find.text(faded), findsOneWidget);
 
       await tap(tester, find.text('Whole trip'));
-      expect(body(sent.last)['overview_framing'], 'trip');
-      expect(sent.last.url.path, endsWith('/plan'));
       await tap(tester, find.text(faded));
-      expect(body(sent.last)['overview_context'], 'faded');
+      expect(sent, hasLength(1), reason: 'local toggles (D2)');
 
       await tap(tester, find.text('Follow'));
       expect(find.text('Frame'), findsNothing);
@@ -1553,38 +1751,50 @@ void main() {
       expect(find.text(faded), findsNothing);
     });
 
-    testWidgets('an encrypted trip asks for its extent, then sends the box '
-        'and says so', (tester) async {
-      await open(tester, server(encrypted: true),
-          selection: selection, fetchTrack: fetch8);
+    testWidgets('an encrypted trip asks for its extent at Preview, then '
+        'sends the box and says so', (tester) async {
+      await openOverview(tester, server(encrypted: true), fetchTrack: fetch8);
       await consentToSelection(tester);
 
       await tap(tester, find.text('Whole trip'));
+      expect(find.byType(VideoConsentDialog), findsNothing);
+      await tap(tester, find.text('Preview'));
       expect(find.text("Send your trip's extent?"), findsOneWidget);
       expect(find.textContaining('sends only the rectangle'), findsOneWidget);
       await tester.tap(find.text('Send and continue'));
       await _frames(tester);
 
       expect(find.byType(VideoConsentDialog), findsNothing);
-      expect(body(sent.last)['trip_bounds'], isA<Map>());
-      expect(geometryOf(sent.last), {'7'});
+      bool isPreview(http.Request r) => r.url.path.endsWith('/video/preview');
+      final preview = sent.lastWhere(isPreview);
+      expect(body(preview)['trip_bounds'], isA<Map>());
+      expect(geometryOf(preview), {'7'});
+      for (final r in sent.where((r) => r.url.path.endsWith('/plan'))) {
+        expect(body(r).containsKey('trip_bounds'), isFalse);
+      }
       expect(find.text("Includes your trip's extent, deleted after the "
           'render.'), findsOneWidget);
     });
 
-    testWidgets('declining the extent puts the framing back', (tester) async {
-      await open(tester, server(encrypted: true),
-          selection: selection, fetchTrack: fetch8);
+    testWidgets('declining the extent keeps the framing chosen and sends no '
+        'box (D7)', (tester) async {
+      await openOverview(tester, server(encrypted: true), fetchTrack: fetch8);
       await consentToSelection(tester);
 
       await tap(tester, find.text('Whole trip'));
+      await tap(tester, find.widgetWithText(FilledButton, 'Create video'));
+      expect(find.text("Send your trip's extent?"), findsOneWidget);
       await tester.tap(find.text('Decline'));
       await _frames(tester);
       expect(find.byType(VideoConfigDialog), findsOneWidget);
       final frame = tester.widget<SegmentedButton<String>>(
           find.byType(SegmentedButton<String>));
-      expect(frame.selected, {'selection'});
-      expect(sent.where((r) => body(r).containsKey('trip_bounds')), isEmpty);
+      expect(frame.selected, {'trip'});
+      expect(
+          sent.where((r) =>
+              r.method == 'POST' && body(r).containsKey('trip_bounds')),
+          isEmpty);
+      expect(startedJob, isNull);
     });
 
     group('consent wordings (D10)', () {
@@ -1677,6 +1887,166 @@ void main() {
               reason: '"$label" wrapped onto more than one line');
         }
       });
+    });
+  });
+
+  group('options held through every step (VIDEO_PLAN_ONCE_PLAN D6)', () {
+    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0l'
+        'EQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+
+    Map<String, dynamic> body(http.Request r) =>
+        jsonDecode(r.body) as Map<String, dynamic>;
+
+    ButtonStyleButton button(WidgetTester tester, String label) =>
+        tester.widget<ButtonStyleButton>(find.ancestor(
+            of: find.text(label),
+            matching: find.byWidgetPredicate((w) => w is ButtonStyleButton)));
+
+    double offset(WidgetTester tester) => tester
+        .state<ScrollableState>(find
+            .descendant(
+                of: find.byType(VideoConfigDialog),
+                matching: find.byType(Scrollable))
+            .first)
+        .position
+        .pixels;
+
+    testWidgets(
+        'an encrypted trip scrolled to Preview: through consent (declined '
+        'and accepted), decryption, the plan refetch and Create\'s declined '
+        'consent the options stay, disabled, at the same scroll offset',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final firstPlan = Completer<void>();
+      final refetch = Completer<void>();
+      final track = Completer<Map<String, dynamic>?>();
+      await open(
+        tester,
+        (req) async {
+          final path = req.url.path;
+          if (path.endsWith('/video/preview/9/bytes')) {
+            return http.Response.bytes(png, 200,
+                headers: {'content-type': 'image/webp'});
+          }
+          if (path.endsWith('/video/preview/9')) {
+            return _json(200, {'status': 'done'});
+          }
+          if (path.endsWith('/plan')) {
+            if (hasGeometry(req)) {
+              await refetch.future;
+              return _json(200, _plan());
+            }
+            await firstPlan.future;
+            return _json(200, _pending(_plan()));
+          }
+          if (!hasGeometry(req)) return _json(409, _consent409);
+          return path.endsWith('/video/preview')
+              ? _json(201, {'job_id': 9})
+              : _json(201, {'job_id': 80});
+        },
+        // /meta deferred 7's polyline: accepting fetches it.
+        activities: () => [
+          {
+            'id': 7,
+            'map': {'summary_polyline': null},
+          },
+        ],
+        fetchTrack: (_) => track.future,
+        wait: (_) => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+
+      // Before the first plan: the lone spinner, and only then.
+      expect(find.byKey(kVideoPlanLoadingKey), findsOneWidget);
+      expect(find.text('Length'), findsNothing);
+      firstPlan.complete();
+      await _frames(tester);
+      expect(find.byKey(kVideoPlanLoadingKey), findsNothing);
+      expect(find.textContaining('clip'), findsNothing, reason: 'pending');
+
+      await tester.ensureVisible(find.text('Preview'));
+      await _frames(tester);
+      final at = offset(tester);
+      expect(at, greaterThan(0));
+
+      void held(String step) {
+        expect(find.byKey(kVideoPlanLoadingKey), findsNothing, reason: step);
+        expect(find.text('Length'), findsOneWidget, reason: step);
+        expect(find.text('Follow'), findsOneWidget, reason: step);
+        expect(button(tester, 'Preview').onPressed, isNull, reason: step);
+        expect(button(tester, 'Create video').onPressed, isNull, reason: step);
+        expect(
+            tester
+                .widget<SegmentedButton<int>>(
+                    find.byType(SegmentedButton<int>).first)
+                .onSelectionChanged,
+            isNull,
+            reason: step);
+        expect(
+            tester
+                .widget<CheckboxListTile>(find.byType(CheckboxListTile))
+                .onChanged,
+            isNull,
+            reason: step);
+        expect(offset(tester), at, reason: step);
+      }
+
+      void usable(String step) {
+        expect(find.byKey(kVideoPlanLoadingKey), findsNothing, reason: step);
+        expect(button(tester, 'Preview').onPressed, isNotNull, reason: step);
+        expect(button(tester, 'Create video').onPressed, isNotNull,
+            reason: step);
+        expect(offset(tester), at, reason: step);
+      }
+
+      // Preview's consent, declined.
+      await tester.tap(find.text('Preview'));
+      await _frames(tester);
+      expect(find.byType(VideoConsentDialog), findsOneWidget);
+      held('preview consent asked');
+      await tester.tap(find.text('Decline'));
+      await _frames(tester);
+      usable('preview consent declined');
+
+      // Create's consent, declined.
+      await tester.tap(find.widgetWithText(FilledButton, 'Create video'));
+      await _frames(tester);
+      expect(find.byType(VideoConsentDialog), findsOneWidget);
+      held('create consent asked');
+      await tester.tap(find.text('Decline'));
+      await _frames(tester);
+      usable('create consent declined');
+      expect(startedJob, isNull);
+
+      // Preview's consent, accepted: decryption, then the plan refetch.
+      await tester.tap(find.text('Preview'));
+      await _frames(tester);
+      await tester.tap(find.text('Send and continue'));
+      await _frames(tester);
+      expect(find.text('Decrypting tracks on this device: 0 of 1'),
+          findsOneWidget);
+      held('decrypting');
+
+      track.complete({
+        'id': 7,
+        'map': {'summary_polyline': _track},
+      });
+      await _frames(tester);
+      expect(find.textContaining('Decrypting tracks'), findsNothing);
+      held('plan refetch');
+      final plan = sent.lastWhere((r) => r.url.path.endsWith('/plan'));
+      expect(body(plan)['decrypted_geometry'], {'7': _track});
+
+      refetch.complete();
+      await _frames(tester);
+      await _frames(tester);
+      expect(find.text('Low-resolution preview'), findsOneWidget);
+      expect(find.text('2 clips'), findsOneWidget, reason: 'real counts');
+      usable('preview made');
+      expect(find.byKey(kVideoPlanLoadingKey), findsNothing);
     });
   });
 

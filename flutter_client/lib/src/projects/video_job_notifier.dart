@@ -5,19 +5,27 @@
 /// testable without a widget tree; `video_config_dialog.dart` renders it and
 /// asks for consent when [VideoRequestPhase.consentNeeded] comes up.
 ///
+/// The plan is loaded once, for both scopes, and never asks consent
+/// (docs/plans/VIDEO_PLAN_ONCE_PLAN.md, D1, D3): "Selection only" and the
+/// overview options only change what Preview and Create will send. Consent
+/// is asked by their 409, for exactly the scope and options chosen;
+/// declining either goes back to the options, nothing sent (D7).
+///
 /// Consent geometry is built here, on the device, from the activities
 /// `ProjectNotifier` already decrypted (see its `_revealActivities`), each
 /// track `/meta` deferred fetched and decrypted here. It is held only in
-/// memory for this one request and sent only after
+/// memory for this dialog session and sent only after
 /// [VideoRequestNotifier.acceptConsent]; a declined request sends nothing.
 /// A preview (docs/plans/VIDEO_PREVIEW_PLAN.md, D8) re-sends the same geometry, so
-/// one consent covers the previews and the video of a dialog session.
+/// one consent covers the previews and the video of a dialog session. After
+/// a preview's consent the plan is fetched again with all of it, so the clip
+/// counts become real (VIDEO_PLAN_ONCE_PLAN D6).
 ///
 /// Length, real-time pacing and "Selection only"
-/// (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6) go with every plan, create and
-/// preview. A request carries geometry only for the activities in its scope
-/// (D9): switching scope keeps what was decrypted and asks consent only for
-/// the rest.
+/// (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6) go with every create and
+/// preview. Those carry geometry only for the activities in their scope
+/// (D9): switching scope keeps what was decrypted, and the next Preview or
+/// Create asks consent only for the rest.
 ///
 /// A selection's Overview can frame the whole trip and show the rest of it
 /// faded (docs/plans/VIDEO_OVERVIEW_FRAMING_PLAN.md, U4). Faded widens the
@@ -211,12 +219,12 @@ typedef VideoPreviewSettings = ({
   String format,
 });
 
-/// What the consent step interrupted, to resume once accepted. [scope] is
-/// the plan of a scope or overview-option switch, which declining undoes
-/// (review U6R1-2, VIDEO_OVERVIEW_FRAMING_PLAN D9).
-enum _ConsentFor { plan, scope, submit, preview }
+/// What the consent step interrupted, to resume once accepted. The plan
+/// never asks (VIDEO_PLAN_ONCE_PLAN D3).
+enum _ConsentFor { submit, preview }
 
 enum VideoRequestPhase {
+  /// The plan is being fetched, or a consent being carried out.
   loading,
 
   /// The plan is there and a video can be requested.
@@ -224,14 +232,6 @@ enum VideoRequestPhase {
 
   /// The server needs consent geometry; ask the user.
   consentNeeded,
-
-  /// The user said no. Nothing was sent.
-  declined,
-
-  /// The user said no to the full trip's consent while a selection can be
-  /// made (review I1-1): nothing was sent, and only the scope can be chosen,
-  /// so a selection asks consent for its own days only (D9).
-  fullTripDeclined,
 
   /// No broker, `video` worker or ffmpeg on the server (plan or 409 says
   /// so, or a 503). No consent is asked for and nothing is sent.
@@ -307,27 +307,65 @@ class VideoRequestNotifier extends ChangeNotifier {
   /// plan says otherwise (review U6R1-4).
   bool get _lengthOptions => plan?.lengthOptions ?? true;
 
-  /// A selection with at least one day, and a server that takes it:
-  /// "Selection only" can be chosen.
-  bool get canSelectOnly =>
-      _lengthOptions && selection?.days.isNotEmpty == true;
+  /// The server's plan answers both scopes: assumed until a plan says
+  /// otherwise (VIDEO_PLAN_ONCE_PLAN D8).
+  bool get _bothScopes => plan?.bothScopes ?? true;
 
-  /// The plan has a day axis: real-time can be chosen (D3, review R1-6).
-  bool get canRealTime => _lengthOptions && (plan?.days ?? 0) > 0;
+  /// A selection with at least one day, and a server that takes it and
+  /// plans it beside the full trip: "Selection only" can be chosen.
+  bool get canSelectOnly =>
+      _lengthOptions && _bothScopes && selection?.days.isNotEmpty == true;
+
+  /// The chosen scope's figures: the selection's with "Selection only",
+  /// else the full trip's. Null before a plan.
+  VideoScopeFigures? get _scope =>
+      _daysOut != null ? plan?.selection : plan?.fullTrip;
+
+  /// The chosen scope's legs; 0 while it waits for consent (pending, D4).
+  int get legs => _scope?.legs ?? 0;
+
+  /// The chosen scope's clip count per length, keyed by seconds.
+  Map<int, int> get clipCounts => _scope?.clipCounts ?? const {};
+
+  /// The chosen scope's day axis.
+  int get days => _scope?.days ?? 0;
+
+  /// The chosen scope's real-time lengths, keyed by [realTimeKey].
+  Map<String, double?> get realTimeLengths =>
+      _scope?.realTimeLengths ?? const {};
+
+  /// The chosen scope's items that can't be animated.
+  int get skipped => _scope?.skipped ?? 0;
+
+  /// Why the selection can't be made, while "Selection only" is chosen
+  /// (VIDEO_PLAN_ONCE_PLAN D5); then nothing can be made or previewed.
+  VideoScopeError? get selectionError =>
+      _daysOut != null ? plan?.selectionError : null;
+
+  /// The chosen scope has a day axis: real-time can be chosen (D3, review
+  /// R1-6).
+  bool get canRealTime => _lengthOptions && days > 0;
 
   /// The length of the video these settings make, in seconds; null in
   /// real-time when that pace is over [kVideoMaxLengthS] (or there is no
   /// day axis), and then nothing can be made.
   double? get videoLengthS => realTime
-      ? plan?.realTimeLengths[realTimeKey(secondsPerDay)]
+      ? realTimeLengths[realTimeKey(secondsPerDay)]
       : lengthS.toDouble();
 
   /// The `seconds_per_day` sent: only in real-time.
   double? get _secondsPerDayOut => realTime ? secondsPerDay : null;
 
-  /// The `days` sent, sorted: only with "Selection only".
+  /// The `days` sent by create and preview, sorted: only with "Selection
+  /// only".
   List<String>? get _daysOut =>
       selectionOnly && canSelectOnly ? (selection!.days.toList()..sort()) : null;
+
+  /// The `selection_days` every plan sends, sorted: whenever there is a
+  /// selection, whatever the scope chosen (VIDEO_PLAN_ONCE_PLAN D1).
+  List<String>? get _selectionDaysOut => selection?.days.isNotEmpty == true
+      ? (selection!.days.toList()..sort())
+      : null;
 
   /// The consent geometry a request sends: everything decrypted for the
   /// full trip, only the selected days' activities for a selection (D9),
@@ -430,23 +468,12 @@ class VideoRequestNotifier extends ChangeNotifier {
   int get consentDecryptCount => consentIds.length + boundsToAsk.length;
 
   /// What the consent step interrupted.
-  _ConsentFor _consentFor = _ConsentFor.plan;
+  _ConsentFor _consentFor = _ConsentFor.submit;
 
-  /// With [_ConsentFor.preview]: the phase the preview's 409 found, which
-  /// accepting or declining puts back (a used-up month stays used up).
+  /// The phase the 409 of a preview or a create found, which accepting or
+  /// declining puts back (a used-up month stays used up; VIDEO_PLAN_ONCE_PLAN
+  /// D7).
   VideoRequestPhase _phaseBeforeConsent = VideoRequestPhase.ready;
-
-  /// With [_ConsentFor.scope]: the dialog before the scope or overview-option
-  /// switch, which declining puts back; the geometry and the preview stay.
-  ({
-    bool selectionOnly,
-    bool overviewFramingTrip,
-    bool overviewFaded,
-    VideoPlan? plan,
-    VideoRequestPhase phase,
-    QuotaError? quotaError,
-    String? errorMessage,
-  })? _beforeScopeSwitch;
 
   /// How many of the [consentDecryptCount] activities have been fetched and
   /// decrypted, while [acceptConsent] runs; null otherwise.
@@ -510,6 +537,7 @@ class VideoRequestNotifier extends ChangeNotifier {
       _previewable(phase) &&
       height != null &&
       videoLengthS != null &&
+      selectionError == null &&
       !previewInFlight;
 
   static bool _previewable(VideoRequestPhase p) =>
@@ -522,6 +550,7 @@ class VideoRequestNotifier extends ChangeNotifier {
       phase == VideoRequestPhase.ready &&
       height != null &&
       videoLengthS != null &&
+      selectionError == null &&
       quota?.exhausted != true;
 
   /// Once the dialog is gone nothing new is sent: a job created then would
@@ -580,60 +609,31 @@ class VideoRequestNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Switches between the full trip and the selection, and plans the new
-  /// scope: its clip counts, days and lengths differ, and so does the
-  /// consent it needs (D9) — a 409 then lists only what isn't decrypted yet.
-  /// Declining that consent goes back to the scope there was.
-  Future<void> setSelectionOnly(bool on) async {
+  /// Switches between the full trip and the selection. The plan already
+  /// answers for both (VIDEO_PLAN_ONCE_PLAN D1), so nothing is asked again;
+  /// the consent the new scope needs (D9) is asked by Preview or Create. A
+  /// scope without a day axis turns real-time off (review R1-6).
+  void setSelectionOnly(bool on) {
     if (on && !canSelectOnly) return;
     if (on == selectionOnly) return;
-    _beforeScopeSwitch = _snapshot();
     selectionOnly = on;
-    quotaError = null;
-    await _loadPlan(scopeSwitch: true);
+    if (days == 0) realTime = false;
+    notifyListeners();
   }
 
   /// Frames the whole trip, or the selection (VIDEO_OVERVIEW_FRAMING_PLAN
-  /// D9). A change in what is sent re-plans as a scope switch does, so the
-  /// consent it needs is asked before Create, and declining it goes back.
-  Future<void> setOverviewFramingTrip(bool on) =>
-      _setOverview(() => overviewFramingTrip = on);
-
-  /// Shows the rest of the trip faded, or not; as [setOverviewFramingTrip].
-  Future<void> setOverviewFaded(bool on) =>
-      _setOverview(() => overviewFaded = on);
-
-  Future<void> _setOverview(void Function() change) async {
-    final before = _snapshot();
-    final sent = (_framingOut, _contextOut);
-    change();
-    if ((_framingOut, _contextOut) == sent) {
-      notifyListeners();
-      return;
-    }
-    _beforeScopeSwitch = before;
-    quotaError = null;
-    await _loadPlan(scopeSwitch: true);
+  /// D9). Sent only by Preview and Create, which ask the consent it needs
+  /// (VIDEO_PLAN_ONCE_PLAN D2).
+  void setOverviewFramingTrip(bool on) {
+    overviewFramingTrip = on;
+    notifyListeners();
   }
 
-  /// What declining a switch's consent puts back.
-  ({
-    bool selectionOnly,
-    bool overviewFramingTrip,
-    bool overviewFaded,
-    VideoPlan? plan,
-    VideoRequestPhase phase,
-    QuotaError? quotaError,
-    String? errorMessage,
-  }) _snapshot() => (
-        selectionOnly: selectionOnly,
-        overviewFramingTrip: overviewFramingTrip,
-        overviewFaded: overviewFaded,
-        plan: plan,
-        phase: phase,
-        quotaError: quotaError,
-        errorMessage: errorMessage,
-      );
+  /// Shows the rest of the trip faded, or not; as [setOverviewFramingTrip].
+  void setOverviewFaded(bool on) {
+    overviewFaded = on;
+    notifyListeners();
+  }
 
   void setHeight(int h) {
     height = h;
@@ -655,24 +655,22 @@ class VideoRequestNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Fetches the plan for the current settings and any consented geometry,
-  /// keeps it and a resolution it allows. Throws what the request throws.
+  /// Fetches the plan of both scopes for the current settings, keeps it and
+  /// a resolution it allows. Throws what the request throws. Sends the
+  /// selection's days whenever there is a selection, never `days`, the
+  /// overview options or the trip box (VIDEO_PLAN_ONCE_PLAN D1, D2), and
+  /// every consented track, so each scope gets the ones in it (D6).
   Future<VideoPlan> _fetchPlan() async {
     final p = await fetchVideoPlan(
         ref: ref,
         lengthS: lengthS,
         camera: camera,
         secondsPerDay: _secondsPerDayOut,
-        days: _daysOut,
-        overviewFraming: _framingOut,
-        overviewContext: _contextOut,
-        tripBounds: _tripBoundsOut,
+        selectionDays: _selectionDaysOut,
         format: _formatOut,
-        geometry: _scopedGeometry,
+        geometry: _geometry,
         client: client);
     plan = p;
-    // A scope without a dated leg has no real-time video (review R1-6).
-    if (p.days == 0) realTime = false;
     if (!p.lengthOptions) {
       // An older server answered: it made this plan for the full trip, and
       // takes none of the new options (review U6R1-4).
@@ -683,6 +681,11 @@ class VideoRequestNotifier extends ChangeNotifier {
             (a, b) => (a - lengthS).abs() <= (b - lengthS).abs() ? a : b);
       }
     }
+    // A server that plans one scope only answered for the full trip
+    // (VIDEO_PLAN_ONCE_PLAN D8).
+    if (!p.bothScopes) selectionOnly = false;
+    // A scope without a dated leg has no real-time video (review R1-6).
+    if (days == 0) realTime = false;
     final allowed = p.resolutions;
     if (height == null || !allowed.contains(height)) {
       height = allowed.isEmpty ? null : allowed.last;
@@ -690,11 +693,9 @@ class VideoRequestNotifier extends ChangeNotifier {
     return p;
   }
 
-  Future<void> loadPlan() => _loadPlan();
-
-  /// [scopeSwitch]: planning a new scope, whose consent can be declined
-  /// without ending the request.
-  Future<void> _loadPlan({bool scopeSwitch = false}) async {
+  /// Loads the plan. It never asks consent (VIDEO_PLAN_ONCE_PLAN D3): a 409
+  /// from an older server is a plan error like any other (D8).
+  Future<void> loadPlan() async {
     errorMessage = null;
     _set(VideoRequestPhase.loading);
     try {
@@ -705,7 +706,7 @@ class VideoRequestNotifier extends ChangeNotifier {
               ? VideoRequestPhase.noneLeft
               : VideoRequestPhase.ready);
     } catch (e) {
-      await _fail(e, forSubmit: false, scopeSwitch: scopeSwitch);
+      await _fail(e, forSubmit: false);
     }
   }
 
@@ -714,9 +715,11 @@ class VideoRequestNotifier extends ChangeNotifier {
     if (h == null ||
         _disposed ||
         quota?.exhausted == true ||
-        videoLengthS == null) {
+        videoLengthS == null ||
+        selectionError != null) {
       return;
     }
+    final before = phase;
     errorMessage = null;
     quotaError = null;
     _set(VideoRequestPhase.submitting);
@@ -738,7 +741,7 @@ class VideoRequestNotifier extends ChangeNotifier {
       _tripBounds = null;
       _set(VideoRequestPhase.started);
     } catch (e) {
-      await _fail(e, forSubmit: true);
+      await _fail(e, forSubmit: true, before: before);
     }
   }
 
@@ -785,14 +788,14 @@ class VideoRequestNotifier extends ChangeNotifier {
     }
     switch (_consentFor) {
       case _ConsentFor.submit:
+        // Nothing is planned again: the dialog closes once the job exists
+        // (VIDEO_PLAN_ONCE_PLAN D6). The phase goes back first, so a second
+        // 409 that is declined returns to it, not to this step.
+        _set(_phaseBeforeConsent);
         await submit();
-      case _ConsentFor.plan:
-        await loadPlan();
-      case _ConsentFor.scope:
-        await _loadPlan(scopeSwitch: true);
       case _ConsentFor.preview:
-        // An encrypted trip's plan is empty without its geometry while no
-        // video can be made; with it the clip counts are real. The phase
+        // An encrypted trip's plan is pending without its geometry (D4); with
+        // it the clip counts are real (VIDEO_PLAN_ONCE_PLAN D6). The phase
         // stays what the preview's 409 found, and a failed reload keeps the
         // previous plan: the preview goes ahead either way.
         try {
@@ -806,43 +809,15 @@ class VideoRequestNotifier extends ChangeNotifier {
     }
   }
 
-  /// Declining ends the request, except for a preview: the dialog goes back
-  /// to where it was and no preview is made; for a scope switch: the dialog
-  /// goes back to the scope, plan and phase before it, keeping the geometry
-  /// already consented to and the preview (review U6R1-2); and for the full
-  /// trip while a selection can be made: only the scope is offered, the
-  /// geometry kept (review I1-1).
+  /// Declining sends nothing and goes back to the options, in the phase the
+  /// 409 found: no preview is made, no video created (VIDEO_PLAN_ONCE_PLAN
+  /// D7). The settings, the geometry and box already consented to and the
+  /// preview shown stay for the session.
   void declineConsent() {
     if (_consentFor == _ConsentFor.preview) {
       _setPreview(VideoPreviewPhase.idle);
-      _set(_phaseBeforeConsent);
-      return;
     }
-    if (_consentFor == _ConsentFor.plan && canSelectOnly && !selectionOnly) {
-      _set(VideoRequestPhase.fullTripDeclined);
-      return;
-    }
-    final before = _beforeScopeSwitch;
-    // A switch made before any plan has nowhere to go back to, unless the
-    // dialog was showing the scope without one: after a declined full trip
-    // or an error.
-    if (_consentFor == _ConsentFor.scope &&
-        before != null &&
-        (before.plan != null ||
-            before.phase == VideoRequestPhase.fullTripDeclined ||
-            before.phase == VideoRequestPhase.error)) {
-      selectionOnly = before.selectionOnly;
-      overviewFramingTrip = before.overviewFramingTrip;
-      overviewFaded = before.overviewFaded;
-      plan = before.plan;
-      quotaError = before.quotaError;
-      errorMessage = before.errorMessage;
-      _set(before.phase);
-      return;
-    }
-    _geometry = null;
-    _tripBounds = null;
-    _set(VideoRequestPhase.declined);
+    _set(_phaseBeforeConsent);
   }
 
   /// A 409 that asks only for the box of activities whose tracks were
@@ -988,10 +963,15 @@ class VideoRequestNotifier extends ChangeNotifier {
     _setPreview(VideoPreviewPhase.error);
   }
 
+  /// A refused plan or create. Only a create's 409 asks consent; [before] is
+  /// the phase the create started from, which declining puts back (D7). A
+  /// plan's 409, from an older server, is a plan error (D8).
   Future<void> _fail(Object e,
-      {required bool forSubmit, bool scopeSwitch = false}) async {
+      {required bool forSubmit,
+      VideoRequestPhase before = VideoRequestPhase.ready}) async {
     if (e is ApiException) {
-      final consent = VideoConsentRequired.fromApiException(e);
+      final consent =
+          forSubmit ? VideoConsentRequired.fromApiException(e) : null;
       if (consent != null) {
         // Never ask consent for a video that can't be made.
         if (consent.available == false) {
@@ -1005,11 +985,8 @@ class VideoRequestNotifier extends ChangeNotifier {
         }
         consentIds = consent.activityIds;
         boundsIds = consent.boundsIds;
-        _consentFor = forSubmit
-            ? _ConsentFor.submit
-            : scopeSwitch
-                ? _ConsentFor.scope
-                : _ConsentFor.plan;
+        _consentFor = _ConsentFor.submit;
+        _phaseBeforeConsent = before;
         _set(VideoRequestPhase.consentNeeded);
         return _acceptIfNothingToAsk();
       }
