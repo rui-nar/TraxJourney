@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async' show StreamSubscription, Timer;
+import 'dart:typed_data' show Uint8List;
 
 import 'package:cryptography_plus/cryptography_plus.dart';
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
@@ -9,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart' show MapEvent;
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:go_router/go_router.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
 import '../api/client.dart' show api;
@@ -195,6 +197,21 @@ class SharedProjectNotifier extends ProjectNotifier {
 
   @override
   Map<String, String> get photoAuthHeaders => const {};
+
+  /// Share photos are `/api/share/<token>/…` links that need no session, so
+  /// a signed-in viewer's token is not sent with them (issue #703).
+  @override
+  ImageProvider photoImage(String url) => NetworkImage(url);
+
+  /// As [photoImage]: fetched without the viewer's token.
+  @override
+  Future<Uint8List> photoBytes(String url) async {
+    final res = await http.get(Uri.parse(url));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('photo fetch failed: ${res.statusCode}');
+    }
+    return res.bodyBytes;
+  }
 
   SharedProjectNotifier._internal(this.token, _SharedProjectService svc, this.shareContentKey)
       : _sharedSvc = svc,
