@@ -421,6 +421,21 @@ class AuthNotifier extends ChangeNotifier {
     if (_user != null) await refreshProfile();
   }
 
+  /// Completes a password reset from an emailed link (issue #693): the server
+  /// sets the password, ends every other session and signs this device in,
+  /// and the service stores that token as a sign-in does. A device already
+  /// signed in, perhaps to another account, ends that session first, as a
+  /// sign-out would. Rethrows so the screen can show why a link failed; the
+  /// current session is untouched then.
+  Future<void> resetPassword(String token, String newPassword) async {
+    final map = await _service.resetPassword(token, newPassword);
+    if (_user != null) _endSession();
+    _user = User.fromMap(map);
+    _error = null;
+    await _unlockEncryption();
+    notifyListeners();
+  }
+
   /// Request a fresh verification email. Rethrows [ApiException] so the caller
   /// can distinguish a 429 (too many requests) from a network failure.
   Future<void> resendVerification() => _service.resendVerification();
