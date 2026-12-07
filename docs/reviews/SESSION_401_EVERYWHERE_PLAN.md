@@ -107,3 +107,7 @@ Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
 - Guard: —
 - Override: —
 - Outcome: fixed (in the plan, U1: `isOwnApiUrl` predicate tested directly, plus an expected AssertionError)
+
+## Round 3 — 2026-12-07, reviewed at 53ce646a (round-2 fixes only)
+
+No findings.
