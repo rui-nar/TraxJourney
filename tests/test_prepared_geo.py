@@ -316,13 +316,20 @@ def test_a_split_writes_a_row_for_both_pieces(repo_env):
     assert len(head_flat) == 2 * 201 and len(tail_flat) == 2 * 200
 
 
+def _trip_id(sess, uid) -> int:
+    """The row id of *uid*'s trip "Trip": the repo addresses trips by id."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == uid, DBProject.name == "Trip")).one()
+
+
 def _add_to_trip(engine, uid, repo, act: Activity) -> int:
     """Add *act* to the trip and save it: the save gives it a row of its own
     (#592), whose id this returns."""
     with Session(engine) as sess:
-        project = repo.get_project(sess, uid, "Trip")
+        pid = _trip_id(sess, uid)
+        project = repo.get_project(sess, pid)
         project.add_activities([act])
-        repo.save_project(sess, uid, project)
+        repo.save_project(sess, pid, project)
         return sess.exec(select(DBActivity.id).where(DBActivity.name == act.name)).one()
 
 
@@ -536,7 +543,9 @@ def _count_decodes(monkeypatch) -> list:
 
 
 def _get(client, zoom, bbox=None):
-    url = f"/api/geo/project/simplified?name=Trip&zoom={zoom}"
+    with db_module.get_session() as sess:
+        trip_id = sess.exec(select(DBProject.public_id).where(DBProject.name == "Trip")).one()
+    url = f"/api/geo/project/simplified?trip_id={trip_id}&zoom={zoom}"
     if bbox is not None:
         url += "&bbox=" + ",".join(str(v) for v in bbox)
     resp = client.get(url)
@@ -554,7 +563,7 @@ def _expected(engine, uid, level, box=None) -> list[tuple]:
     — ``simplify_for_zoom`` for a line the box can show, the floor of its
     working set for one it cannot."""
     with Session(engine) as sess:
-        project = ProjectRepo().get_project(sess, uid, "Trip")
+        project = ProjectRepo().get_project(sess, _trip_id(sess, uid))
     out = []
     for feature in _build_full_geo_features(project, encoded=False):
         coords = feature["geometry"]["coordinates"]

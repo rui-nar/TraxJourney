@@ -23,7 +23,7 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 /// encode_profile_pairs([[0.0, 100.0], [1.0, 110.0]])
 const _encoded = r'?o}@o}@gE';

@@ -37,6 +37,18 @@ from models.user import UserInfo
 from src.project.memory_match import normalize_name, step_key
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 # ── Pure unit: normalization ──────────────────────────────────────────────────
 
 class TestStepKey:
@@ -120,7 +132,7 @@ def _counts(engine, project_id):
 
 class TestCreateMemoryDedup:
     def _body(self, **over):
-        b = {"project_name": "My Trip", "date": "2026-03-04", "geo_mode": "custom",
+        b = {"trip_id": _trip_id("My Trip"), "date": "2026-03-04", "geo_mode": "custom",
              "name": "Beuron", "description": "hi", "lat": 48.0, "lon": 8.9,
              "polarsteps_step_id": 220373126}
         b.update(over)
@@ -249,7 +261,7 @@ class TestConcurrentStepIdRace:
     500 (issue: uncaught IntegrityError on create_memory's commit)."""
 
     def _body(self, **over):
-        b = {"project_name": "My Trip", "date": "2026-03-04", "geo_mode": "custom",
+        b = {"trip_id": _trip_id("My Trip"), "date": "2026-03-04", "geo_mode": "custom",
              "name": "Beuron", "description": "hi", "lat": 48.0, "lon": 8.9,
              "polarsteps_step_id": 220373126}
         b.update(over)
@@ -354,10 +366,87 @@ class TestStepsAlreadyImported:
         app.include_router(ps_router)
         client = TestClient(app)
 
-        resp = client.get("/api/polarsteps/trips/9/steps", params={"project_name": "My Trip"})
+        resp = client.get("/api/polarsteps/trips/9/steps", params={"for_trip": _trip_id("My Trip")})
         assert resp.status_code == 200
         flags = {s["id"]: s["already_imported"] for s in resp.json()}
         assert flags == {111: True, 222: True, 333: False}
+
+
+class TestStepsForTrip:
+    """``?for_trip=<trip_id>`` names our trip on a route whose path ``trip_id``
+    is the Polarsteps one (#681, review R1-2)."""
+
+    @pytest.fixture
+    def ps(self, env, monkeypatch):
+        import api.polarsteps as ps_mod
+        from api.polarsteps import router as ps_router
+        from models.user import PolarstepsToken
+
+        client, user_id, project_id, engine, _ = env
+        with Session(engine) as sess:
+            stranger = UserInfo(display_name="Stranger", email="s@e.com")
+            sess.add(stranger)
+            sess.add(PolarstepsToken(user_info_id=user_id, remember_token="t",
+                                     polarsteps_user_id=1))
+            sess.commit()
+            sess.refresh(stranger)
+            stranger_id = stranger.id
+
+        class _FakeClient:
+            def __init__(self, *a, **k): pass
+            def get_trip_steps(self, trip_id):
+                return [{"id": 220373126, "name": "Beuron",
+                         "start_time": "2026-03-04T10:00:00"},
+                        {"id": 7, "name": "Later", "start_time": "2026-03-05T10:00:00"}]
+
+        monkeypatch.setattr(ps_mod, "PolarstepsClient", _FakeClient)
+        monkeypatch.setattr(ps_mod, "_require_client", lambda uid: _FakeClient())
+        current = {"uid": user_id}
+        client.app.dependency_overrides[get_current_user] = (
+            lambda: {"sub": str(current["uid"]), "email": "a@e.com"})
+        client.app.include_router(ps_router)
+
+        def act_as_stranger():
+            current["uid"] = stranger_id
+
+        return client, project_id, engine, act_as_stranger
+
+    @staticmethod
+    def _flags(client, trip_id):
+        resp = client.get("/api/polarsteps/trips/9/steps", params={"for_trip": trip_id})
+        assert resp.status_code == 200, resp.text
+        return {s["id"]: s["already_imported"] for s in resp.json()}
+
+    def test_an_imported_step_comes_back_already_imported(self, ps):
+        client, *_ = ps
+        trip_id = _trip_id("My Trip")
+        resp = client.post("/api/memories/", json={
+            "trip_id": trip_id, "date": "2026-03-04", "geo_mode": "start_of_day",
+            "name": "Beuron", "polarsteps_step_id": 220373126})
+        assert resp.status_code == 201, resp.text
+
+        assert self._flags(client, trip_id) == {220373126: True, 7: False}
+
+    def test_a_renamed_trip_still_answers_and_a_stranger_gets_nothing(self, ps, caplog):
+        client, project_id, engine, act_as_stranger = ps
+        trip_id = _trip_id("My Trip")
+        _insert_memory(engine, project_id, name="Beuron", date="2026-03-04",
+                       polarsteps_step_id=220373126)
+        with Session(engine) as sess:
+            row = sess.get(DBProject, project_id)
+            row.name = "Renamed"
+            sess.add(row)
+            sess.commit()
+
+        assert self._flags(client, trip_id) == {220373126: True, 7: False}
+
+        # The steps route does not 404 on its for_trip: a trip the caller
+        # can't reach flags nothing, and says so in the log.
+        act_as_stranger()
+        with caplog.at_level("WARNING", logger="api.polarsteps"):
+            assert self._flags(client, trip_id) == {220373126: False, 7: False}
+        assert any("for_trip" in r.getMessage() and trip_id in r.getMessage()
+                   for r in caplog.records if r.levelname == "WARNING")
 
 
 # ── Repair script ─────────────────────────────────────────────────────────────

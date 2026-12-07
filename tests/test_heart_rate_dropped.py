@@ -35,6 +35,18 @@ from src.models.activity import Activity, strip_heartrate
 _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _raw_with_heartrate(act_id: int = 501) -> dict:
     """A Strava summary activity as Strava sends it for a heart-rate-equipped ride."""
     return {
@@ -156,7 +168,7 @@ def test_browse_scrubs_heartrate_from_cache_and_response(env):
 
 def test_sync_stores_and_serves_activity_without_heartrate(env):
     client, engine, uid = env
-    resp = client.post("/api/projects/Trip/strava/sync")
+    resp = client.post(f"/api/projects/{_trip_id('Trip')}/strava/sync")
     assert resp.status_code == 200, resp.text
     assert resp.json()["added"] == 1
 
@@ -167,11 +179,11 @@ def test_sync_stores_and_serves_activity_without_heartrate(env):
         assert row is not None and row.name == "Ride with HR"
         assert not [k for k in vars(row) if "heartrate" in k]
 
-    detail = client.get("/api/projects/Trip").json()
+    detail = client.get(f"/api/projects/{_trip_id('Trip')}").json()
     assert [a["strava_id"] for a in detail["activities"]] == [501]
     assert not _mentions_heartrate(detail)
 
-    export = client.get("/api/projects/Trip/export-traxj")
+    export = client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj")
     assert export.status_code == 200, export.text
     assert "heartrate" not in export.text
 
@@ -179,11 +191,11 @@ def test_sync_stores_and_serves_activity_without_heartrate(env):
 def test_bulk_import_of_raw_payload_drops_heartrate(env):
     """The client-side import path posts raw Strava dicts straight to the server."""
     client, engine, uid = env
-    resp = client.post("/api/projects/Trip/activities",
+    resp = client.post(f"/api/projects/{_trip_id('Trip')}/activities",
                        json={"activities": [_raw_with_heartrate(502)]})
     assert resp.status_code == 200, resp.text
     assert resp.json()["added"] == 1
 
-    detail = client.get("/api/projects/Trip").json()
+    detail = client.get(f"/api/projects/{_trip_id('Trip')}").json()
     assert [a["strava_id"] for a in detail["activities"]] == [502]
     assert not _mentions_heartrate(detail)

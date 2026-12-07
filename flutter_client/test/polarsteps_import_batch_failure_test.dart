@@ -15,7 +15,9 @@ import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/polarsteps_import_notifier.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+// Owned by the session user (1): importSelected takes ownership from the
+// ref's owner and the session (#681 D9b).
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'owner');
 
 http.Response _json(int status, Object body) =>
     http.Response(jsonEncode(body), status,
@@ -39,7 +41,7 @@ void main() {
       }
       return _json(404, {'detail': 'unexpected ${req.url.path}'});
     });
-    final client = ApiClient(httpClient: mock)..setToken('jwt');
+    final client = ApiClient(httpClient: mock)..setToken(_jwt(sub: 1));
     final notifier = PolarstepsImportNotifier(client: client)
       ..steps = [
         {'id': 1, 'name': 'Step 1', 'date': '2024-01-01', 'photos': []},
@@ -71,7 +73,7 @@ void main() {
       }
       return _json(404, {'detail': 'unexpected ${req.url.path}'});
     });
-    final client = ApiClient(httpClient: mock)..setToken('jwt');
+    final client = ApiClient(httpClient: mock)..setToken(_jwt(sub: 1));
     final notifier = PolarstepsImportNotifier(client: client)
       ..steps = [
         {
@@ -105,7 +107,7 @@ void main() {
       }
       return _json(404, {'detail': 'unexpected ${req.url.path}'});
     });
-    final client = ApiClient(httpClient: mock)..setToken('jwt');
+    final client = ApiClient(httpClient: mock)..setToken(_jwt(sub: 1));
     final notifier = PolarstepsImportNotifier(client: client)
       ..steps = [
         {'id': 1, 'name': 'Step 1', 'date': '2024-01-01', 'photos': []},
@@ -118,4 +120,11 @@ void main() {
     expect(notifier.failedSteps, isEmpty);
     expect(notifier.stepsWithMissingPhotos, 0);
   });
+}
+
+/// An unsigned token carrying [sub]; the client only reads its claims.
+String _jwt({required int sub}) {
+  String part(Map<String, Object> m) =>
+      base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
+  return '${part({'alg': 'none'})}.${part({'sub': '$sub'})}.sig';
 }

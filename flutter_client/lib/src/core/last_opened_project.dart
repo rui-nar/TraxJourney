@@ -28,8 +28,8 @@ Future<void> purgeSharedLastOpenedProject() async {
   await prefs.remove(_prefKey(''));
 }
 
-/// Records [ref] as [userId]'s last successfully opened project (name +
-/// owner — issue #106, so a shared project's owner survives a reload).
+/// Records [ref] as [userId]'s last successfully opened trip: its id, with
+/// the name, owner and role last known (issues #106, #681).
 /// No-op if [userId] is null or empty (not logged in / id not known).
 Future<void> saveLastOpenedProject(String? userId, ProjectRef ref) async {
   final key = _keyFor(userId);
@@ -49,32 +49,36 @@ Future<void> clearLastOpenedProject(String? userId) async {
 }
 
 /// Reads [userId]'s last-opened project ref, or null if none is recorded.
-/// No-op (returns null) if [userId] is null or empty. Backward compatible with the
-/// pre-#106 format, which stored the bare project name as a plain string.
+/// No-op (returns null) if [userId] is null or empty. A value without a trip
+/// id — written by a build from before issue #681, or the pre-#106 bare
+/// name — is deleted, not migrated (#681 D3): the user reopens the trip from
+/// the list once.
 Future<ProjectRef?> readLastOpenedProject(String? userId) async {
   final key = _keyFor(userId);
   if (key == null) return null;
   final prefs = await SharedPreferences.getInstance();
   final raw = prefs.getString(key);
   if (raw == null || raw.isEmpty) return null;
+  ProjectRef? ref;
   try {
     final decoded = jsonDecode(raw);
     if (decoded is Map) {
-      return ProjectRef.fromJson(decoded.cast<String, dynamic>());
+      ref = ProjectRef.tryFromJson(decoded.cast<String, dynamic>());
     }
   } catch (_) {
-    // Not JSON — pre-#106 plain project-name string.
+    // Not JSON — the pre-#106 plain project-name string.
   }
-  return ProjectRef(name: raw);
+  if (ref == null) await prefs.remove(key);
+  return ref;
 }
 
 /// Resolves where the bare-root route (`/`) should send a logged-in user:
-/// their last-opened project (`/view?project=<name>[&owner=<id>]`) if one is
-/// recorded for [userId], otherwise `/projects`.
+/// their last-opened trip (`/view?trip=<trip_id>`) if one is recorded for
+/// [userId], otherwise `/projects`.
 Future<String> rootRedirectTarget(String? userId) async {
   final lastRef = await readLastOpenedProject(userId);
-  if (lastRef != null && lastRef.name.isNotEmpty) {
-    return lastRef.withOwner('/view?project=${Uri.encodeComponent(lastRef.name)}');
+  if (lastRef != null) {
+    return Uri(path: '/view', queryParameters: lastRef.routeParams).toString();
   }
   return '/projects';
 }

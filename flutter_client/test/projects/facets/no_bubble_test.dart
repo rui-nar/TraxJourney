@@ -57,7 +57,7 @@ Map<String, dynamic> _geo() => {
 /// A notifier with a trip's content, whose root has no change pending.
 ProjectNotifier _loaded() {
   final n = ProjectNotifier(ProjectService())
-    ..ref = const ProjectRef(name: 'Trip')
+    ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
     ..geoFacetWriter.replaceKeepingLod(_geo())
     ..itemsFacetWriter.setActivities([
       {'id': '1', 'start_date_local': '2026-05-01T08:00:00'},
@@ -126,7 +126,7 @@ void main() {
       'isMetaLoaded': (n) => n.isMetaLoaded = false,
       'isElevationLoaded': (n) => n.isElevationLoaded = false,
       'isSyncMetaLoaded': (n) => n.isSyncMetaLoaded = false,
-      'ref': (n) => n.ref = const ProjectRef(name: 'Other'),
+      'ref': (n) => n.ref = const ProjectRef(id: 'Other', name: 'Other', role: 'owner'),
       'shareToken': (n) => n.shareToken = 't',
       'autoSyncEnabled': (n) => n.autoSyncEnabled = false,
       'pendingSync': (n) => n.pendingSync = (strava: [], polarsteps: []),

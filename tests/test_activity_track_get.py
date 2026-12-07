@@ -32,6 +32,18 @@ _ENC_ORIG_POLY = "v1.d2VsY29tZQ==.b3JpZ3BvbHk="
 _ENC_ORIG_EP = "v1.d2VsY29tZQ==.b3JpZ2Vw"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch):
     """Owner's trip "Trip" (lock 9) holds edited activity 111, unedited 222
@@ -84,18 +96,15 @@ def env(monkeypatch):
     return TestClient(app), engine, ids, caller
 
 
-def _get(client, ids, activity_id, *, as_member=False):
-    url = f"/api/projects/Trip/activities/{activity_id}/track"
-    if as_member:
-        url += f"?owner={ids['owner']}"
-    return client.get(url)
+def _get(client, ids, activity_id):
+    return client.get(f"/api/projects/{_trip_id('Trip')}/activities/{activity_id}/track")
 
 
 @pytest.mark.parametrize("who", ["owner", "ed", "co"])
 def test_edited_row_returns_originals_to_editors_and_above(env, who):
     client, _, ids, caller = env
     caller["id"] = ids[who]
-    resp = _get(client, ids, 111, as_member=who != "owner")
+    resp = _get(client, ids, 111)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["original_polyline"] == _ENC_ORIG_POLY
@@ -108,7 +117,7 @@ def test_edited_row_returns_originals_to_editors_and_above(env, who):
 def test_viewer_gets_the_track_without_originals(env):
     client, _, ids, caller = env
     caller["id"] = ids["vi"]
-    resp = _get(client, ids, 111, as_member=True)
+    resp = _get(client, ids, 111)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["map"]["summary_polyline"] == _POLY
@@ -176,7 +185,7 @@ def test_originals_withheld_once_the_rows_owner_has_left_the_trip(env):
 
     for who in ("owner", "co"):
         caller["id"] = ids[who]
-        body = _get(client, ids, 555, as_member=who != "owner").json()
+        body = _get(client, ids, 555).json()
         assert body["original_polyline"] == _POLY, who
 
     with Session(engine) as sess:
@@ -187,9 +196,29 @@ def test_originals_withheld_once_the_rows_owner_has_left_the_trip(env):
 
     for who in ("owner", "co"):
         caller["id"] = ids[who]
-        resp = _get(client, ids, 555, as_member=who != "owner")
+        resp = _get(client, ids, 555)
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["map"]["summary_polyline"] == _POLY
         assert "original_polyline" not in body, who
         assert "original_elevation_profile_json" not in body, who
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine = env[0], env[1]
+    trip_id = _trip_id("Trip")
+    with Session(engine) as sess:
+        row = sess.exec(select(DBProject).where(DBProject.public_id == trip_id)).one()
+        row.name = "Renamed"
+        stranger = UserInfo(display_name="Stranger", email="stranger@e.com")
+        sess.add(row); sess.add(stranger); sess.commit(); sess.refresh(stranger)
+        stranger_id = stranger.id
+
+    def call():
+        return client.get(f"/api/projects/{trip_id}/activities/222/track")
+
+    r = call()
+    assert r.status_code == 200, r.text
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(stranger_id)}
+    assert call().status_code == 404

@@ -27,9 +27,20 @@ class DBProject(sqlmodel.SQLModel, table=True):
     # (issue #452). Mirrors migration 5e2b7c1d9a40.
     __table_args__ = (
         Index("uq_project_user_name", "user_info_id", "name", unique=True),
+        # AUTOINCREMENT: SQLite would otherwise hand a deleted trip's id to the
+        # next one created, and caches, job payloads and share links keyed by
+        # project id would then name a stranger's trip (#681). Mirrors
+        # migration f4c8a2e6d1b9. No effect on Postgres, whose sequences never
+        # reuse.
+        {"sqlite_autoincrement": True},
     )
 
     id: Optional[int] = sqlmodel.Field(default=None, primary_key=True)
+    # The trip's permanent id on the wire, where it is called ``trip_id``
+    # (#681). Random rather than the primary key, which counts the trips;
+    # never changes, so a rename cannot lose the trip.
+    public_id: str = sqlmodel.Field(
+        default_factory=lambda: uuid.uuid4().hex, index=True, unique=True)
     user_info_id: int = sqlmodel.Field(foreign_key="userinfo.id", index=True)
     name: str = sqlmodel.Field(index=True)
     version: int = sqlmodel.Field(default=1)
@@ -108,6 +119,7 @@ _PROJECT_SERIALIZED_FIELDS: frozenset[str] = frozenset({
 
 _PROJECT_INFRA_FIELDS: frozenset[str] = frozenset({
     "id",
+    "public_id",
     "user_info_id",
     "lock_version",
     "created_at",
@@ -723,6 +735,8 @@ class DBRouteJob(sqlmodel.SQLModel, table=True):
     ``started_at`` is the same token written to the segment's
     ``route_started_at``: it is what lets a superseded job's verdict be
     discarded rather than overwriting a newer attempt.
+
+    The job runs by ``project_id`` (#681, D7): a rename does not lose it.
     """
 
     __tablename__ = "routejob"
@@ -730,7 +744,6 @@ class DBRouteJob(sqlmodel.SQLModel, table=True):
     id: Optional[int] = sqlmodel.Field(default=None, primary_key=True)
     project_id: int = sqlmodel.Field(foreign_key="project.id", index=True)
     user_info_id: int = sqlmodel.Field(foreign_key="userinfo.id", index=True)
-    project_name: str                        # the job runs by (owner, name)
     segment_id: str = sqlmodel.Field(index=True)
     status: str = sqlmodel.Field(default="pending", index=True)  # pending|running|done|failed
     # ISO-8601 UTC; matches the segment's route_started_at for this attempt.

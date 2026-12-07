@@ -17,7 +17,8 @@ import 'package:traxjourney_client/src/projects/project_stats_screen.dart';
 class _FakeProjectService extends ProjectService {
   @override
   Future<Map<String, dynamic>> getDetailsMeta(ProjectRef ref) async => {
-        'name': ref.name,
+        // The server names the trip; a URL-built ref has only its id (#681).
+        'name': ref.id,
         'activities': <dynamic>[],
         'items': <dynamic>[],
         'day_meta': {
@@ -97,13 +98,13 @@ void main() {
       'reads tags from the ambient ProjectNotifier, not a constructor param',
       (tester) async {
     final notifier = _TestProjectNotifier(_FakeProjectService());
-    await notifier.load(const ProjectRef(name: 'Trip'));
+    await notifier.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(MaterialApp(
       home: ChangeNotifierProvider<ProjectNotifier>.value(
         value: notifier,
         child: ProjectStatsScreen(
-          projectName: 'Trip',
+          tripId: 'Trip',
           service: _FakeStatsService(),
         ),
       ),
@@ -123,7 +124,7 @@ void main() {
       home: ChangeNotifierProvider<ProjectNotifier>.value(
         value: notifier,
         child: ProjectStatsScreen(
-          projectName: 'Trip',
+          tripId: 'Trip',
           service: _FakeStatsService(),
         ),
       ),
@@ -137,13 +138,13 @@ void main() {
       'a ride day with no tags shows up as "Untagged" in the tag breakdown '
       '(issue #203 follow-up)', (tester) async {
     final notifier = _TestProjectNotifier(_FakeProjectService());
-    await notifier.load(const ProjectRef(name: 'Trip'));
+    await notifier.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(MaterialApp(
       home: ChangeNotifierProvider<ProjectNotifier>.value(
         value: notifier,
         child: ProjectStatsScreen(
-          projectName: 'Trip',
+          tripId: 'Trip',
           service: _FakeStatsServiceWithTagBreakdown(),
         ),
       ),
@@ -158,14 +159,14 @@ void main() {
       'the "Untagged" filter chip is selectable and requests untagged-only '
       'stats (issue #203 follow-up)', (tester) async {
     final notifier = _TestProjectNotifier(_FakeProjectService());
-    await notifier.load(const ProjectRef(name: 'Trip'));
+    await notifier.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     final service = _RecordingStatsService();
 
     await tester.pumpWidget(MaterialApp(
       home: ChangeNotifierProvider<ProjectNotifier>.value(
         value: notifier,
         child: ProjectStatsScreen(
-          projectName: 'Trip',
+          tripId: 'Trip',
           service: service,
         ),
       ),

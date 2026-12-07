@@ -1,12 +1,11 @@
-// Issue #679: after a rename the trip screen kept the old name in its URL
-// and 404'd. The notifier now records a successful rename for the screen to
-// follow (D2), applies a rename only to the trip it still holds (D2b, review
-// R2-1), and logs a background check that a rename stopped (D5, R1-3).
+// Issue #681: a trip is addressed by its id, so a rename is only a name
+// change. Every request after it still goes to the same trip, and a check
+// that captured the trip before it still runs (D10). #679's rename record and
+// URL follow are gone with the problem they worked around.
 
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -17,14 +16,17 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _trip = ProjectRef(name: 'Trip');
-const _other = ProjectRef(name: 'B');
+const _trip = ProjectRef(id: 't1', name: 'Trip', role: 'owner');
+const _other = ProjectRef(id: 't2', name: 'B', role: 'owner');
 
 /// Names the server refuses as taken.
 const _taken = 'Taken';
 
-/// Every non-GET request but the rename, as `METHOD path`.
-late List<String> writes;
+/// Every request but the rename, as `METHOD path`.
+late List<String> requests;
+
+/// The trip's name on the server.
+late String serverName;
 
 /// Answers the rename PUT when completed; null answers at once.
 Completer<void>? renameGate;
@@ -44,17 +46,18 @@ ApiClient _api() => ApiClient(
           if (newName == _taken) {
             return _json({'detail': "Project '$_taken' already exists"}, 409);
           }
-          return _json({'name': newName});
+          serverName = newName as String;
+          return _json({'trip_id': path.split('/')[3], 'name': newName});
         }
+        requests.add('${req.method} $path');
         if (req.method != 'GET') {
-          writes.add('${req.method} $path');
           if (path.endsWith('/day-meta')) return _json({'day_meta': {}});
           return _json({});
         }
         if (path.endsWith('/meta')) {
-          final name = path.split('/')[3];
-          return _json({'name': Uri.decodeComponent(name), 'activities': [],
-            'items': [], 'people': [], 'groups': []});
+          return _json({'name': serverName, 'owner_id': 1,
+            'caller_role': 'owner', 'activities': [], 'items': [],
+            'people': [], 'groups': []});
         }
         if (path == '/api/geo/project/low-res' || path == '/api/geo/project') {
           return _json({'type': 'FeatureCollection', 'features': []});
@@ -68,7 +71,8 @@ void main() {
 
   setUp(() {
     projectDataCache.resetForTest();
-    writes = [];
+    requests = [];
+    serverName = 'Trip';
     renameGate = null;
     realApi = api;
     api = _api();
@@ -77,70 +81,72 @@ void main() {
 
   ProjectNotifier notifier() => ProjectNotifier(ProjectService())..ref = _trip;
 
-  test('a successful rename is taken once, by the renamed trip', () async {
+  test('a rename changes the name, and nothing else', () async {
     final n = notifier();
 
     expect(await n.renameProject('Alps'), 'Alps');
 
-    expect(n.pendingRenameFrom, _trip);
-    expect(n.takeRename(_trip), const ProjectRef(name: 'Alps'));
-    expect(n.pendingRenameFrom, isNull);
-    expect(n.takeRename(_trip), isNull);
+    expect(n.projectName, 'Alps');
+    expect(n.ref!.id, 't1');
+    expect(n.ref!.role, 'owner');
+    expect(n.error, isNull);
   });
 
-  test('another trip cannot take the rename, and it stays recorded', () async {
+  test('after a rename every request still goes to the same trip', () async {
     final n = notifier();
     await n.renameProject('Alps');
 
-    expect(n.takeRename(_other), isNull);
-    // Same name, another owner: not the renamed trip either.
-    expect(n.takeRename(const ProjectRef(name: 'Trip', ownerId: 7)), isNull);
+    await n.saveLanguages(['fr']);
+    await n.saveDayMeta(days: {
+      '2026-06-01': {'note': 'x'},
+    });
+    await n.load(n.ref!);
+    await n.checkDegradedRouteUpgrade(n.ref!);
 
-    expect(n.pendingRenameFrom, _trip);
-    expect(n.takeRename(_trip), const ProjectRef(name: 'Alps'));
+    final tripRequests =
+        requests.where((r) => r.contains('/api/projects/')).toList();
+    expect(tripRequests, isNotEmpty);
+    expect(tripRequests.every((r) => r.contains('/api/projects/t1/')), isTrue,
+        reason: '$tripRequests');
+    expect(n.projectName, 'Alps');
   });
 
-  test('a second rename before the first is taken keeps the first origin '
-      '(U2R1-1)', () async {
+  test('a check that captured the trip before the rename is not refused',
+      () async {
     final n = notifier();
-    await n.renameProject('Alps');
-    await n.renameProject('Beta');
+    final captured = n.ref!;
+    await n.checkDegradedRouteUpgrade(captured); // the baseline
+    requests.clear();
 
-    expect(n.projectName, 'Beta');
-    expect(n.pendingRenameFrom, _trip);
-    expect(n.takeRename(const ProjectRef(name: 'Alps')), isNull);
-    expect(n.takeRename(_trip), const ProjectRef(name: 'Beta'));
+    await n.renameProject('Alps');
+    await n.checkDegradedRouteUpgrade(captured);
+
+    expect(requests, ['GET /api/projects/t1/meta']);
   });
 
-  test('a refused rename records nothing', () async {
+  test('an activity refresh poll that began before the rename keeps polling',
+      () async {
+    final n = notifier();
+
+    final polling = n.refreshActivity(1,
+        pollInterval: const Duration(milliseconds: 20),
+        pollTimeout: const Duration(milliseconds: 200));
+    await n.renameProject('Alps');
+    await polling;
+
+    expect(requests.where((r) => r == 'GET /api/projects/t1/meta'),
+        isNotEmpty,
+        reason: 'the poll ran after the rename: $requests');
+  });
+
+  test('a refused rename changes nothing and says why', () async {
     final n = notifier();
 
     expect(await n.renameProject(_taken), isNull);
 
     expect(n.error, "Project '$_taken' already exists");
-    expect(n.pendingRenameFrom, isNull);
-    expect(n.takeRename(_trip), isNull);
     expect(n.projectName, 'Trip');
-  });
-
-  test('a load drops a rename not yet taken', () async {
-    final n = notifier();
-    await n.renameProject('Alps');
-
-    await n.load(const ProjectRef(name: 'Alps'));
-
-    expect(n.pendingRenameFrom, isNull);
-    expect(n.takeRename(_trip), isNull);
-  });
-
-  test('a clear drops a rename not yet taken', () async {
-    final n = notifier();
-    await n.renameProject('Alps');
-
-    n.clear();
-
-    expect(n.pendingRenameFrom, isNull);
-    expect(n.takeRename(_trip), isNull);
+    expect(n.ref!.id, 't1');
   });
 
   test('a rename answering after another trip was opened leaves that trip '
@@ -156,16 +162,16 @@ void main() {
 
     expect(await renaming, isNull);
     expect(n.ref, _other);
-    expect(n.pendingRenameFrom, isNull);
-    expect(n.takeRename(_trip), isNull);
+    expect(n.ref!.id, 't2');
     expect(notified, 0);
 
+    requests.clear();
     await n.saveLanguages(['fr']);
     await n.saveDayMeta(days: {
       '2026-06-01': {'note': 'x'},
     });
-    expect(writes, ['PUT /api/projects/B/languages',
-      'PATCH /api/projects/B/day-meta']);
+    expect(requests.where((r) => !r.startsWith('GET ')),
+        ['PUT /api/projects/t2/languages', 'PATCH /api/projects/t2/day-meta']);
   });
 
   test('a refused rename answering after another trip was opened sets no '
@@ -182,69 +188,20 @@ void main() {
     expect(n.error, isNull);
   });
 
-  group('a background check stopped under a rename (R1-3)', () {
-    late List<String?> logged;
+  test('a rename answering after a reload of the same trip keeps what the '
+      'reload learnt', () async {
+    final n = ProjectNotifier(ProjectService())
+      ..ref = const ProjectRef.fromUrl('t1');
+    renameGate = Completer<void>();
 
-    setUp(() {
-      logged = [];
-      final realDebugPrint = debugPrint;
-      debugPrint = (m, {wrapWidth}) => logged.add(m);
-      addTearDown(() => debugPrint = realDebugPrint);
-    });
+    final renaming = n.renameProject('Alps');
+    await n.load(const ProjectRef.fromUrl('t1'));
+    expect(n.ref!.role, 'owner', reason: 'the body gave the role');
+    renameGate!.complete();
+    await renaming;
 
-    test('is logged by the degraded-route check, across a reload', () async {
-      final n = notifier();
-      await n.renameProject('Alps');
-
-      await n.checkDegradedRouteUpgrade(_trip);
-      // The trip screen follows the rename with a load under the new name.
-      await n.load(const ProjectRef(name: 'Alps'));
-      await n.checkDegradedRouteUpgrade(_trip);
-
-      expect(logged, hasLength(2));
-      expect(logged.first, contains('degraded-route check'));
-      expect(logged.first, contains('"Trip"'));
-      expect(logged.first, contains('"Alps"'));
-    });
-
-    test('is logged by the activity refresh poll', () async {
-      final n = notifier();
-
-      final polling = n.refreshActivity(1,
-          pollInterval: const Duration(milliseconds: 50));
-      await n.renameProject('Alps');
-      await polling;
-
-      expect(logged, hasLength(1));
-      expect(logged.single, contains('activity refresh poll'));
-      expect(logged.single, contains('"Trip"'));
-    });
-
-    test('is not logged when the owner only switched to another of their '
-        'trips (U2R1-2)', () async {
-      final n = notifier();
-
-      final polling = n.refreshActivity(1,
-          pollInterval: const Duration(milliseconds: 50));
-      await n.load(_other);
-      await polling;
-      await n.checkDegradedRouteUpgrade(_trip);
-
-      expect(logged, isEmpty);
-    });
-
-    test('is not logged for a trip other than the renamed one', () async {
-      final n = notifier();
-      await n.renameProject('Alps');
-      await n.load(_other);
-
-      // Neither the renamed trip under another one, nor another trip under
-      // the renamed one.
-      await n.checkDegradedRouteUpgrade(_trip);
-      n.ref = const ProjectRef(name: 'Alps');
-      await n.checkDegradedRouteUpgrade(_other);
-
-      expect(logged, isEmpty);
-    });
+    expect(n.projectName, 'Alps');
+    expect(n.ref!.role, 'owner');
+    expect(n.ref!.ownerId, 1);
   });
 }

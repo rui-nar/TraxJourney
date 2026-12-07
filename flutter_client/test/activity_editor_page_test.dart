@@ -85,7 +85,7 @@ Map<String, dynamic> _longActivity() {
 /// Captures the split/reset calls the page makes instead of reaching the network.
 class _RecordingNotifier extends ProjectNotifier {
   _RecordingNotifier() : super(ProjectService()) {
-    ref = const ProjectRef(name: 'Trip');
+    ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   }
 
   final List<({int index, bool dropBoundary, Map<String, dynamic>? payload})>
@@ -129,7 +129,7 @@ class _SlowSaveNotifier extends _RecordingNotifier {
 /// ActivityEditorPage's conflict handling without a real server round trip.
 class _StaleVersionNotifier extends ProjectNotifier {
   _StaleVersionNotifier() : super(ProjectService()) {
-    ref = const ProjectRef(name: 'Trip');
+    ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   }
 
   @override
@@ -214,7 +214,7 @@ Future<void> _pump(WidgetTester tester, Map<String, dynamic> activity,
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
 
-  final notifier = ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+  final notifier = ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   await tester.pumpWidget(MaterialApp(
     home: ActivityEditorPage(notifier: notifier, activity: activity),
   ));

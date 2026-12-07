@@ -1,0 +1,11 @@
+{
+  "version": "1.0",
+  "packageName": "com.example.other",
+  "eventTimeMillis": "1800000000000",
+  "subscriptionNotification": {
+    "version": "1.0",
+    "notificationType": 4,
+    "purchaseToken": "token-foreign-12345678",
+    "subscriptionId": "traxjourney.tier_1"
+  }
+}

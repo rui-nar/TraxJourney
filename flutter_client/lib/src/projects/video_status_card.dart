@@ -49,9 +49,16 @@ Future<(ProjectRef, int)?> _readPendingJob() async {
     final decoded = jsonDecode(raw);
     if (decoded is Map) {
       final map = decoded.cast<String, dynamic>();
+      final ref = ProjectRef.tryFromJson(map);
+      if (ref == null) {
+        // Saved by a build from before trip ids: dropped, not migrated
+        // (issue #681, D3).
+        await prefs.remove(_kVideoJobPrefKey);
+        return null;
+      }
       final jobId = map['jobId'] as int?;
       if (jobId == null) return null;
-      return (ProjectRef.fromJson(map), jobId);
+      return (ref, jobId);
     }
   } catch (_) {
     // Not valid JSON for this shape — treat as no persisted job.
@@ -117,7 +124,7 @@ class VideoStatusNotifier extends ChangeNotifier {
     final pending = await _readPendingJob();
     if (pending == null) return;
     final (pendingRef, jobId) = pending;
-    if (pendingRef.name != ref.name || pendingRef.ownerId != ref.ownerId) return;
+    if (pendingRef != ref) return;
 
     try {
       final s = await fetchVideoJobStatus(ref: ref, jobId: jobId, client: client);
@@ -125,7 +132,9 @@ class VideoStatusNotifier extends ChangeNotifier {
         await _clearPendingJob();
         return;
       }
-      _ref = ref;
+      // A ref built from a URL has no name yet; the saved job's ref has the
+      // one the video file is named after (issue #681).
+      _ref = ref.name.isEmpty ? pendingRef : ref;
       _jobId = jobId;
       _startedAt = _now();
       stage = s.stage;
@@ -136,21 +145,6 @@ class VideoStatusNotifier extends ChangeNotifier {
     } catch (_) {
       await _clearPendingJob();
     }
-  }
-
-  /// Follows a rename of [from] to [to] (docs/plans/TRIP_RENAME_FOLLOW_PLAN.md,
-  /// D4): the server addresses the job by trip name, so the tracked and the
-  /// persisted job move to [to]. A job of another trip is left alone.
-  Future<void> retarget(ProjectRef from, ProjectRef to) async {
-    final ref = _ref;
-    if (ref != null && ref.name == from.name && ref.ownerId == from.ownerId) {
-      _ref = to;
-    }
-    final pending = await _readPendingJob();
-    if (pending == null) return;
-    final (pendingRef, jobId) = pending;
-    if (pendingRef.name != from.name || pendingRef.ownerId != from.ownerId) return;
-    await _savePendingJob(to, jobId);
   }
 
   void _schedulePoll() {

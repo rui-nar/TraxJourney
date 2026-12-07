@@ -19,10 +19,11 @@ from datetime import datetime, timezone
 
 from sqlmodel import and_, func, or_, select
 
-from models.billing import Subscription, UserUsage
+from models.billing import StoreSubscription, Subscription, UserUsage
 from models.project_db import DBProject, DBVideoJob
 from src.billing.plans import (
     FREE,
+    PLAN_ORDER,
     TOP_PLAN,
     Limits,
     UNLIMITED,
@@ -103,8 +104,75 @@ def subscription_is_live(status: str) -> bool:
     return status in _LIVE_STATUSES
 
 
+def _tier_rank(plan: str) -> int:
+    """Position of a plan in :data:`PLAN_ORDER`; an unknown one ranks lowest."""
+    return PLAN_ORDER.index(plan) if plan in PLAN_ORDER else 0
+
+
+def governing_row(rows, now: float | None = None):
+    """The subscription row that decides the account's plan (#482, D2). Pure.
+
+    1. Among the rows that grant a paid plan right now, the highest tier, then
+       the latest ``current_period_end``, then the latest ``updated_at``.
+    2. If none grants one, the most recently updated row, so the account can
+       still be told its subscription was canceled.
+    3. No rows: None.
+
+    Two rows granting at once is not an error: the account gets the better
+    plan, and :func:`duplicate` says it is paying twice.
+    """
+    ts = time.time() if now is None else now
+    rows = list(rows)
+    granting = [
+        (plan_from_subscription(r.plan, r.status, r.current_period_end, ts), r)
+        for r in rows
+    ]
+    granting = [(plan, r) for plan, r in granting if plan != FREE]
+    if granting:
+        return max(granting, key=lambda pr: (
+            _tier_rank(pr[0]), pr[1].current_period_end or 0.0,
+            pr[1].updated_at or 0.0))[1]
+    if rows:
+        return max(rows, key=lambda r: r.updated_at or 0.0)
+    return None
+
+
+def duplicate(rows) -> bool:
+    """True when more than one subscription will renew (D8). Pure.
+
+    Live and not set to end at the period's end: a duplicate the user has
+    already cancelled stops counting, since it will not charge them again.
+    """
+    return sum(1 for r in rows
+               if subscription_is_live(r.status or "")
+               and not r.cancel_at_period_end) > 1
+
+
+def pending_to_show(row, now: float | None = None) -> tuple[str, float]:
+    """The tier change to report for a subscription row, ``("", 0.0)`` for none.
+
+    Pure. The stored change is only ever what the last read of Stripe's
+    schedule said (U1R5-1), and nothing clears it when the plan moves. So it
+    is reported only while it is still to come and is not the plan the row
+    already has: a change whose date has passed, or that has happened, is
+    none — until the next schedule event re-reads it.
+    """
+    ts = time.time() if now is None else now
+    if (row is None or not row.pending_plan or row.pending_plan == row.plan
+            or not (row.pending_plan_at or 0.0) > ts):
+        return "", 0.0
+    return row.pending_plan, row.pending_plan_at
+
+
+def store_rows(sess, user_info_id: int) -> list[StoreSubscription]:
+    """Every subscription row of an account, in any store."""
+    return list(sess.exec(
+        select(StoreSubscription).where(StoreSubscription.user_info_id == user_info_id)
+    ).all())
+
+
 def plan_for(sess, user_info_id: int, now: float | None = None) -> str:
-    """The plan in force for a user: override > subscription > free.
+    """The plan in force for a user: override > governing subscription > free.
 
     Returns the top plan for everyone when billing is disabled — a self-hosted
     instance has no tiers, so nothing downstream needs a special case.
@@ -112,11 +180,13 @@ def plan_for(sess, user_info_id: int, now: float | None = None) -> str:
     if not billing_enabled():
         return TOP_PLAN
     row = _subscription(sess, user_info_id)
-    if row is None:
-        return FREE
-    if row.admin_override_plan:
+    if row is not None and row.admin_override_plan:
         return row.admin_override_plan
-    return plan_from_subscription(row.plan, row.status, row.current_period_end, now)
+    governing = governing_row(store_rows(sess, user_info_id), now)
+    if governing is None:
+        return FREE
+    return plan_from_subscription(governing.plan, governing.status,
+                                  governing.current_period_end, now)
 
 
 def limits_for_user(sess, user_info_id: int, now: float | None = None) -> Limits:

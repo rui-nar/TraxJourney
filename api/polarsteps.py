@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 
 from api.deps import get_current_user
-from api.project_access import OwnerParam, resolve_project
+from api.project_access import resolve_trip
 from models.db import get_session
 from models.project_db import DBMemory
 from models.user import PolarstepsToken
@@ -227,14 +227,14 @@ def polarsteps_trips(
 def polarsteps_trip_steps(
     trip_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
-    project_name: Optional[str] = None,
-    owner: OwnerParam = None,
+    for_trip: Optional[str] = None,
 ) -> list[dict]:
     """Return all published steps for a trip.
 
-    If `project_name` is provided, each step will include an `already_imported`
-    flag indicating whether a memory with that Polarsteps step ID already exists
-    in the project.
+    If `for_trip` (our trip's `trip_id`; the path `trip_id` is the Polarsteps
+    trip) is provided, each step will include an `already_imported` flag
+    indicating whether a memory with that Polarsteps step ID already exists in
+    that trip.
     """
     user_info_id = int(current_user["sub"])
     client = _require_client(user_info_id)
@@ -249,11 +249,14 @@ def polarsteps_trip_steps(
 
     imported_ids: set[int] = set()
     existing_name_dates: set[tuple[str | None, str | None]] = set()
-    if project_name:
+    if for_trip:
         with get_session() as sess:
             try:
-                proj = resolve_project(sess, user_info_id, project_name, owner)
+                proj = resolve_trip(sess, user_info_id, for_trip)
             except HTTPException:
+                # Every step then reads already_imported=false: say why (#681 R1-2).
+                _log.warning("polarsteps steps: for_trip not resolved user_id=%s for_trip=%r",
+                             user_info_id, for_trip)
                 proj = None
             if proj:
                 rows = sess.exec(

@@ -216,7 +216,7 @@ Future<void> _pumpApp(WidgetTester tester, {Duration pollInterval = const Durati
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final router = GoRouter(routes: [
-    GoRoute(path: '/', builder: (_, _) => const AlbumUpgradeScreen(projectName: 'Trip')),
+    GoRoute(path: '/', builder: (_, _) => const AlbumUpgradeScreen(tripId: 'Trip')),
     GoRoute(
         path: '/settings',
         builder: (_, _) => Scaffold(
@@ -333,7 +333,7 @@ void main() {
         ..scan = _scan(album: 'old', summary: _summary());
       final n = AlbumUpgradeNotifier(
           service: AlbumUpgradeService(client: api));
-      await n.load(const ProjectRef(name: 'Trip'), tripStart: '2026-07-01', tripEnd: '2026-07-31');
+      await n.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), tripStart: '2026-07-01', tripEnd: '2026-07-31');
       n.newScan();
       await Future<void>.delayed(Duration.zero);
       await Future<void>.delayed(Duration.zero);
@@ -557,7 +557,7 @@ void main() {
       expect(find.byKey(const ValueKey('unreadable-notice')), findsNothing);
 
       _server.scan = _scan(summary: _summary(counts: {'proposed': 1}, high: 1)); // omitted
-      await _notifier.load(const ProjectRef(name: 'Trip'));
+      await _notifier.load(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
       await _settle(tester);
       expect(find.byKey(const ValueKey('row-1')), findsOneWidget);
       expect(find.byKey(const ValueKey('unreadable-notice')), findsNothing);

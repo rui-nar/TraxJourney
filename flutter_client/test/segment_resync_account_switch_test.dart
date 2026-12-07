@@ -19,7 +19,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 
 import 'helpers/signed_in.dart';
 
-const _trip = ProjectRef(name: 'Trip');
+const _trip = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 Map<String, dynamic> _geo(double lat) => {
       'type': 'FeatureCollection',

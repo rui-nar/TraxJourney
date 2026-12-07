@@ -29,6 +29,18 @@ from models.user import LocalUser, UserInfo
 KINDS = ["blank", "email", "username"]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _make_user(sess, kind: str, address: str) -> int:
     if kind == "blank":
         u = UserInfo(display_name="", email=address)
@@ -137,7 +149,7 @@ def test_signed_in_visitor_name(make_env, kind):
     act_as("fan")
     assert client.get("/api/share/tok_full/meta").status_code == 200
     act_as("owner")
-    r = client.get("/api/projects/Trip/share/visitors")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}/share/visitors")
     assert r.status_code == 200, r.text
     assert [v["display_name"] for v in r.json()["full"]["registered"]] == ["Traveller"]
     assert "@" not in r.text
@@ -176,7 +188,7 @@ def _visitors_query_count(n: int, monkeypatch) -> int:
 
     event.listen(engine, "before_cursor_execute", _count)
     try:
-        r = client.get("/api/projects/Trip/share/visitors")
+        r = client.get(f"/api/projects/{_trip_id('Trip')}/share/visitors")
     finally:
         event.remove(engine, "before_cursor_execute", _count)
     assert r.status_code == 200

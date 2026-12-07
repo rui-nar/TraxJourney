@@ -77,6 +77,32 @@ class BillingStatus {
   final int projects;
   final int storageBytes;
 
+  /// Store that sold the plan in force: `stripe`, `app_store`, `play`, or ''
+  /// when nothing grants one (#581). Every field above describes that
+  /// subscription.
+  final String store;
+
+  /// Every subscription that is live or still grants a plan, in any store.
+  final List<StoreSubscriptionInfo> subscriptions;
+
+  /// Two subscriptions will renew: the user pays twice, and the app says so.
+  final bool duplicate;
+
+  /// Stores this server can verify a purchase from right now, a subset of
+  /// `stripe`, `app_store` and `play`. An older server, which knew Stripe
+  /// alone, omits it: it then reads as `stripe` when billing is on.
+  final List<String> purchaseChannels;
+
+  /// Ties an app-store purchase to this account: passed to the store as
+  /// `applicationUserName`, which becomes `appAccountToken` on iOS and
+  /// `obfuscatedAccountId` on Play. '' when billing is off.
+  final String storeAccountToken;
+
+  /// The Stripe billing portal has something to show: a customer and at least
+  /// one Stripe subscription, live or ended. An older server omits it, and the
+  /// rule it kept, [canManage], stands in.
+  final bool portalAvailable;
+
   const BillingStatus({
     required this.billingEnabled,
     required this.quotasEnforced,
@@ -94,16 +120,25 @@ class BillingStatus {
     required this.limits,
     required this.projects,
     required this.storageBytes,
+    this.store = '',
+    this.subscriptions = const [],
+    this.duplicate = false,
+    this.purchaseChannels = const [],
+    this.storeAccountToken = '',
+    this.portalAvailable = false,
   });
 
   factory BillingStatus.fromJson(Map<String, dynamic> json) {
     final usage = (json['usage'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final billingEnabled = json['billing_enabled'] == true;
+    final status = json['status'] as String? ?? 'none';
+    final channels = json['purchase_channels'] as List?;
     return BillingStatus(
-      billingEnabled: json['billing_enabled'] == true,
+      billingEnabled: billingEnabled,
       quotasEnforced: json['quotas_enforced'] == true,
       plan: json['plan'] as String? ?? 'free',
       planName: json['plan_name'] as String? ?? 'Free',
-      status: json['status'] as String? ?? 'none',
+      status: status,
       cancelAtPeriodEnd: json['cancel_at_period_end'] == true,
       currentPeriodEnd: (json['current_period_end'] as num?)?.toDouble() ?? 0,
       adminOverride: json['admin_override'] == true,
@@ -116,6 +151,22 @@ class BillingStatus {
       limits: PlanLimits.fromJson((json['limits'] as Map?)?.cast<String, dynamic>()),
       projects: (usage['projects'] as num?)?.toInt() ?? 0,
       storageBytes: (usage['storage_bytes'] as num?)?.toInt() ?? 0,
+      store: json['store'] as String? ?? '',
+      subscriptions: (json['subscriptions'] as List?)
+              ?.map((e) => StoreSubscriptionInfo.fromJson(
+                  (e as Map).cast<String, dynamic>()))
+              .toList() ??
+          const [],
+      duplicate: json['duplicate'] == true,
+      purchaseChannels: channels != null
+          ? channels.map((e) => e.toString()).toList()
+          : billingEnabled
+              ? const ['stripe']
+              : const [],
+      storeAccountToken: json['store_account_token'] as String? ?? '',
+      portalAvailable: json.containsKey('portal_available')
+          ? json['portal_available'] == true
+          : status != 'none',
     );
   }
 
@@ -153,6 +204,53 @@ class BillingStatus {
   }
 }
 
+/// One subscription of the account, in any store (#581): an entry of `/me`'s
+/// `subscriptions`.
+class StoreSubscriptionInfo {
+  /// `stripe`, `app_store` or `play`.
+  final String store;
+  final String plan;
+  final String planName;
+  final String status;
+
+  /// Unix seconds, 0 when unknown.
+  final double currentPeriodEnd;
+  final bool cancelAtPeriodEnd;
+  final String pendingPlan;
+
+  /// Unix seconds, 0 when nothing is pending.
+  final double pendingPlanAt;
+
+  /// Stripe price lookup key, or the store's product id.
+  final String productId;
+
+  const StoreSubscriptionInfo({
+    required this.store,
+    required this.plan,
+    this.planName = '',
+    required this.status,
+    this.currentPeriodEnd = 0,
+    this.cancelAtPeriodEnd = false,
+    this.pendingPlan = '',
+    this.pendingPlanAt = 0,
+    this.productId = '',
+  });
+
+  factory StoreSubscriptionInfo.fromJson(Map<String, dynamic> json) =>
+      StoreSubscriptionInfo(
+        store: json['store'] as String? ?? '',
+        plan: json['plan'] as String? ?? 'free',
+        planName: json['plan_name'] as String? ?? '',
+        status: json['status'] as String? ?? 'none',
+        currentPeriodEnd:
+            (json['current_period_end'] as num?)?.toDouble() ?? 0,
+        cancelAtPeriodEnd: json['cancel_at_period_end'] == true,
+        pendingPlan: json['pending_plan'] as String? ?? '',
+        pendingPlanAt: (json['pending_plan_at'] as num?)?.toDouble() ?? 0,
+        productId: json['product_id'] as String? ?? '',
+      );
+}
+
 class PlanInfo {
   final String id;
   final String name;
@@ -166,6 +264,10 @@ class PlanInfo {
   /// which reads as false: better no price than a wrong one.
   final bool purchasable;
 
+  /// This plan's product id in each app store, by store (`app_store`,
+  /// `play`). Empty for Free, and from a server that predates in-app purchase.
+  final Map<String, String> storeProducts;
+
   const PlanInfo({
     required this.id,
     required this.name,
@@ -173,6 +275,7 @@ class PlanInfo {
     required this.features,
     this.limits = const PlanLimits(),
     this.purchasable = false,
+    this.storeProducts = const {},
   });
 
   factory PlanInfo.fromJson(Map<String, dynamic> json) => PlanInfo(
@@ -184,6 +287,9 @@ class PlanInfo {
         limits: PlanLimits.fromJson(
             (json['limits'] as Map?)?.cast<String, dynamic>()),
         purchasable: json['purchasable'] == true,
+        storeProducts: (json['store_products'] as Map?)?.map(
+                (k, v) => MapEntry(k.toString(), v.toString())) ??
+            const {},
       );
 
   bool get isFree => id == 'free';
@@ -338,6 +444,34 @@ class BillingService {
       refunded: Money.fromJson(data, 'refunded_cents'),
       owed: Money.fromJson(data, 'owed_cents'),
     );
+  }
+}
+
+/// The app-store verify routes (#581).
+///
+/// An extension rather than members: the screens' tests stand in for
+/// [BillingService] with fakes that implement it, and none of them buys from a
+/// store — purchases reach the server through `PurchaseSync`, which uses the
+/// real service. Same library, so it reaches `_api` like the members do.
+extension StoreVerification on BillingService {
+  /// Sends a StoreKit 2 transaction (its JWS) for the server to verify and
+  /// record, and returns the account's billing state with it applied (#581).
+  Future<BillingStatus> verifyAppStore(String signedTransaction) async {
+    final data = await _api.post('/api/billing/app-store/transactions', {
+      'signed_transaction': signedTransaction,
+    }) as Map<String, dynamic>;
+    return BillingStatus.fromJson(data);
+  }
+
+  /// Sends a Google Play purchase for the server to fetch from Play,
+  /// acknowledge and record, and returns the account's billing state with it
+  /// applied (#581).
+  Future<BillingStatus> verifyPlay(String productId, String purchaseToken) async {
+    final data = await _api.post('/api/billing/play/purchases', {
+      'product_id': productId,
+      'purchase_token': purchaseToken,
+    }) as Map<String, dynamic>;
+    return BillingStatus.fromJson(data);
   }
 }
 

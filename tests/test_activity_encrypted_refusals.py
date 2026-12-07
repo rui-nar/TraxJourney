@@ -33,6 +33,18 @@ _ENC_EP = "v1.d2VsY29tZQ==.ZWxldmF0aW9u"
 _POINTS = [{"lat": lat, "lng": lng, "elev": 100.0} for lat, lng in _TRACK[:3]]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _env(monkeypatch, *, polyline: str, profile: str):
     engine = create_engine(
         "sqlite:///:memory:",
@@ -87,7 +99,7 @@ def no_decode(monkeypatch):
 def test_put_track_refuses_encrypted_row(monkeypatch, no_decode, polyline, profile):
     client, engine = _env(monkeypatch, polyline=polyline, profile=profile)
     before = _snapshot(engine)
-    resp = client.put("/api/projects/Trip/activities/111/track", json={"points": _POINTS})
+    resp = client.put(f"/api/projects/{_trip_id('Trip')}/activities/111/track", json={"points": _POINTS})
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["code"] == "encrypted_edit_on_device"
     assert _snapshot(engine) == before
@@ -105,7 +117,7 @@ def test_split_refuses_encrypted_row(monkeypatch, no_decode, polyline, profile, 
     body = {"split_index": 1}
     if with_points:
         body["points"] = _POINTS
-    resp = client.post("/api/projects/Trip/activities/111/split", json=body)
+    resp = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/split", json=body)
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["code"] == "encrypted_edit_on_device"
     assert _snapshot(engine) == before
@@ -113,7 +125,7 @@ def test_split_refuses_encrypted_row(monkeypatch, no_decode, polyline, profile, 
 
 def test_put_track_on_plaintext_row_still_edits(monkeypatch):
     client, engine = _env(monkeypatch, polyline=_PLAIN_POLY, profile=_PLAIN_EP)
-    resp = client.put("/api/projects/Trip/activities/111/track",
+    resp = client.put(f"/api/projects/{_trip_id('Trip')}/activities/111/track",
                       json={"points": _POINTS, "lock_version": 5})
     assert resp.status_code == 200, resp.text
     with Session(engine) as sess:
@@ -125,7 +137,7 @@ def test_put_track_on_plaintext_row_still_edits(monkeypatch):
 
 def test_split_on_plaintext_row_still_splits(monkeypatch):
     client, engine = _env(monkeypatch, polyline=_PLAIN_POLY, profile=_PLAIN_EP)
-    resp = client.post("/api/projects/Trip/activities/111/split",
+    resp = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/split",
                        json={"split_index": 2, "lock_version": 5})
     assert resp.status_code == 200, resp.text
     assert len(resp.json()["activities"]) == 2

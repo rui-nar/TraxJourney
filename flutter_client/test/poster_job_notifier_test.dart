@@ -36,7 +36,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       final jobId = await createPosterJob(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         bounds: {'north': 1, 'south': 0, 'east': 1, 'west': 0},
         orientation: 'landscape',
         config: {'distance': true},
@@ -66,7 +66,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       await createPosterJob(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         bounds: {'north': 1, 'south': 0, 'east': 1, 'west': 0},
         orientation: 'landscape',
         config: {'distance': true},
@@ -87,7 +87,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       await createPosterJob(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         bounds: {'north': 1, 'south': 0, 'east': 1, 'west': 0},
         orientation: 'landscape',
         config: {'distance': true},
@@ -109,7 +109,7 @@ void main() {
 
       expect(
         () => createPosterJob(
-          ref: const ProjectRef(name: 'Trip'),
+          ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
           bounds: const {},
           orientation: 'landscape',
           config: const {},
@@ -136,7 +136,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       final preview = await fetchPosterPreview(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         bounds: {'north': 1, 'south': 0, 'east': 1, 'west': 0},
         orientation: 'landscape',
         config: {'distance': true},
@@ -173,7 +173,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       await fetchPosterPreview(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         bounds: const {},
         orientation: 'portrait',
         config: const {},
@@ -195,7 +195,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       await fetchPosterPreview(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         bounds: const {},
         orientation: 'landscape',
         config: const {},
@@ -218,7 +218,7 @@ void main() {
 
       expect(
         () => fetchPosterPreview(
-          ref: const ProjectRef(name: 'Trip'),
+          ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
           bounds: const {},
           orientation: 'landscape',
           config: const {},
@@ -244,7 +244,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       final preview = await fetchPosterPreview(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         bounds: const {},
         orientation: 'landscape',
         config: const {},
@@ -265,7 +265,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       final preview = await fetchPosterPreview(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         bounds: const {},
         orientation: 'landscape',
         config: const {},
@@ -292,7 +292,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       final status = await fetchPosterJobStatus(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         jobId: 42,
         client: client,
       );
@@ -311,7 +311,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       final status = await fetchPosterJobStatus(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         jobId: 1,
         client: client,
       );
@@ -330,7 +330,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
 
       final status = await fetchPosterJobStatus(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         jobId: 1,
         client: client,
       );
@@ -346,7 +346,7 @@ void main() {
 
       expect(
         () => fetchPosterJobStatus(
-          ref: const ProjectRef(name: 'Trip'),
+          ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
           jobId: 1,
           client: client,
         ),
@@ -384,7 +384,7 @@ void main() {
         return responses[i++];
       });
       return createPosterJobWithConsent(
-        ref: const ProjectRef(name: 'Trip'),
+        ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         bounds: {'north': 1, 'south': 0, 'east': 1, 'west': 0},
         orientation: 'landscape',
         config: {'distance': true},
@@ -429,7 +429,7 @@ void main() {
       final client = ApiClient(httpClient: mock)..setToken('jwt');
       for (final consent in [false, true]) {
         await createPosterJob(
-          ref: const ProjectRef(name: 'Trip'),
+          ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
           bounds: {'north': 1, 'south': 0, 'east': 1, 'west': 0},
           orientation: 'landscape',
           config: {},

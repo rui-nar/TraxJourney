@@ -10,7 +10,7 @@ signs nobody out.
 The downgrade drops the column.
 
 Revision ID: a3c9e1f7b254
-Revises: d7e2a9c4b158
+Revises: 9be3e89ea3b6
 Create Date: 2026-12-06 00:00:00.000000
 
 """
@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = 'a3c9e1f7b254'
-down_revision: Union[str, Sequence[str], None] = 'd7e2a9c4b158'
+down_revision: Union[str, Sequence[str], None] = '9be3e89ea3b6'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

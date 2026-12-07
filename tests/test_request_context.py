@@ -252,7 +252,7 @@ class TestAccessLogLevel:
             assert records[0].levelname == "DEBUG"
 
     def test_other_route_logs_at_info(self, caplog):
-        records = self._log_records(caplog, "/api/projects/{name}")
+        records = self._log_records(caplog, "/api/projects/{trip_id}")
         assert len(records) == 1
         assert records[0].levelname == "INFO"
 
@@ -263,6 +263,20 @@ class TestAccessLogLevel:
 def client():
     import api.router as router
     return TestClient(router.app)
+
+
+class TestPosterPollingIsQuiet:
+    def test_a_poster_poll_by_trip_id_logs_at_debug(self, client, caplog):
+        """The real router's poster-polling route, reached by a trip id (#681
+        R4-2): its template must be the one DEBUG_ROUTE_TEMPLATES names, or
+        every poll logs at INFO again."""
+        with caplog.at_level(logging.DEBUG, logger="api.middleware"):
+            client.get("/api/projects/0123456789abcdef0123456789abcdef/poster/42")
+
+        records = [r for r in caplog.records if r.name == "api.middleware"]
+        assert len(records) == 1
+        assert "/api/projects/{trip_id}/poster/{job_id}" in records[0].getMessage()
+        assert records[0].levelname == "DEBUG"
 
 
 class TestResponseCorrelation:

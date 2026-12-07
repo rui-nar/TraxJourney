@@ -89,7 +89,7 @@ def test_rate_limit_mid_batch_reschedules_remainder(db, monkeypatch):
     sleeps = []
     monkeypatch.setattr(activities_module.time, "sleep", lambda s: sleeps.append(s))
 
-    activities_module._enrich_activities_background([1, 2, 3, 4], 1, 1, "Trip")
+    activities_module._enrich_activities_background([1, 2, 3, 4], 1, 1)
 
     # Pass 1: activity 1 succeeds, activity 2 raises and stops the batch --
     # 3 and 4 are deferred, not attempted yet. Pass 2 (after the mocked
@@ -124,7 +124,7 @@ def test_low_quota_defers_before_calling_strava(db, monkeypatch):
 
     monkeypatch.setattr(activities_module.time, "sleep", _fake_sleep)
 
-    activities_module._enrich_activities_background([1, 2], 1, 1, "Trip")
+    activities_module._enrich_activities_background([1, 2], 1, 1)
 
     # Deferred whole (no Strava call) on the first pass, then both succeed
     # once the simulated reset raises the quota back up.

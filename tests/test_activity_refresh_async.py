@@ -49,6 +49,18 @@ _ELEV = [100.0, 120.0, 110.0]
 _STRAVA_ID = 9111
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _seed(engine):
     with Session(engine) as sess:
         u = UserInfo(display_name="A", email="a@e.com")
@@ -157,7 +169,7 @@ def test_trigger_returns_202_and_marks_pending(env, monkeypatch):
         lambda self, fn, *a, **kw: scheduled.append((fn, a)),
     )
 
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
 
     assert r.status_code == 202, r.text
     assert r.json()["refresh_status"] == "pending"
@@ -175,7 +187,7 @@ def test_trigger_rejects_when_strava_not_connected(env, monkeypatch):
     every refresh the activity's Strava connection cannot serve (#592)."""
     client, engine, _ = env
     _use_client(monkeypatch, None)
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 409
     assert "Strava not connected" in r.json()["detail"]
     # No job was scheduled, so nothing must be left pending.
@@ -190,7 +202,7 @@ def test_trigger_rejects_edited_activity_synchronously(env, monkeypatch):
         row.is_edited = True
         sess.add(row); sess.commit()
 
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 409
     assert "locally edited" in r.json()["detail"]
     assert _row(engine).refresh_status is None
@@ -212,7 +224,7 @@ def test_job_writes_resolved_and_fresh_data(env, monkeypatch):
 
     # TestClient runs background tasks before returning, so this exercises the
     # full trigger -> job path.
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 202, r.text
 
     row = _row(engine)
@@ -235,7 +247,7 @@ def test_job_writes_failed_when_strava_fetch_raises(env, monkeypatch):
     client, engine, _ = env
     _use_client(monkeypatch, _FakeClient(fail_activity=RuntimeError("502 upstream")))
 
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 202, r.text
 
     row = _row(engine)
@@ -253,7 +265,7 @@ def test_job_marks_failed_when_it_crashes_outside_the_fetch(env, monkeypatch):
         lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("db exploded")),
     )
 
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 202, r.text
 
     row = _row(engine)
@@ -267,7 +279,7 @@ def test_job_keeps_metadata_when_only_streams_fail(env, monkeypatch):
     fake = _FakeClient(raw=_raw(name="Fresh name"), fail_streams=True)
     _use_client(monkeypatch, fake)
 
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 202, r.text
 
     row = _row(engine)
@@ -281,7 +293,7 @@ def test_job_skips_streams_when_quota_is_nearly_spent(env, monkeypatch):
     fake = _FakeClient(raw=_raw(name="Fresh name"), remaining=1)
     _use_client(monkeypatch, fake)
 
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 202, r.text
 
     assert fake.streams_calls == 0
@@ -294,9 +306,10 @@ def test_job_on_missing_row_does_not_raise(env, monkeypatch):
     _, engine, uid = env
     _use_client(monkeypatch, _FakeClient())
     with Session(engine) as sess:
+        project_id = sess.exec(select(DBProject.id)).one()
         sess.delete(sess.get(DBActivity, 111)); sess.commit()
 
-    _refresh_activity_job(uid, uid, "Trip", 111)  # must not raise
+    _refresh_activity_job(uid, project_id, 111)  # must not raise
 
 
 # ── Contract with the client's poll ───────────────────────────────────────────
@@ -306,13 +319,13 @@ def test_refresh_state_is_visible_through_meta(env, monkeypatch):
     client, engine, _ = env
     _use_client(monkeypatch, _FakeClient(raw=_raw(name="Fresh name")))
 
-    before = client.get("/api/projects/Trip/meta").json()
+    before = client.get(f"/api/projects/{_trip_id('Trip')}/meta").json()
     act = next(a for a in before["activities"] if a["id"] == 111)
     assert act["refresh_status"] is None
 
-    client.post("/api/projects/Trip/activities/111/refresh")
+    client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
 
-    after = client.get("/api/projects/Trip/meta").json()
+    after = client.get(f"/api/projects/{_trip_id('Trip')}/meta").json()
     act = next(a for a in after["activities"] if a["id"] == 111)
     assert act["refresh_status"] == "resolved"
     assert act["refresh_error"] is None
@@ -342,7 +355,7 @@ def test_job_bumps_lock_version_on_success(env, monkeypatch):
     )
     _use_client(monkeypatch, fake)
 
-    r = client.post("/api/projects/Trip/activities/111/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/111/refresh")
     assert r.status_code == 202, r.text
 
     assert _row(engine).refresh_status == "resolved"
@@ -417,7 +430,7 @@ def team(monkeypatch):
             sess.add(DBProjectItem(project_id=project.id, position=0,
                                    item_type="activity", activity_id=row_id))
         sess.commit()
-        ids = {"owner": owner.id, "companion": companion.id}
+        ids = {"owner": owner.id, "companion": companion.id, "trip": trip.id}
 
     current = {"uid": ids["owner"]}
     app = FastAPI()
@@ -445,7 +458,7 @@ def test_owner_refreshes_a_companions_activity_with_the_companions_token(team):
     client, engine, ids, act_as, fake, tokens_used = team
     act_as("owner")
 
-    r = client.post("/api/projects/Trip/activities/222/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/222/refresh")
 
     assert r.status_code == 202, r.text
     assert tokens_used and set(tokens_used) == {ids["companion"]}
@@ -465,7 +478,7 @@ def test_a_refresh_writes_and_bumps_only_the_trip_that_asked(team):
     before_other = _lock_version(engine, "Other")
     before_trip = _lock_version(engine, "Trip")
 
-    assert client.post("/api/projects/Trip/activities/222/refresh").status_code == 202
+    assert client.post(f"/api/projects/{_trip_id('Trip')}/activities/222/refresh").status_code == 202
 
     assert _row(engine, 222).name == "Fresh name"
     other_copy = _row(engine, 333)
@@ -485,7 +498,7 @@ def test_refresh_after_the_importer_was_deleted_is_a_409(team):
         sess.add(row); sess.commit()
     act_as("owner")
 
-    r = client.post("/api/projects/Trip/activities/222/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/222/refresh")
 
     assert r.status_code == 409
     assert "no longer exists" in r.json()["detail"]
@@ -499,12 +512,11 @@ def test_refresh_after_the_importer_left_the_trip_is_a_409_with_no_strava_call(t
     them (review R1-5)."""
     client, engine, ids, act_as, fake, tokens_used = team
     act_as("companion" if how == "left" else "owner")
-    r = client.delete(f"/api/projects/Trip/members/{ids['companion']}",
-                      params={"owner": ids["owner"]} if how == "left" else None)
+    r = client.delete(f"/api/projects/{_trip_id('Trip')}/members/{ids['companion']}")
     assert r.status_code == 204, r.text
     act_as("owner")
 
-    r = client.post("/api/projects/Trip/activities/222/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/222/refresh")
 
     assert r.status_code == 409
     assert "no longer part of this trip" in r.json()["detail"]
@@ -523,7 +535,7 @@ def test_the_job_makes_no_strava_call_once_the_importer_has_left(team):
             sess.delete(member)
         sess.commit()
 
-    _refresh_activity_job(ids["companion"], ids["owner"], "Trip", 222)
+    _refresh_activity_job(ids["companion"], ids["trip"], 222)
 
     assert tokens_used == [] and fake.asked == []
     row = _row(engine, 222)
@@ -537,7 +549,7 @@ def test_an_old_picker_refreshes_by_strava_id(team):
     client, engine, _, act_as, fake, _ = team
     act_as("owner")
 
-    r = client.post(f"/api/projects/Trip/activities/{_COMPANION_STRAVA_ID}/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/{_COMPANION_STRAVA_ID}/refresh")
 
     assert r.status_code == 202, r.text
     assert fake.asked == [_COMPANION_STRAVA_ID, _COMPANION_STRAVA_ID]
@@ -552,7 +564,7 @@ def test_a_row_the_trip_does_not_hold_is_a_404(team):
     client, engine, _, act_as, fake, tokens_used = team
     act_as("owner")
 
-    r = client.post("/api/projects/Trip/activities/333/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/333/refresh")
 
     assert r.status_code == 404
     assert tokens_used == [] and fake.asked == []
@@ -567,7 +579,7 @@ def test_a_row_not_from_strava_is_a_409(team):
         sess.add(row); sess.commit()
     act_as("owner")
 
-    r = client.post("/api/projects/Trip/activities/222/refresh")
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/222/refresh")
 
     assert r.status_code == 409
     assert "did not come from Strava" in r.json()["detail"]

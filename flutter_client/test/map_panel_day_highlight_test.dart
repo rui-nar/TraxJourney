@@ -48,7 +48,7 @@ Map<String, dynamic> _geo() => {
 
 ProjectNotifier _notifier({required String selectedDay}) =>
     ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip')
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
       ..geoFacetWriter.replaceKeepingLod(_geo())
       ..itemsFacetWriter.setActivities([
         {'id': 1, 'start_date_local': '2026-06-01T08:00:00'},

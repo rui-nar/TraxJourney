@@ -18,10 +18,22 @@ import api.strava as strava_module
 import models.db as db_module
 from api.deps import get_current_user
 from api.router import app
-from models.billing import Subscription
+from models.billing import StoreSubscription
 from models.project_db import DBMemory, DBProject, DBProjectMember
 from models.user import StravaToken, UserInfo
 from src.billing.plans import TIER_1, TIER_3
+
+
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
 
 
 @pytest.fixture
@@ -67,14 +79,14 @@ def _seed_memory(engine, date, project_id=1):
 
 def _add_memory(client, date, project="Trip 1"):
     return client.post("/api/memories/", json={
-        "project_name": project, "date": date, "geo_mode": "custom",
+        "trip_id": _trip_id(project), "date": date, "geo_mode": "custom",
         "name": "A day", "lat": 1.0, "lon": 2.0,
     })
 
 
 def _add_journal(client, date, project="Trip 1"):
     return client.post("/api/journal/", json={
-        "project_name": project, "date": date, "geo_mode": "custom",
+        "trip_id": _trip_id(project), "date": date, "geo_mode": "custom",
         "description": "notes", "lat": 1.0, "lon": 2.0,
     })
 
@@ -162,7 +174,7 @@ class TestOtherDatedThings:
     def test_declaring_a_longer_trip_is_refused(self, env, monkeypatch):
         client, _ = env
         _enforcing(monkeypatch)
-        res = client.put("/api/projects/Trip 1", json={
+        res = client.put(f"/api/projects/{_trip_id('Trip 1')}", json={
             "trip_start": "2026-06-01", "trip_end": "2026-08-01",
         })
         assert res.status_code == 402
@@ -170,7 +182,7 @@ class TestOtherDatedThings:
     def test_declaring_a_trip_within_the_limit_is_fine(self, env, monkeypatch):
         client, _ = env
         _enforcing(monkeypatch)
-        res = client.put("/api/projects/Trip 1", json={
+        res = client.put(f"/api/projects/{_trip_id('Trip 1')}", json={
             "trip_start": "2026-06-01", "trip_end": "2026-06-10",
         })
         assert res.status_code == 200
@@ -182,7 +194,7 @@ class TestOtherDatedThings:
         _seed_memory(engine, "2026-06-01")
         _seed_memory(engine, "2026-12-01")
         _enforcing(monkeypatch)
-        res = client.put("/api/projects/Trip 1",
+        res = client.put(f"/api/projects/{_trip_id('Trip 1')}",
                          json={"trip_start": None, "trip_end": None})
         assert res.status_code == 200
 
@@ -198,7 +210,7 @@ class TestStravaImport:
         client, engine = env
         _enforcing(monkeypatch)
         _seed_memory(engine, "2026-06-01")
-        res = client.post("/api/projects/Trip 1/activities", json={
+        res = client.post(f"/api/projects/{_trip_id('Trip 1')}/activities", json={
             "activities": [_raw_strava_activity(1, "2026-07-01T10:00:00Z")],
         })
         assert res.status_code == 402
@@ -217,7 +229,7 @@ class TestStravaImport:
                 _raw_strava_activity(1, "2026-07-01T10:00:00Z"),
             ],
         )
-        res = client.post("/api/projects/Trip 1/strava/sync")
+        res = client.post(f"/api/projects/{_trip_id('Trip 1')}/strava/sync")
         assert res.status_code == 402
         assert res.json()["resource"] == "trip_days"
 
@@ -233,7 +245,7 @@ class TestStravaImport:
                 _raw_strava_activity(1, "2026-06-01T10:00:00Z"),
             ],
         )
-        res = client.post("/api/projects/Trip 1/strava/sync")
+        res = client.post(f"/api/projects/{_trip_id('Trip 1')}/strava/sync")
         assert res.status_code == 200
         assert res.json()["added"] == 1
 
@@ -262,8 +274,9 @@ class TestPlans:
         client, engine = env
         _enforcing(monkeypatch)
         with Session(engine) as sess:
-            sess.add(Subscription(user_info_id=1, plan=TIER_1, status="active",
-                                  current_period_end=9e9))
+            sess.add(StoreSubscription(user_info_id=1, store="stripe",
+                                       external_id="sub_1", plan=TIER_1,
+                                       status="active", current_period_end=9e9))
             sess.commit()
         _seed_memory(engine, "2026-06-01")
         assert _add_memory(client, "2026-08-01").status_code == 201
@@ -272,8 +285,9 @@ class TestPlans:
         client, engine = env
         _enforcing(monkeypatch)
         with Session(engine) as sess:
-            sess.add(Subscription(user_info_id=1, plan=TIER_3, status="active",
-                                  current_period_end=9e9))
+            sess.add(StoreSubscription(user_info_id=1, store="stripe",
+                                       external_id="sub_1", plan=TIER_3,
+                                       status="active", current_period_end=9e9))
             sess.commit()
         _seed_memory(engine, "2020-01-01")
         assert _add_memory(client, "2030-01-01").status_code == 201
@@ -306,15 +320,16 @@ class TestSharedTrips:
         with Session(engine) as sess:
             sess.add(DBProjectMember(project_id=1, user_info_id=2,
                                      role="editor", invited_by=1))
-            sess.add(Subscription(user_info_id=2, plan=TIER_3, status="active",
-                                  current_period_end=9e9))
+            sess.add(StoreSubscription(user_info_id=2, store="stripe",
+                                       external_id="sub_2", plan=TIER_3,
+                                       status="active", current_period_end=9e9))
             sess.commit()
         _seed_memory(engine, "2026-06-01")
         app.dependency_overrides[get_current_user] = lambda: {
             "sub": "2", "email": "mate@example.com"
         }
-        res = client.post("/api/memories/?owner=1", json={
-            "project_name": "Trip 1", "date": "2026-09-01",
+        res = client.post("/api/memories/", json={
+            "trip_id": _trip_id("Trip 1"), "date": "2026-09-01",
             "geo_mode": "custom", "name": "Late", "lat": 1.0, "lon": 2.0,
         })
         assert res.status_code == 402

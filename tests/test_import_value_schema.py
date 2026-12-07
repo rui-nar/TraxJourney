@@ -41,6 +41,18 @@ _INVALID = f"This file isn't a valid {APP_NAME} trip"
 _PHOTO = "00000000-0000-4000-8000-000000000462"
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """The real app, one signed-in user, an in-memory DB."""
@@ -312,7 +324,7 @@ def test_the_well_formed_trip_the_cases_start_from_imports(env):
     assert _count(engine, DBActivity) == 1
     assert _count(engine, DBMemory) == 1
     assert _count(engine, DBEncounter) == 1
-    r = client.get("/api/projects/Trip")
+    r = client.get(f"/api/projects/{_trip_id('Trip')}")
     assert r.status_code == 200, r.text
 
 
@@ -324,7 +336,7 @@ def test_a_bad_file_does_not_replace_the_trip(env):
     r = _import(client, bad, on_conflict="replace")
 
     assert r.status_code == 400, r.text
-    trip = client.get("/api/projects/Trip").json()
+    trip = client.get(f"/api/projects/{_trip_id('Trip')}").json()
     assert trip["items"][1]["memory"]["name"] == "Lake"
 
 

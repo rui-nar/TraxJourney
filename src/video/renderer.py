@@ -450,7 +450,7 @@ def _load_project(project_id: int, requester: int):
         row = sess.get(DBProject, project_id)
         if row is None:
             raise LookupError("the trip no longer exists")
-        project = ProjectRepo().get_project(sess, row.user_info_id, row.name,
+        project = ProjectRepo().get_project(sess, row.id,
                                             include_elevation=False,
                                             journal_user_id=requester)
     if project is None:

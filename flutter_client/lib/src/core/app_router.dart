@@ -63,10 +63,21 @@ String? initialLocationFor({required bool isWeb, required Uri base}) {
   return (path.isEmpty || path == '/') ? '/' : path;
 }
 
-/// Reads the `owner` query param (issue #106 — shared-project addressing)
-/// as an int, or null when absent/malformed (own project).
-int? _ownerParam(GoRouterState state) =>
-    int.tryParse(state.uri.queryParameters['owner'] ?? '');
+/// The screen routes that open one trip, by its `?trip=<trip_id>` (#681 D4).
+const _tripRoutes = {
+  '/app',
+  '/view',
+  '/strava-import',
+  '/polarsteps-import',
+  '/photo-upgrade',
+  '/stats',
+  '/project-settings',
+};
+
+/// Reads the `trip` query param: the trip id the screen opens (#681 D4).
+/// Empty when absent, which the screen's load answers with a 404.
+String _tripParam(GoRouterState state) =>
+    state.uri.queryParameters['trip'] ?? '';
 
 /// The auth-guard decision for [uri] given the current [auth] state: the
 /// location to redirect to, or null to stay. Extracted from buildRouter's
@@ -169,6 +180,16 @@ Future<String?> authRedirectTarget(
   // The admin route is admin-only (the server also enforces this with 403).
   if (loc == '/admin' && !(auth.user?.isAdmin ?? false)) return '/projects';
 
+  // A trip link from before trips had ids (`?project=<name>`, #681 D5): the
+  // name no longer finds a trip, and the server does not resolve one, so the
+  // trip list it is.
+  final query = uri.queryParameters;
+  if (_tripRoutes.contains(loc) &&
+      query.containsKey('project') &&
+      !query.containsKey('trip')) {
+    return ProjectsNotice.staleLink.location;
+  }
+
   return null;
 }
 
@@ -241,16 +262,14 @@ GoRouter buildRouter(BuildContext context) {
       ),
       GoRoute(
         path: '/projects',
-        builder: (context, state) => const ProjectsScreen(),
+        builder: (context, state) => ProjectsScreen(
+            notice: ProjectsNotice.parse(state.uri.queryParameters['notice'])),
       ),
       GoRoute(
         path: '/app',
         builder: (context, state) {
-          final projectName =
-              state.uri.queryParameters['project'] ?? '';
           return AppScreen(
-            projectName: projectName,
-            ownerId: _ownerParam(state),
+            tripId: _tripParam(state),
             initialLat: double.tryParse(state.uri.queryParameters['lat'] ?? ''),
             initialLng: double.tryParse(state.uri.queryParameters['lng'] ?? ''),
             initialZoom: double.tryParse(state.uri.queryParameters['zoom'] ?? ''),
@@ -260,11 +279,8 @@ GoRouter buildRouter(BuildContext context) {
       GoRoute(
         path: '/view',
         builder: (context, state) {
-          final projectName =
-              state.uri.queryParameters['project'] ?? '';
           return ViewScreen(
-            projectName: projectName,
-            ownerId: _ownerParam(state),
+            tripId: _tripParam(state),
             initialLat: double.tryParse(state.uri.queryParameters['lat'] ?? ''),
             initialLng: double.tryParse(state.uri.queryParameters['lng'] ?? ''),
             initialZoom: double.tryParse(state.uri.queryParameters['zoom'] ?? ''),
@@ -274,57 +290,43 @@ GoRouter buildRouter(BuildContext context) {
       GoRoute(
         path: '/strava-import',
         builder: (context, state) {
-          final projectName =
-              state.uri.queryParameters['project'] ?? '';
           return ChangeNotifierProvider(
             create: (_) => StravaImportNotifier(),
-            child: StravaImportScreen(
-                projectName: projectName, ownerId: _ownerParam(state)),
+            child: StravaImportScreen(tripId: _tripParam(state)),
           );
         },
       ),
       GoRoute(
         path: '/polarsteps-import',
         builder: (context, state) {
-          final projectName =
-              state.uri.queryParameters['project'] ?? '';
           return ChangeNotifierProvider(
             create: (_) => PolarstepsImportNotifier(),
-            child: PolarstepsImportScreen(
-                projectName: projectName, ownerId: _ownerParam(state)),
+            child: PolarstepsImportScreen(tripId: _tripParam(state)),
           );
         },
       ),
       GoRoute(
         path: '/photo-upgrade',
         builder: (context, state) {
-          final projectName =
-              state.uri.queryParameters['project'] ?? '';
           return ChangeNotifierProvider(
             create: (_) => AlbumUpgradeNotifier(),
-            child: AlbumUpgradeScreen(
-                projectName: projectName, ownerId: _ownerParam(state)),
+            child: AlbumUpgradeScreen(tripId: _tripParam(state)),
           );
         },
       ),
       GoRoute(
         path: '/stats',
         builder: (context, state) {
-          final projectName =
-              state.uri.queryParameters['project'] ?? '';
           // Tags/groups come from the ambient ProjectNotifier, not
           // GoRouterState.extra — extra isn't URL-encoded, so it's lost on a
           // forced reload (issue #76 follow-up). See ProjectStatsScreen.
-          return ProjectStatsScreen(
-              projectName: projectName, ownerId: _ownerParam(state));
+          return ProjectStatsScreen(tripId: _tripParam(state));
         },
       ),
       GoRoute(
         path: '/project-settings',
         builder: (context, state) {
-          final projectName = state.uri.queryParameters['project'] ?? '';
-          return ProjectSettingsScreen(
-              projectName: projectName, ownerId: _ownerParam(state));
+          return ProjectSettingsScreen(tripId: _tripParam(state));
         },
       ),
       GoRoute(

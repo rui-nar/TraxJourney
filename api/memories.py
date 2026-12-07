@@ -42,11 +42,10 @@ from sqlmodel import select
 from api.deps import get_current_user
 from api.members import public_name
 from api.project_access import (
-    OwnerParam,
     assert_project_access,
     journal_visible_row_positions,
     row_position_for_index,
-    resolve_project,
+    resolve_trip,
     translate_insert_after,
 )
 from api.photo_locks import photo_lock
@@ -213,7 +212,7 @@ def _owner_dir_id(sess, mem_row: DBMemory) -> str:
     all editors and viewers must resolve the same directory — keying on the
     caller would scatter one memory's photos across several users' dirs.
     ``sess.get`` hits the identity map, so this is free after
-    ``assert_project_access``/``resolve_project`` already loaded the project.
+    ``assert_project_access``/``resolve_trip`` already loaded the project.
     """
     return str(sess.get(DBProject, mem_row.project_id).user_info_id)
 
@@ -370,7 +369,7 @@ def _adopt_and_refresh(sess, user_id: str, mem_row: DBMemory, body: "MemoryBody"
 
 
 class MemoryBody(BaseModel):
-    project_name: str = Field(description="Project the memory belongs to")
+    trip_id: str = Field(description="trip_id of the trip the memory belongs to")
     date: str = Field(description="Date of the memory (YYYY-MM-DD)")
     geo_mode: str = Field("start_of_day", description="How to resolve coordinates: 'start_of_day', 'end_of_day', or 'custom'")
     name: Optional[str] = Field(None, description="Optional memory title")
@@ -387,12 +386,11 @@ class MemoryBody(BaseModel):
 def create_memory(
     body: MemoryBody,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Create a new memory in a project and insert it at the requested position."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        project_row = resolve_project(sess, user_info_id, body.project_name, owner, min_role="editor")
+        project_row = resolve_trip(sess, user_info_id, body.trip_id, min_role="editor")
         project_id = project_row.id
         owner_id = project_row.user_info_id
 

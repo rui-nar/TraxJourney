@@ -48,6 +48,11 @@
   </nav>
 </header>
 
+<!-- DRAFT, not yet approved by the owner (billing stores plan #581, Open
+     decision 1): the wording about purchases made in the App Store and Google
+     Play in section 7 is a proposal. Not legal advice. Review it, adjust it and
+     update the "Last updated" date before the release that ships in-app
+     purchase. -->
 <main>
 <h1>Terms of Service</h1>
 <p class="updated">Last updated: 14 September 2026</p>
@@ -120,8 +125,20 @@ return.</p>
     plan page in the app. Prices are shown in euros on the plan page and at
     checkout, and include VAT where applicable.</li>
   <li><strong>Billing.</strong> Paid plans are monthly subscriptions, paid in
-    advance through Stripe, and renew automatically each month until you
-    cancel.</li>
+    advance, and renew automatically each month until you cancel. On the web
+    you pay through Stripe. In the iOS app you pay through the Apple App Store,
+    and in the Android app through Google Play (see <em>Buying in the app</em>
+    below).</li>
+  <li><strong>Buying in the app.</strong> When you subscribe inside the iOS or
+    Android app, Apple or Google, not us, sells you the subscription and takes
+    the payment. Their terms apply to that purchase, and so do their refund and
+    withdrawal processes: ask Apple or Google for a refund, and cancel, change
+    or manage the subscription in the App Store or Google Play, where you
+    bought it. We cannot cancel or refund it for you. The withdrawal right and
+    refund described under <em>Refunds</em> below apply to subscriptions bought
+    on the web through Stripe. If you hold two paid subscriptions at once, you
+    get the better plan, the plan page shows where each of them is managed, and
+    each is billed by its own seller until you cancel it.</li>
   <li><strong>Changing plan.</strong> Moving to a higher plan applies straight
     away, and you pay the prorated difference for the rest of the current
     period. Moving to a lower plan takes effect at the end of the period you
@@ -151,8 +168,9 @@ return.</p>
     cancelling stops the next renewal and there is no refund for the period
     you have already paid for.</li>
   <li><strong>Failed payments.</strong> If a renewal fails, your plan stays
-    active while Stripe retries the payment. If the payment still does not go
-    through, the subscription ends and you move to the free plan.</li>
+    active while the seller (Stripe, Apple or Google) retries the payment. If
+    the payment still does not go through, the subscription ends and you move
+    to the free plan.</li>
   <li><strong>Going over a limit.</strong> Nothing you have already stored is
     deleted when you move to a plan with lower limits. You can keep viewing,
     editing and exporting it, but you cannot add more beyond the new limits
@@ -163,7 +181,12 @@ return.</p>
     immediately.</strong> If you are still within your subscription's
     withdrawal period (until the end of the 14th day after the day it started,
     UTC), the unused part of the current period is also refunded, as described
-    under Refunds. After it, nothing is refunded.</li>
+    under Refunds. After it, nothing is refunded. A subscription bought in the
+    App Store is not cancelled when you delete your account, because we cannot
+    cancel it: it keeps renewing until you cancel it in the App Store. A
+    subscription bought in Google Play is cancelled when you delete your
+    account, and the period you have paid for runs out. Do not restore it
+    afterwards.</li>
 </ul>
 
 <h2>8. Availability, backups and encryption</h2>

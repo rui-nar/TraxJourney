@@ -53,7 +53,7 @@ void main() {
       },
     );
 
-    await n.start(ref: const ProjectRef(name: 'Trip'), jobId: 4);
+    await n.start(ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), jobId: 4);
     expect(n.state, VideoCardState.rendering);
     await pumpEventQueue(times: 20);
     expect(n.state, VideoCardState.done);
@@ -77,7 +77,7 @@ void main() {
       final client = ApiClient(httpClient: MockClient((_) async =>
           _json(200, {'status': status, 'progress': 0.0})));
       final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
-      await n.start(ref: const ProjectRef(name: 'Trip'), jobId: 1);
+      await n.start(ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), jobId: 1);
       await pumpEventQueue(times: 10);
       expect(n.state, want);
       n.dispose();
@@ -86,89 +86,132 @@ void main() {
 
   test('resume picks a running job back up', () async {
     SharedPreferences.setMockInitialValues({
-      'video_job_pending': jsonEncode({'name': 'Trip', 'jobId': 9}),
+      'video_job_pending': jsonEncode({'id': 'Trip', 'name': 'Trip', 'jobId': 9}),
     });
     final client = ApiClient(httpClient: MockClient((_) async =>
         _json(200, {'status': 'running', 'progress': 0.25})));
     final n = VideoStatusNotifier(
         client: client, pollInterval: const Duration(hours: 1));
-    await n.resume(const ProjectRef(name: 'Trip'));
+    await n.resume(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
     expect(n.state, VideoCardState.rendering);
     expect(n.progress, 0.25);
     n.dispose();
   });
 
-  group('retarget (trip rename)', () {
-    test('a running job follows the rename: polls and resumes under the new '
-        'name', () async {
-      final paths = <String>[];
-      final client = ApiClient(httpClient: MockClient((req) async {
-        paths.add(req.url.path);
-        return _json(200, {'status': 'running', 'progress': 0.5});
-      }))
-        ..setToken('jwt');
-      final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
-
-      await n.start(ref: const ProjectRef(name: 'Trip'), jobId: 4);
-      await n.retarget(
-          const ProjectRef(name: 'Trip'), const ProjectRef(name: 'Alps'));
-      paths.clear();
-      await pumpEventQueue(times: 10);
-      expect(paths, isNotEmpty);
-      expect(paths.toSet(), {'/api/projects/Alps/video/4'});
-      n.dispose();
-
-      final prefs = await SharedPreferences.getInstance();
-      final saved =
-          jsonDecode(prefs.getString('video_job_pending')!) as Map<String, dynamic>;
-      expect(saved['name'], 'Alps');
-      expect(saved['jobId'], 4);
-      final resumed = VideoStatusNotifier(
-          client: client, pollInterval: const Duration(hours: 1));
-      await resumed.resume(const ProjectRef(name: 'Alps'));
-      expect(resumed.state, VideoCardState.rendering);
-      resumed.dispose();
-    });
-
-    test('a job of another trip is untouched', () async {
-      final paths = <String>[];
-      final client = ApiClient(httpClient: MockClient((req) async {
-        paths.add(req.url.path);
-        return _json(200, {'status': 'running', 'progress': 0.5});
-      }))
-        ..setToken('jwt');
-      final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
-
-      await n.start(ref: const ProjectRef(name: 'Other'), jobId: 5);
-      await n.retarget(
-          const ProjectRef(name: 'Trip'), const ProjectRef(name: 'Alps'));
-      paths.clear();
-      await pumpEventQueue(times: 10);
-      expect(paths.toSet(), {'/api/projects/Other/video/5'});
-      n.dispose();
-
-      final prefs = await SharedPreferences.getInstance();
-      final saved =
-          jsonDecode(prefs.getString('video_job_pending')!) as Map<String, dynamic>;
-      expect(saved['name'], 'Other');
-      expect(saved['jobId'], 5);
-    });
-
-    test('with no job, nothing happens', () async {
+  group('the stored job (issue #681)', () {
+    test('an id-less stored job is dropped, not resumed', () async {
+      SharedPreferences.setMockInitialValues({
+        'video_job_pending': jsonEncode({'name': 'Trip', 'role': 'owner', 'jobId': 9}),
+      });
       var calls = 0;
       final client = ApiClient(httpClient: MockClient((_) async {
         calls++;
-        return _json(200, {'status': 'running', 'progress': 0.5});
+        return _json(200, {'status': 'running', 'progress': 0.25});
       }));
-      final n = VideoStatusNotifier(client: client, pollInterval: Duration.zero);
+      final n = VideoStatusNotifier(
+          client: client, pollInterval: const Duration(hours: 1));
 
-      await n.retarget(
-          const ProjectRef(name: 'Trip'), const ProjectRef(name: 'Alps'));
-      await pumpEventQueue(times: 10);
+      await n.resume(const ProjectRef(id: 't1', name: 'Trip', role: 'owner'));
+
       expect(n.state, VideoCardState.hidden);
       expect(calls, 0);
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('video_job_pending'), isNull);
+      expect(prefs.containsKey('video_job_pending'), isFalse);
+      n.dispose();
+    });
+
+    test('a stored id resumes, whatever name the trip has now', () async {
+      SharedPreferences.setMockInitialValues({
+        'video_job_pending': jsonEncode(
+            {'id': 't1', 'name': 'Trip', 'role': 'owner', 'jobId': 9}),
+      });
+      final paths = <String>[];
+      final client = ApiClient(httpClient: MockClient((req) async {
+        paths.add(req.url.path);
+        return _json(200, {'status': 'running', 'progress': 0.25});
+      }));
+      final n = VideoStatusNotifier(
+          client: client, pollInterval: const Duration(hours: 1));
+
+      // Renamed since, and opened from a URL that carries the id only.
+      await n.resume(const ProjectRef.fromUrl('t1'));
+
+      expect(n.state, VideoCardState.rendering);
+      expect(paths, ['/api/projects/t1/video/9']);
+      n.dispose();
+    });
+
+    test('a resumed job downloads under the trip name, not ".mp4"', () async {
+      SharedPreferences.setMockInitialValues({
+        'video_job_pending': jsonEncode(
+            {'id': 't1', 'name': 'Trip', 'role': 'owner', 'jobId': 9}),
+      });
+      var statusCalls = 0;
+      final client = ApiClient(httpClient: MockClient((req) async {
+        if (req.url.path.endsWith('/download')) {
+          return http.Response.bytes([1], 200,
+              headers: {'content-type': 'video/mp4'});
+        }
+        // Running when resumed, done by the first poll.
+        statusCalls++;
+        return _json(200, {
+          'status': statusCalls == 1 ? 'running' : 'done',
+          'progress': statusCalls == 1 ? 0.25 : 1.0,
+        });
+      }))
+        ..setToken('jwt');
+      String? name;
+      final n = VideoStatusNotifier(
+          client: client,
+          pollInterval: Duration.zero,
+          save: (b, f) => name = f);
+
+      // Opened from a URL that carries the id only: the name is empty.
+      await n.resume(const ProjectRef.fromUrl('t1'));
+      await pumpEventQueue(times: 20);
+      expect(n.state, VideoCardState.done);
+      await n.download();
+
+      expect(name, 'Trip.mp4');
+      n.dispose();
+    });
+
+    test("another trip's stored job is left alone", () async {
+      final stored = jsonEncode(
+          {'id': 't2', 'name': 'Trip', 'role': 'owner', 'jobId': 9});
+      SharedPreferences.setMockInitialValues({'video_job_pending': stored});
+      var calls = 0;
+      final client = ApiClient(httpClient: MockClient((_) async {
+        calls++;
+        return _json(200, {'status': 'running', 'progress': 0.25});
+      }));
+      final n = VideoStatusNotifier(
+          client: client, pollInterval: const Duration(hours: 1));
+
+      // Same name, another trip.
+      await n.resume(const ProjectRef(id: 't1', name: 'Trip', role: 'owner'));
+
+      expect(n.state, VideoCardState.hidden);
+      expect(calls, 0);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('video_job_pending'), stored);
+      n.dispose();
+    });
+
+    test('a started job is stored with its trip id', () async {
+      final client = ApiClient(httpClient: MockClient((_) async =>
+          _json(200, {'status': 'running', 'progress': 0.5})));
+      final n = VideoStatusNotifier(
+          client: client, pollInterval: const Duration(hours: 1));
+
+      await n.start(
+          ref: const ProjectRef(id: 't1', name: 'Trip', role: 'owner'), jobId: 4);
+
+      final prefs = await SharedPreferences.getInstance();
+      final saved = jsonDecode(prefs.getString('video_job_pending')!)
+          as Map<String, dynamic>;
+      expect(saved['id'], 't1');
+      expect(saved['jobId'], 4);
       n.dispose();
     });
   });

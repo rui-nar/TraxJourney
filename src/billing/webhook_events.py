@@ -73,10 +73,13 @@ class SubscriptionUpdate:
 
 @dataclass(frozen=True)
 class ScheduleUpdate:
-    """A tier change agreed now and applied later.
+    """A tier change agreed now and applied later, as one event shows it.
 
     ``plan`` is empty when the schedule no longer implies one — it was released,
-    cancelled, or has finished running — which clears whatever was pending.
+    cancelled, or has finished running. The webhook does not store it: events
+    arrive late and out of order, so an event is only the signal to read the
+    subscription's current schedule from Stripe (U1R3). ``subscription_id`` is
+    what it is read for.
     """
 
     event_id: str
@@ -314,7 +317,10 @@ def schedule_update_from_event(
         event_id=str(event.get("id") or ""),
         event_at=_as_float(event.get("created")),
         customer_id=_customer_id(obj),
-        subscription_id=_subscription_id(obj),
+        # A released schedule no longer names its subscription in
+        # ``subscription`` (null); Stripe moves it to ``released_subscription``.
+        subscription_id=(_subscription_id(obj)
+                         or str(obj.get("released_subscription") or "")),
         plan=plan,
         effective_at=_as_float(phase.get("start_date")) if phase else 0.0,
     )

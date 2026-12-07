@@ -487,14 +487,14 @@ def test_cli_prints_a_stored_trip(monkeypatch, capsys):
             sess.add(DBProjectItem(project_id=project.id, position=pos,
                                    item_type="activity", activity_id=aid))
         sess.commit()
-        uid = owner.id
+        trip_id = project.public_id
 
-    assert main(["--project", "Trip", "--owner", str(uid), "--length", "30"]) == 0
+    assert main(["--trip-id", trip_id, "--length", "30"]) == 0
     out = capsys.readouterr().out
     # The two walks of 1 June merge into one clip.
     assert "2 clips (max 16) from 3 legs" in out
     assert "Walk 11" in out and "Walk 13" in out
-    assert main(["--project", "Nope", "--owner", str(uid)]) == 1
+    assert main(["--trip-id", "nope"]) == 1
 
 
 def test_pure_modules_import_no_framework():

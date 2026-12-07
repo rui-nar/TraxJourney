@@ -22,6 +22,18 @@ from models.user import UserInfo
 from src.utils.rate_limit import reset_rate_limits
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 class _FakeEmailService:
     def __init__(self):
         self.sent = []
@@ -108,7 +120,7 @@ def env(monkeypatch):
 
 
 def _invite(client, email="friend@e.com", role="editor"):
-    return client.post("/api/projects/Trip/members/invite",
+    return client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                        json={"role": role, "email": email})
 
 
@@ -142,9 +154,9 @@ class TestCreate:
         """Otherwise an unconfirmed address can mail strangers from our domain."""
         client, _, ids, act_as = env
         act_as("unverified_owner")
-        # Non-owner members address the trip via ?owner= (issue #106).
+        # Non-owner members address the trip by its trip_id (issues #106, #681).
         r = client.post(
-            f"/api/projects/Trip/members/invite?owner={ids['owner']}",
+            f"/api/projects/{_trip_id('Trip')}/members/invite",
             json={"role": "editor", "email": "friend@e.com"})
         assert r.status_code == 403
         assert fake_email.sent == []
@@ -152,7 +164,7 @@ class TestCreate:
     def test_no_email_still_returns_the_shared_link(self, env, fake_email):
         """The copy-a-link flow is untouched by all of this."""
         client, engine, _, _ = env
-        r = client.post("/api/projects/Trip/members/invite", json={"role": "editor"})
+        r = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite", json={"role": "editor"})
         assert r.status_code == 200
         assert r.json()["token"]
         with Session(engine) as sess:
@@ -206,7 +218,7 @@ class TestOwnerList:
     def test_lists_pending(self, env, fake_email):
         client, _, _, _ = env
         _invite(client)
-        rows = client.get("/api/projects/Trip/members/pending").json()["invites"]
+        rows = client.get(f"/api/projects/{_trip_id('Trip')}/members/pending").json()["invites"]
         assert [r["email"] for r in rows] == ["friend@e.com"]
 
     def test_accepted_invites_drop_off_the_list(self, env, fake_email):
@@ -217,14 +229,14 @@ class TestOwnerList:
         act_as("friend")
         client.post(f"/api/invites/{token}/accept")
         act_as("owner")
-        assert client.get("/api/projects/Trip/members/pending").json()["invites"] == []
+        assert client.get(f"/api/projects/{_trip_id('Trip')}/members/pending").json()["invites"] == []
 
     def test_viewer_cannot_list(self, env, fake_email):
         client, _, ids, act_as = env
         _invite(client)
         act_as("stranger")  # a viewer on this project
         assert client.get(
-            f"/api/projects/Trip/members/pending?owner={ids['owner']}"
+            f"/api/projects/{_trip_id('Trip')}/members/pending"
         ).status_code == 403
 
 
@@ -237,7 +249,7 @@ class TestRevoke:
             invite_id, token = row.id, row.token
 
         assert client.delete(
-            f"/api/projects/Trip/members/pending/{invite_id}").status_code == 204
+            f"/api/projects/{_trip_id('Trip')}/members/pending/{invite_id}").status_code == 204
 
         act_as("friend")
         assert client.post(f"/api/invites/{token}/accept").status_code == 404
@@ -252,14 +264,14 @@ class TestRevoke:
                               .where(DBProjectPendingInvite.email == "a@e.com")).one()
             first_id = first.id
 
-        client.delete(f"/api/projects/Trip/members/pending/{first_id}")
-        rows = client.get("/api/projects/Trip/members/pending").json()["invites"]
+        client.delete(f"/api/projects/{_trip_id('Trip')}/members/pending/{first_id}")
+        rows = client.get(f"/api/projects/{_trip_id('Trip')}/members/pending").json()["invites"]
         assert [r["email"] for r in rows] == ["b@e.com"]
 
     def test_unknown_id_is_404(self, env):
         client, _, _, _ = env
         assert client.delete(
-            "/api/projects/Trip/members/pending/9999").status_code == 404
+            f"/api/projects/{_trip_id('Trip')}/members/pending/9999").status_code == 404
 
     def test_viewer_cannot_revoke(self, env, fake_email):
         client, engine, ids, act_as = env
@@ -268,8 +280,8 @@ class TestRevoke:
             invite_id = sess.exec(select(DBProjectPendingInvite)).one().id
         act_as("stranger")
         assert client.delete(
-            f"/api/projects/Trip/members/pending/{invite_id}"
-            f"?owner={ids['owner']}").status_code == 403
+            f"/api/projects/{_trip_id('Trip')}/members/pending/{invite_id}"
+        ).status_code == 403
 
 
 # ── Recipient side ───────────────────────────────────────────────────────────
@@ -434,7 +446,7 @@ class TestDecline:
         """It has no per-person state, and deleting it would revoke everyone's
         access on behalf of an owner who never asked."""
         client, _, _, act_as = env
-        token = client.post("/api/projects/Trip/members/invite",
+        token = client.post(f"/api/projects/{_trip_id('Trip')}/members/invite",
                             json={"role": "editor"}).json()["token"]
         act_as("friend")
         assert client.delete(f"/api/invites/{token}").status_code == 409

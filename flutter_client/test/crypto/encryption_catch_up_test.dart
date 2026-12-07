@@ -33,8 +33,8 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ownTrip = ProjectRef(name: 'Trip');
-const _companionTrip = ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
+const _ownTrip = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
+const _companionTrip = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor');
 
 const _polyline = '_p~iF~ps|U_ulLnnqC_mqNvxq`@';
 const _fullProfile = '{"distances_km":[0.0,1.0,2.0,3.0],"elevations_m":[10.0,20.0,30.0,40.0]}';
@@ -205,7 +205,7 @@ class _Server {
         if (refused.contains(id)) return http.Response('{"detail":"Activity not found"}', 404);
         final refusal = _cas(body.remove('lock_version'));
         if (refusal != null) return refusal;
-        expect(body.remove('project'), 'Trip');
+        expect(body.remove('trip_id'), 'Trip');
         activities[id]!.addAll(body);
         return _json({'id': id, 'lock_version': lockVersion});
       }
@@ -320,7 +320,9 @@ void main() {
     // write named its trip; the activity was read from /track, not /meta.
     final versions = [for (final w in _server.writes) jsonDecode(w.body)['lock_version']];
     expect(versions, [10, 11, 12]);
-    expect(jsonDecode(_server.writes.first.body)['project'], 'Trip');
+    expect(jsonDecode(_server.writes.first.body)['trip_id'], 'Trip');
+    expect((jsonDecode(_server.writes.first.body) as Map).containsKey('project'),
+        isFalse);
     expect(_server.trackGets, ['/api/projects/Trip/activities/-5/track']);
   });
 

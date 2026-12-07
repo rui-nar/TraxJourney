@@ -41,7 +41,7 @@ void main() {
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
       final members =
-          await svc.listMembers(const ProjectRef(name: 'My Trip'));
+          await svc.listMembers(const ProjectRef(id: 'My Trip', name: 'My Trip', role: 'owner'));
 
       expect(path, '/api/projects/My%20Trip/members?');
       expect(members, hasLength(2));
@@ -52,7 +52,7 @@ void main() {
       expect(members.last.avatarUrl, 'http://x/a.png');
     });
 
-    test('listMembers appends ?owner= for a shared ref', () async {
+    test('listMembers addresses a shared trip by its id alone (#681)', () async {
       Uri? url;
       final mock = MockClient((req) async {
         url = req.url;
@@ -61,10 +61,10 @@ void main() {
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
       await svc.listMembers(
-          const ProjectRef(name: 'Trip', ownerId: 3, role: 'editor'));
+          const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 3, role: 'editor'));
 
       expect(url!.path, '/api/projects/Trip/members');
-      expect(url!.queryParameters['owner'], '3');
+      expect(url!.queryParameters.containsKey('owner'), isFalse);
     });
 
     test('createInvite POSTs the requested role and returns the granted one',
@@ -77,7 +77,7 @@ void main() {
       });
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
-      final created = await svc.createInvite(const ProjectRef(name: 'Trip'),
+      final created = await svc.createInvite(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
           role: 'viewer');
 
       expect(created.token, 'tok123');
@@ -96,7 +96,7 @@ void main() {
       });
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
-      await svc.createInvite(const ProjectRef(name: 'Trip'));
+      await svc.createInvite(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
       expect(jsonDecode(seen!.body), {'role': 'editor'});
     });
@@ -111,7 +111,7 @@ void main() {
       });
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
-      await svc.createInvite(const ProjectRef(name: 'Trip'),
+      await svc.createInvite(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
           email: 'friend@example.com');
 
       expect(jsonDecode(seen!.body),
@@ -125,7 +125,7 @@ void main() {
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
       expect(
-        () => svc.createInvite(const ProjectRef(name: 'Trip')),
+        () => svc.createInvite(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')),
         throwsA(isA<ApiException>()
             .having((e) => e.statusCode, 'statusCode', 409)
             .having((e) => e.body, 'body', contains('not available'))),
@@ -140,7 +140,7 @@ void main() {
       });
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
-      await svc.revokeInvite(const ProjectRef(name: 'Trip'));
+      await svc.revokeInvite(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
       expect(seen!.method, 'DELETE');
       expect(seen!.url.path, '/api/projects/Trip/members/invite');
@@ -154,7 +154,7 @@ void main() {
       });
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
-      await svc.removeMember(const ProjectRef(name: 'Trip'), 7);
+      await svc.removeMember(const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'), 7);
 
       expect(seen!.method, 'DELETE');
       expect(seen!.url.path, '/api/projects/Trip/members/7');
@@ -200,7 +200,7 @@ void main() {
       http.Request? seen;
       final mock = MockClient((req) async {
         seen = req;
-        return http.Response(jsonEncode({'name': 'Alps', 'owner_id': 3}), 200);
+        return http.Response(jsonEncode({'trip_id': 'Alps', 'name': 'Alps', 'owner_id': 3}), 200);
       });
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
@@ -208,19 +208,19 @@ void main() {
 
       expect(seen!.method, 'POST');
       expect(seen!.url.path, '/api/invites/tok123/accept');
-      expect(ref, const ProjectRef(name: 'Alps', ownerId: 3, role: 'editor'));
+      expect(ref, const ProjectRef(id: 'Alps', name: 'Alps', ownerId: 3, role: 'editor'));
       expect(ref.canEditContent, isTrue);
     });
 
     test('acceptInvite carries the role passed by the caller (issue #109) — '
         'the accept response itself has no role field', () async {
       final mock = MockClient((req) async =>
-          http.Response(jsonEncode({'name': 'Alps', 'owner_id': 3}), 200));
+          http.Response(jsonEncode({'trip_id': 'Alps', 'name': 'Alps', 'owner_id': 3}), 200));
       final svc = MembersService(ApiClient(baseUrl: '', httpClient: mock));
 
       final ref = await svc.acceptInvite('tok123', role: 'viewer');
 
-      expect(ref, const ProjectRef(name: 'Alps', ownerId: 3, role: 'viewer'));
+      expect(ref, const ProjectRef(id: 'Alps', name: 'Alps', ownerId: 3, role: 'viewer'));
       expect(ref.isViewer, isTrue);
     });
 

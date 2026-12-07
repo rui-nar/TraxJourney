@@ -41,6 +41,18 @@ _LINE_BEFORE = [(60.0, 24.0), (61.0, 25.0)]
 _LINE_AFTER = [(10.0, 4.0), (11.0, 5.0)]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch):
     engine = create_engine(
@@ -78,17 +90,17 @@ def env(monkeypatch):
     app = FastAPI()
     app.dependency_overrides[get_current_user] = lambda: {"sub": str(uid), "email": "a@b.c"}
     app.include_router(geo_router)
-    yield TestClient(app), uid, engine
+    yield TestClient(app), pid, engine
 
 
-def _mutate(engine, uid: int, line) -> None:
+def _mutate(engine, pid: int, line) -> None:
     """Commit a new track geometry and bust the cache, as every mutation route does."""
     with Session(engine) as sess:
         act = sess.exec(select(DBActivity).where(DBActivity.id == 111)).first()
         act.summary_polyline = polyline_lib.encode(line)
         sess.add(act)
         sess.commit()
-    bust_geo_cache(uid, "Trip")
+    bust_geo_cache(pid)
 
 
 def _first_coords(resp) -> list:
@@ -97,8 +109,8 @@ def _first_coords(resp) -> list:
     return feats[0]["geometry"]["coordinates"]
 
 
-def _keys_for(uid: int) -> list:
-    return [k for k in _geo_cache if k[0] == uid and k[1] == "Trip"]
+def _keys_for(pid: int) -> list:
+    return [k for k in _geo_cache if k[0] == pid]
 
 
 def test_read_racing_a_mutation_does_not_refill_the_cache(env, monkeypatch):
@@ -109,59 +121,59 @@ def test_read_racing_a_mutation_does_not_refill_the_cache(env, monkeypatch):
     pre-mutation bytes land in the cache and every later load is a HIT serving
     the old geometry.
     """
-    client, uid, engine = env
+    client, pid, engine = env
     orig_gzip = geo_mod._gzip_geo
 
     def _mutate_then_gzip(features):
         monkeypatch.setattr(geo_mod, "_gzip_geo", orig_gzip)  # only interleave once
-        _mutate(engine, uid, _LINE_AFTER)
+        _mutate(engine, pid, _LINE_AFTER)
         return orig_gzip(features)
 
     monkeypatch.setattr(geo_mod, "_gzip_geo", _mutate_then_gzip)
 
-    resp = client.get("/api/geo/project?name=Trip")
+    resp = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}")
     assert resp.status_code == 200
     # The response itself is fine — it is as fresh as the read that produced it.
     assert _first_coords(resp)[0] == pytest.approx([_LINE_BEFORE[0][1], _LINE_BEFORE[0][0]])
     # …but nothing may be left behind, since it is already superseded.
-    assert _keys_for(uid) == []
+    assert _keys_for(pid) == []
 
     # The next load recomputes and sees the post-mutation geometry.
-    nxt = client.get("/api/geo/project?name=Trip")
+    nxt = client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}")
     assert nxt.headers["x-cache"] == "MISS"
     assert _first_coords(nxt)[0] == pytest.approx([_LINE_AFTER[0][1], _LINE_AFTER[0][0]])
 
 
 def test_warm_racing_a_mutation_does_not_refill_the_cache(env, monkeypatch):
     """``warm_geo_cache`` has the same read-then-write shape and the same guard."""
-    client, uid, engine = env
+    client, pid, engine = env
     orig_gzip = geo_mod._gzip_geo
 
     def _mutate_then_gzip(features):
         monkeypatch.setattr(geo_mod, "_gzip_geo", orig_gzip)
-        _mutate(engine, uid, _LINE_AFTER)
+        _mutate(engine, pid, _LINE_AFTER)
         return orig_gzip(features)
 
     monkeypatch.setattr(geo_mod, "_gzip_geo", _mutate_then_gzip)
 
-    warm_geo_cache(uid, "Trip")
-    assert _keys_for(uid) == []
+    warm_geo_cache(pid)
+    assert _keys_for(pid) == []
 
 
 def test_warm_after_the_bust_still_caches(env):
     """The guard must not break the normal path: warming after a bust still caches."""
-    client, uid, engine = env
-    _mutate(engine, uid, _LINE_AFTER)
-    warm_geo_cache(uid, "Trip")
-    assert (uid, "Trip", True) in _geo_cache
-    assert (uid, "Trip", False) in _geo_cache
-    assert client.get("/api/geo/project?name=Trip").headers["x-cache"] == "HIT"
+    client, pid, engine = env
+    _mutate(engine, pid, _LINE_AFTER)
+    warm_geo_cache(pid)
+    assert (pid, True) in _geo_cache
+    assert (pid, False) in _geo_cache
+    assert client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}").headers["x-cache"] == "HIT"
 
 
 def test_mutation_busts_the_low_res_cache_entry_too(env):
     """A project edit must not leave stale low-res geo behind.
 
-    ``bust_geo_cache`` pops every key sharing (uid, name) regardless of the
+    ``bust_geo_cache`` pops every key sharing the project id regardless of the
     variant slot, so this only needs the low-res endpoint to actually key into
     ``_geo_cache`` — this is the regression the low-res cache addition could
     have introduced (serving stale geo after an edit) if it used its own cache
@@ -171,14 +183,14 @@ def test_mutation_busts_the_low_res_cache_entry_too(env):
     (that's the whole point of the endpoint), so the mutation here has to move
     those columns rather than the shared ``_mutate`` helper's polyline.
     """
-    client, uid, engine = env
+    client, pid, engine = env
 
-    first = client.get("/api/geo/project/low-res?name=Trip")
+    first = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}")
     assert first.headers["x-cache"] == "MISS"
     before = _first_coords(first)
     assert before[0] == pytest.approx([_LINE_BEFORE[0][1], _LINE_BEFORE[0][0]])
 
-    warm = client.get("/api/geo/project/low-res?name=Trip")
+    warm = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}")
     assert warm.headers["x-cache"] == "HIT"
 
     with Session(engine) as sess:
@@ -187,25 +199,25 @@ def test_mutation_busts_the_low_res_cache_entry_too(env):
         act.end_latlng_json = json.dumps(list(_LINE_AFTER[-1]))
         sess.add(act)
         sess.commit()
-    bust_geo_cache(uid, "Trip")
+    bust_geo_cache(pid)
 
-    after = client.get("/api/geo/project/low-res?name=Trip")
+    after = client.get(f"/api/geo/project/low-res?trip_id={_trip_id('Trip')}")
     assert after.headers["x-cache"] == "MISS", "stale low-res geo served after an edit"
     assert _first_coords(after)[0] == pytest.approx([_LINE_AFTER[0][1], _LINE_AFTER[0][0]])
 
 
 def test_entry_expires_after_the_ttl(env, monkeypatch):
     """A HIT turns back into a MISS once the entry outlives ``_GEO_CACHE_TTL_S``."""
-    client, uid, _engine = env
+    client, pid, _engine = env
     clock = {"now": 1_000.0}
     monkeypatch.setattr(geo_mod, "monotonic", lambda: clock["now"])
 
-    assert client.get("/api/geo/project?name=Trip").headers["x-cache"] == "MISS"
+    assert client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}").headers["x-cache"] == "MISS"
     clock["now"] += geo_mod._GEO_CACHE_TTL_S - 1
-    assert client.get("/api/geo/project?name=Trip").headers["x-cache"] == "HIT"
+    assert client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}").headers["x-cache"] == "HIT"
 
     clock["now"] += 2  # now past the deadline
-    assert geo_mod._geo_cache_get((uid, "Trip", False)) is None
+    assert geo_mod._geo_cache_get((pid, False)) is None
     # Expiry evicts rather than leaving a dead entry behind for every read to skip.
-    assert _keys_for(uid) == []
-    assert client.get("/api/geo/project?name=Trip").headers["x-cache"] == "MISS"
+    assert _keys_for(pid) == []
+    assert client.get(f"/api/geo/project?trip_id={_trip_id('Trip')}").headers["x-cache"] == "MISS"

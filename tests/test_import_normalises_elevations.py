@@ -34,6 +34,18 @@ _DISTS = [0.0, 0.5, 1.0, 1.5, 2.0]
 _CLEAN = [800.0, 810.0, 820.0, 830.0, 840.0]
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _trip(**activity) -> dict:
     doc = copy.deepcopy(_TRIP)
     doc["activities"][0].update(activity)
@@ -120,7 +132,7 @@ def test_the_repaired_trip_opens_and_exports_again(env):
                 total_elevation_gain=_INF, elev_high=65535.0, elapsed_time=10 ** 12)
     assert _import(client, _bytes(doc)).status_code == 201
 
-    exported = client.get("/api/projects/Trip/export-traxj")
+    exported = client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj")
     assert exported.status_code == 200, exported.text
 
     def _refuse(token):
@@ -165,7 +177,7 @@ def test_a_trip_stored_before_the_repair_exports_to_a_file_that_imports(env):
         row.elevation_profile_json = json.dumps(_profile([800.0, 810.0, 65535.0, 830.0, 840.0]))
         sess.add(row)
         sess.commit()
-    exported = client.get("/api/projects/Trip/export-traxj")
+    exported = client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj")
     assert b"65535" in exported.content
 
     r = client.post("/api/projects/import", files={
@@ -216,7 +228,7 @@ def test_splitting_a_gpx_upload_keeps_the_source_on_the_tail(app):  # noqa: F811
     client, engine = app
     activity_id = _upload_gpx(client, [100.0, 110.0, 120.0, 130.0, 125.0, 118.0])
 
-    r = client.post(f"/api/projects/Trip/activities/{activity_id}/split",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/{activity_id}/split",
                     json={"split_index": 2})
 
     assert r.status_code == 200, r.text
@@ -297,7 +309,7 @@ def test_a_trip_holding_a_legacy_day_exports_to_a_file_that_imports(env):
         row.day_meta_json = json.dumps({"2024-05-01": {"journal": 5, "tags": "old"}})
         sess.add(row)
         sess.commit()
-    exported = client.get("/api/projects/Trip/export-traxj")
+    exported = client.get(f"/api/projects/{_trip_id('Trip')}/export-traxj")
 
     r = client.post("/api/projects/import", files={
         "file": (f"Again{ProjectIO.EXTENSION}", exported.content, "application/json")})

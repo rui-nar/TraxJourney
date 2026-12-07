@@ -29,7 +29,11 @@ const _allowedMaterial = <String, String>{
   'google_sign_in': 'import only, no theme-dependent widgets',
   'google_sign_in_web': 'vendored (third_party/google_sign_in_web); import '
       'only, no theme-dependent widgets',
-  'leak_tracker_flutter_testing': 'test-only dependency, never rendered in '
+  'in_app_purchase_android': 'import only, in Play Billing data wrappers; no '
+      'widgets',
+  'in_app_purchase_storekit': 'import only, in the StoreKit payment queue '
+      'wrapper; no widgets',
+  'leak_tracker_flutter_testing':'test-only dependency, never rendered in '
       'the app',
   'nested': 'import only, nothing theme-dependent rendered',
   'sign_in_with_apple': 'import only; the button is a CupertinoButton '

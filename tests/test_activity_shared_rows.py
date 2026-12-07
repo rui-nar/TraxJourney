@@ -31,6 +31,18 @@ from models.project_db import DBActivity, DBProject, DBProjectItem, DBProjectMem
 from models.user import UserInfo
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _env(seed: int) -> str:
     """An envelope as ``EncryptedField.encode`` writes one (see
     test_activity_encrypted_edit.py)."""
@@ -135,16 +147,16 @@ def _put_fields(env, aid):
 
 def _put_fields_cas(env, aid):
     return env["client"].put(f"/api/activities/{aid}",
-                             json={"name": _env(9), "project": "Trip", "lock_version": 7})
+                             json={"name": _env(9), "trip_id": _trip_id("Trip"), "lock_version": 7})
 
 
 def _put_track(env, aid):
-    return env["client"].put(f"/api/projects/Trip/activities/{aid}/track/encrypted",
+    return env["client"].put(f"/api/projects/{_trip_id('Trip')}/activities/{aid}/track/encrypted",
                              json={**_piece(20), "lock_version": 7})
 
 
 def _post_split(env, aid):
-    return env["client"].post(f"/api/projects/Trip/activities/{aid}/split/encrypted",
+    return env["client"].post(f"/api/projects/{_trip_id('Trip')}/activities/{aid}/split/encrypted",
                               json={"head": _piece(30), "tail": _piece(40),
                                     "tail_name": _env(50), "lock_version": 7})
 
@@ -181,7 +193,7 @@ def test_an_envelope_on_a_plaintext_row_is_taken_and_the_other_copy_stays_plaint
 def test_the_owner_may_write_plaintext_back_to_an_enveloped_row(env):
     resp = env["client"].put("/api/activities/111", json={
         "name": "Morning ride", "start_latlng_json": "[43.6, 1.44]",
-        "project": "Trip", "lock_version": 7,
+        "trip_id": _trip_id("Trip"), "lock_version": 7,
     })
     assert resp.status_code == 200
     assert resp.json()["lock_version"] == 8
@@ -231,7 +243,7 @@ def test_the_trip_routes_take_an_envelope_from_an_editor_member(env, path, metho
             {"head": _piece(30), "tail": _piece(40), "tail_name": _env(50),
              "lock_version": 7})
 
-    url = f"/api/projects/Trip/activities/111/{path}?owner={env['ids']['owner']}"
+    url = f"/api/projects/{_trip_id('Trip')}/activities/111/{path}"
     resp = getattr(env["client"], method)(url, json=body)
 
     assert resp.status_code == 200, resp.text
@@ -242,7 +254,7 @@ def test_the_trip_routes_take_an_envelope_from_an_editor_member(env, path, metho
 def _build(env, builder, name="Trip", who="owner"):
     with Session(env["engine"]) as sess:
         row = sess.exec(select(DBProject).where(DBProject.name == name)).first()
-        return builder(sess, row, name, env["ids"][who])
+        return builder(sess, row, env["ids"][who])
 
 
 @pytest.mark.parametrize("builder", [build_meta_payload, build_details_payload],
@@ -267,9 +279,15 @@ def test_the_light_path_loads_the_activities_in_one_statement(env):
     assert len([s for s in seen if "FROM activity" in s]) == 1
 
 
+def _trip_pk(sess, owner: int, name: str) -> int:
+    """The row id of *owner*'s trip *name*: the repo addresses trips by id (#681)."""
+    return sess.exec(select(DBProject.id).where(
+        DBProject.user_info_id == owner, DBProject.name == name)).one()
+
+
 def test_a_traxj_export_carries_no_shared_with_others(env):
     with Session(env["engine"]) as sess:
-        project = _repo.get_project(sess, env["ids"]["owner"], "Trip")
+        project = _repo.get_project(sess, _trip_pk(sess, env["ids"]["owner"], "Trip"))
     assert {a.shared_with_others for a in project.activities} == {None}
     doc = _traxj_document(project)
     assert doc["activities"]

@@ -43,6 +43,8 @@ from api.admin import router as admin_router
 from api.auth import router as auth_router
 from api.backup import router as backup_router
 from api.billing import router as billing_router
+from api.billing_app_store import router as billing_app_store_router
+from api.billing_play import router as billing_play_router
 from api.deps import jwt_secret
 from api.encounters import router as encounters_router
 from api.encryption import router as encryption_router
@@ -243,7 +245,7 @@ async def lifespan(_app: FastAPI):
                        hour=4, minute=10, id="rail_data_refresh",
                        replace_existing=True)
     # And the segments no job owes at all: a resolve that marked its job done
-    # without writing a verdict (a project renamed mid-resolve), or a job row
+    # without writing a verdict (a project renamed mid-resolve, before #681), or a job row
     # that was never created after the segment was flipped to pending. Neither
     # is reachable by sweep_orphaned_jobs, which asks whether a *job* is owed
     # and only at startup; this asks whether a *segment* is waiting for
@@ -305,6 +307,8 @@ app.include_router(admin_router)
 app.include_router(auth_router)
 app.include_router(backup_router)
 app.include_router(billing_router)
+app.include_router(billing_app_store_router)
+app.include_router(billing_play_router)
 app.include_router(encounters_router)
 app.include_router(encryption_router)
 app.include_router(geo_router)

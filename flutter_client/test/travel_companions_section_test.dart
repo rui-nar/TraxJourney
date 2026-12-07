@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/auth/auth_notifier.dart';
 import 'package:traxjourney_client/src/auth/auth_service.dart';
+import 'package:traxjourney_client/src/core/last_opened_project.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/members_service.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
@@ -120,7 +121,7 @@ void main() {
   testWidgets('owner sees members, a remove button on non-owner rows only, '
       'and the invite-link block — no Leave trip', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump(); // post-frame loadMembers
@@ -137,7 +138,7 @@ void main() {
   testWidgets('owner: Create invite link shows the /join URL with copy and '
       'Revoke; Revoke returns to the create button', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -163,7 +164,7 @@ void main() {
     final svc = _FakeMembersService([_owner])
       ..createError = ApiException(
           409, '{"detail": "Travel companions are not available on encrypted accounts"}');
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -185,7 +186,7 @@ void main() {
     const message = 'Can\'t use "Mon voyage" — café 日本';
     final svc = _FakeMembersService([_owner])
       ..createError = ApiException(400, jsonEncode({'detail': message}));
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -200,7 +201,7 @@ void main() {
   testWidgets('owner: removing a member asks for confirmation, then removes '
       'the row and calls the service', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -221,7 +222,7 @@ void main() {
       'remove buttons, no invite block', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'editor'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'editor'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '7'));
     await tester.pump();
@@ -238,7 +239,7 @@ void main() {
       'navigates to the projects list', (tester) async {
     final svc = _FakeMembersService([_owner, _editor]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'editor'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'editor'));
 
     final router = GoRouter(
       initialLocation: '/settings',
@@ -280,13 +281,67 @@ void main() {
     expect(find.text('PROJECTS LIST'), findsOneWidget);
   });
 
-  // ── Roles (issue #109) ────────────────────────────────────────────────────
+  for (final (label, last, forgotten) in [
+    ('the trip left, saved under its old name',
+        const ProjectRef(id: 'Trip', name: 'Old name', ownerId: 1, role: 'editor'),
+        true),
+    ('another trip of the same name',
+        const ProjectRef(id: 'Other', name: 'Trip', ownerId: 1, role: 'editor'),
+        false),
+  ]) {
+    testWidgets('editor: Leave trip forgets the last-opened trip by id — '
+        '$label (#681)', (tester) async {
+      final svc = _FakeMembersService([_owner, _editor]);
+      final notifier = _notifierWith(
+          svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'editor'));
+      await tester.runAsync(() => saveLastOpenedProject('7', last));
+
+      final router = GoRouter(
+        initialLocation: '/settings',
+        routes: [
+          GoRoute(
+            path: '/settings',
+            builder: (context, state) => Scaffold(
+              body: SingleChildScrollView(child: TravelCompanionsSection()),
+            ),
+          ),
+          GoRoute(
+            path: '/projects',
+            builder: (context, state) =>
+                const Scaffold(body: Text('PROJECTS LIST')),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AuthNotifier>.value(value: _loggedInAuth('7')),
+            ChangeNotifierProvider<ProjectNotifier>.value(value: notifier),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      await tester.tap(find.text('Leave trip'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Leave'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('PROJECTS LIST'), findsOneWidget);
+      final stored = await tester.runAsync(() => readLastOpenedProject('7'));
+      expect(stored, forgotten ? isNull : last);
+    });
+  }
+
+  // ── Roles (issue #109)────────────────────────────────────────────────────
 
   testWidgets('viewer sees a read-only member list and Leave trip — same as '
       'editor', (tester) async {
     final svc = _FakeMembersService([_owner, _viewer]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'viewer'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'viewer'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '9'));
     await tester.pump();
@@ -301,7 +356,7 @@ void main() {
       'the role picker has no Co-owner option', (tester) async {
     final svc = _FakeMembersService([_owner, _coowner, _editor]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'co-owner'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'co-owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '3'));
     await tester.pump();
@@ -322,7 +377,7 @@ void main() {
   testWidgets('owner sees a Co-owner invite option; selecting it requests '
       'role=co-owner', (tester) async {
     final svc = _FakeMembersService([_owner]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -340,7 +395,7 @@ void main() {
   testWidgets('selecting Viewer before creating requests role=viewer',
       (tester) async {
     final svc = _FakeMembersService([_owner]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pump();
@@ -359,7 +414,7 @@ void main() {
     final svc = _FakeMembersService([_owner, _coowner, const ProjectMember(
         userId: 5, displayName: 'Dee', avatarUrl: '', role: 'co-owner')]);
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'co-owner'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'co-owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '3'));
     await tester.pump();
@@ -381,7 +436,7 @@ void main() {
             role: 'editor',
             createdAt: DateTime(2026, 7, 1)),
       ];
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pumpAndSettle();
@@ -392,7 +447,7 @@ void main() {
 
   testWidgets('no pending block when nobody is waiting', (tester) async {
     final svc = _FakeMembersService([_owner]);
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pumpAndSettle();
@@ -411,7 +466,7 @@ void main() {
             id: 2, email: 'b@example.com', role: 'viewer',
             createdAt: DateTime(2026, 7, 2)),
       ];
-    final notifier = _notifierWith(svc, const ProjectRef(name: 'Trip'));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
     await tester.pumpAndSettle();
@@ -432,7 +487,7 @@ void main() {
             createdAt: DateTime(2026, 7, 1)),
       ];
     final notifier = _notifierWith(
-        svc, const ProjectRef(name: 'Trip', ownerId: 1, role: 'editor'));
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'editor'));
 
     await tester.pumpWidget(_harness(notifier: notifier, authUserId: '7'));
     await tester.pumpAndSettle();

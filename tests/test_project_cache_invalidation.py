@@ -1,6 +1,6 @@
 """Every mutating project route must invalidate the project payload cache.
 
-``GET /{name}/meta`` is served from a cache (issue #178), so a route that changes
+``GET /{trip_id}/meta`` is served from a cache (issue #178), so a route that changes
 what it returns without busting leaves the activity panel showing pre-edit
 content until the TTL expires — a staleness bug strictly worse than the slow
 load the cache exists to fix.
@@ -19,7 +19,7 @@ from fastapi.routing import APIRoute
 
 from api.router import app
 
-# Routers whose payloads are part of GET /{name}/meta.
+# Routers whose payloads are part of GET /{trip_id}/meta.
 _PROJECT_PREFIXES = (
     "/api/projects",
     "/api/journal",

@@ -1,6 +1,6 @@
 /// Travel-companion service (issue #106) — project members and invite links.
 ///
-/// Wraps the member-management endpoints under /api/projects/{name}/members
+/// Wraps the member-management endpoints under /api/projects/{trip_id}/members
 /// and the invite preview/accept endpoints under /api/invites/{token}.
 /// [ApiException]s are propagated unchanged so callers can branch on the
 /// status code (409 = E2EE-blocked invite / caller owns the trip,
@@ -10,7 +10,7 @@ library;
 import '../api/client.dart';
 import '../core/project_ref.dart';
 
-/// One row of GET /api/projects/{name}/members.
+/// One row of GET /api/projects/{trip_id}/members.
 class ProjectMember {
   final int userId;
   final String displayName;
@@ -64,7 +64,7 @@ class InvitePreview {
       );
 }
 
-/// One row of GET /api/projects/{name}/members/pending — an invite emailed to
+/// One row of GET /api/projects/{trip_id}/members/pending — an invite emailed to
 /// someone who hasn't joined yet (issue #110).
 class PendingInvite {
   final int id;
@@ -126,7 +126,7 @@ class MembersService {
   /// Uses the app-wide [api] singleton unless a client is injected (tests).
   MembersService([ApiClient? apiClient]) : _api = apiClient ?? api;
 
-  /// GET /api/projects/{name}/members — owner first (server ordering).
+  /// GET /api/projects/{trip_id}/members — owner first (server ordering).
   Future<List<ProjectMember>> listMembers(ProjectRef ref) async {
     final data = await _api.get(ref.path('/members')) as Map<String, dynamic>;
     final raw = data['members'];
@@ -136,7 +136,7 @@ class MembersService {
     ];
   }
 
-  /// POST /api/projects/{name}/members/invite — co-owner+. Idempotent: the
+  /// POST /api/projects/{trip_id}/members/invite — co-owner+. Idempotent: the
   /// server returns the existing invite (role unchanged) when one exists, so
   /// [role] may be silently ignored — read [CreatedInvite.role] for what was
   /// actually granted. Only the strict owner may request "co-owner"; a
@@ -163,12 +163,12 @@ class MembersService {
     );
   }
 
-  /// DELETE /api/projects/{name}/members/invite — co-owner+ revoke.
+  /// DELETE /api/projects/{trip_id}/members/invite — co-owner+ revoke.
   Future<void> revokeInvite(ProjectRef ref) async {
     await _api.delete(ref.path('/members/invite'));
   }
 
-  /// GET /api/projects/{name}/members/pending — co-owner+. Invites emailed to
+  /// GET /api/projects/{trip_id}/members/pending — co-owner+. Invites emailed to
   /// an address that hasn't joined yet (issue #110), oldest first.
   Future<List<PendingInvite>> listPendingInvites(ProjectRef ref) async {
     final data =
@@ -180,7 +180,7 @@ class MembersService {
     ];
   }
 
-  /// DELETE /api/projects/{name}/members/pending/{id} — co-owner+. Revokes one
+  /// DELETE /api/projects/{trip_id}/members/pending/{id} — co-owner+. Revokes one
   /// person's invite; its token stops working immediately. Unlike
   /// [revokeInvite], this does not affect anyone else.
   Future<void> revokePendingInvite(ProjectRef ref, int inviteId) async {
@@ -205,7 +205,7 @@ class MembersService {
     await _api.delete('/api/invites/${Uri.encodeComponent(token)}');
   }
 
-  /// DELETE /api/projects/{name}/members/{userId} — co-owner+ removes an
+  /// DELETE /api/projects/{trip_id}/members/{userId} — co-owner+ removes an
   /// editor/viewer (removing a co-owner is strict-owner-only); any member
   /// may delete only their own user id (leave), at any role.
   Future<void> removeMember(ProjectRef ref, int userId) async {
@@ -231,6 +231,7 @@ class MembersService {
         await _api.post('/api/invites/${Uri.encodeComponent(token)}/accept', {})
             as Map<String, dynamic>;
     return ProjectRef(
+      id: data['trip_id'] as String,
       name: data['name'] as String? ?? '',
       ownerId: (data['owner_id'] as num?)?.toInt(),
       role: role,

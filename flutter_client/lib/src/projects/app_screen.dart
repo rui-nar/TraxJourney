@@ -26,9 +26,9 @@ import '../core/design_tokens.dart' show kWarning, kWarningDark;
 import '../core/last_opened_project.dart';
 import '../core/perf_timing.dart' show kPerfNoMap, perfSpans;
 import '../core/project_ref.dart';
-import '../core/stale_shared_ref.dart';
 import '../crypto/encryption_locked_banner.dart';
 import 'project_notifier.dart';
+import 'projects_screen.dart' show leaveUnavailableTrip;
 import 'activity_panel.dart';
 import 'panel_resize.dart';
 import 'people_screen.dart';
@@ -53,11 +53,8 @@ import 'viewport_sync.dart';
 // ── AppScreen ─────────────────────────────────────────────────────────────────
 
 class AppScreen extends StatefulWidget {
-  final String projectName;
-
-  /// Owning user's id for a project shared with the caller (issue #106);
-  /// null for one of the caller's own projects.
-  final int? ownerId;
+  /// The trip's id, from the `?trip=` of the URL (issue #681 D4).
+  final String tripId;
 
   /// Camera position carried over from view mode via the mode toggle, so
   /// switching modes doesn't reset the map viewport to fit-all-bounds.
@@ -67,16 +64,16 @@ class AppScreen extends StatefulWidget {
 
   const AppScreen({
     super.key,
-    required this.projectName,
-    this.ownerId,
+    required this.tripId,
     this.initialLat,
     this.initialLng,
     this.initialZoom,
   });
 
-  /// Addressing for [projectName]/[ownerId], threaded down to the notifier
-  /// and used to build any project-scoped URL this screen needs directly.
-  ProjectRef get projectRef => ProjectRef(name: projectName, ownerId: ownerId);
+  /// Addressing for [tripId], threaded down to the notifier and used to
+  /// build any project-scoped URL this screen needs directly. Its owner and
+  /// role are unknown until the trip loads (#681 D9b).
+  ProjectRef get projectRef => ProjectRef.fromUrl(tripId);
 
   @override
   State<AppScreen> createState() => _AppScreenState();
@@ -188,8 +185,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
       final cam = _mapController.mapController.camera;
       context.replace(viewportSyncPath(
         basePath: '/app',
-        projectName: widget.projectName,
-        ownerId: widget.ownerId,
+        tripId: widget.tripId,
         lat: cam.center.latitude,
         lng: cam.center.longitude,
         zoom: cam.zoom,
@@ -257,22 +253,19 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     _mapFitted = ValueNotifier(widget.initialLat != null);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final notifier = context.read<ProjectNotifier>();
-      // The URL-derived ref carries no role — resolve it against the signed-in
-      // user so capability-gated UI (ProjectNotifier.canEditContent etc.,
-      // issue #109) is correct for shared projects (issue #106).
-      final projectRef = widget.projectRef
-          .resolveRoleFor(context.read<AuthNotifier>().user?.id);
+      // The URL-derived ref carries no owner or role: capability-gated UI
+      // (ProjectNotifier.canEditContent etc., issue #109) stays
+      // least-privileged until the load says (#681 D9b), unless the notifier
+      // already holds this trip with them known.
+      final projectRef = widget.projectRef.orKnown(notifier.ref);
 
       void afterLoad() {
         // Discarded at an account change while loading (issue #418): its
         // trip is not the signed-in account's last-opened one.
         if (!mounted || !notifier.isAlive) return;
         if (notifier.error != null) {
-          // Stale shared-project ref (owner renamed the trip) — issue #111.
-          if (notifier.loadErrorStatus == 404 && !projectRef.isOwn) {
-            recoverFromStaleSharedRef(context,
-                staleRef: projectRef, routePath: '/app');
-          }
+          // Deleted, or access removed — own or shared (#681 D11).
+          if (notifier.loadErrorStatus == 404) leaveUnavailableTrip(context);
           return;
         }
         saveLastOpenedProject(
@@ -331,60 +324,6 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     _videoStatusNotifier.resume(widget.projectRef);
   }
 
-  // The trip's name changed in the URL — a rename this screen followed
-  // (issue #679, D3). The State is kept, so what initState keyed on the old
-  // name moves to the new one here.
-  @override
-  void didUpdateWidget(AppScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.projectName == oldWidget.projectName ||
-        widget.ownerId != oldWidget.ownerId) {
-      return;
-    }
-    final notifier = context.read<ProjectNotifier>();
-    final userId = context.read<AuthNotifier>().user?.id;
-    // A name change the notifier does not know about (R1-2): logged only.
-    if (notifier.ref?.name != widget.projectName) {
-      debugPrint('AppScreen: trip name changed from "${oldWidget.projectName}" '
-          'to "${widget.projectName}", notifier holds "${notifier.ref?.name}"');
-    }
-    saveLastOpenedProject(
-        userId, notifier.ref ?? widget.projectRef.resolveRoleFor(userId));
-    _videoStatusNotifier.retarget(oldWidget.projectRef, widget.projectRef);
-    _posterStatusNotifier.retarget(oldWidget.projectRef, widget.projectRef);
-  }
-
-  // Set while a _followRename() is scheduled, so a rebuild before it runs
-  // does not schedule a second one.
-  bool _followRenameScheduled = false;
-
-  /// Moves this screen's URL to the new name of a rename made from it
-  /// (issue #679, D2). Only while this screen is on top: a page opened from
-  /// it meanwhile is left alone, and the rename followed once it closes.
-  void _followRename() {
-    _followRenameScheduled = false;
-    if (!mounted || GoRouter.maybeOf(context) == null) return;
-    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
-    final to = context.read<ProjectNotifier>().takeRename(widget.projectRef);
-    if (to == null) return;
-    // Same guard as the view toggle: the map may not have attached yet.
-    double? lat, lng, zoom;
-    try {
-      final cam = _mapController.mapController.camera;
-      lat = cam.center.latitude;
-      lng = cam.center.longitude;
-      zoom = cam.zoom;
-    } catch (_) {}
-    context.replace(viewportSyncPath(
-      basePath: '/app',
-      projectName: to.name,
-      ownerId: widget.ownerId,
-      lat: lat,
-      lng: lng,
-      zoom: zoom,
-    ));
-  }
-
   @override
   void dispose() {
     _mapEventSub?.cancel();
@@ -401,11 +340,17 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
   }
 
 
-  /// Builds a sub-route location for [path] carrying `project` (and `owner`
-  /// when this is a shared project — issue #106) so a reload/deep-link into
-  /// e.g. `/stats` or `/project-settings` still resolves the right project.
-  String _route(String path) => widget.projectRef
-      .withOwner('$path?project=${Uri.encodeComponent(widget.projectName)}');
+  /// Builds a sub-route location for [path] carrying the trip id (#681 D4)
+  /// so a reload/deep-link into e.g. `/stats` or `/project-settings` still
+  /// resolves the right trip.
+  String _route(String path) =>
+      Uri(path: path, queryParameters: widget.projectRef.routeParams)
+          .toString();
+
+  /// The trip's name, for titles and file names: the notifier's, once it
+  /// holds this trip — the URL carries only the id (#681 D4).
+  String get _tripName =>
+      widget.projectRef.orKnown(context.read<ProjectNotifier>().ref).name;
 
   Future<void> _downloadFile(String apiPath, String fallbackFilename) async {
     setState(() => _isExporting = true);
@@ -437,7 +382,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _exportOptions() async {
-    final name = widget.projectName;
+    final name = _tripName;
     final ref = widget.projectRef;
 
     final notifier = context.read<ProjectNotifier>();
@@ -557,7 +502,8 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
         selection: selection,
         activities: () => notifier.itemsFacet.activities,
         onStarted: (jobId) {
-          _videoStatusNotifier.start(ref: widget.projectRef, jobId: jobId);
+          _videoStatusNotifier.start(
+              ref: widget.projectRef.orKnown(notifier.ref), jobId: jobId);
           messenger.showSnackBar(const SnackBar(
               content: Text("Making your video — we'll email you a link "
                   "when it's ready.")));
@@ -577,7 +523,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => ImageExportDialog(
-        projectName: widget.projectName,
+        projectName: _tripName,
         onExport: _startExport,
       ),
     );
@@ -591,11 +537,11 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
       final png = await performOffscreenExport(
         context: context,
         notifier: context.read<ProjectNotifier>(),
-        projectName: widget.projectName,
+        projectName: _tripName,
         opts: opts,
       );
       if (png != null) {
-        downloadPng(png, '${widget.projectName}.png');
+        downloadPng(png, '$_tripName.png');
         messenger.showSnackBar(const SnackBar(
             content: Text('Export complete'),
             duration: Duration(seconds: 3)));
@@ -637,7 +583,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
       barrierDismissible: false,
       builder: (_) => PosterTitleDialog(
         orientation: orientation,
-        initialTitle: widget.projectName,
+        initialTitle: _tripName,
         onConfirm: (titleOpts) => _showPosterPreview(
             bounds, orientation, paperSize, opts, titleOpts),
       ),
@@ -732,10 +678,10 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     final notifier = context.read<ProjectNotifier>();
     final pending = notifier.pendingSync;
     if (pending == null) return;
-    // Captured before the dialog's async gap; see initState for why the
-    // URL-derived ref's role is resolved against the signed-in user.
-    final projectRef = widget.projectRef
-        .resolveRoleFor(context.read<AuthNotifier>().user?.id);
+    // Captured before the dialog's async gap: the notifier's ref when it
+    // holds this trip, so the reload after the import keeps the known owner
+    // and role instead of going back to unknown (#681 D9b, R2-3).
+    final projectRef = widget.projectRef.orKnown(notifier.ref);
     showDialog<void>(
       context: context,
       useRootNavigator: true,
@@ -744,7 +690,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           stravaActivities: pending.strava,
           psSteps: pending.polarsteps,
         ),
-        child: SyncImportDialog(projectRef: widget.projectRef),
+        child: SyncImportDialog(projectRef: projectRef),
       ),
     ).then((_) {
       if (!mounted) return;
@@ -771,7 +717,9 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     );
     if (imported == null || !mounted) return;
 
-    await notifier.load(widget.projectRef);
+    // The notifier's ref when it holds this trip: a known owner and role are
+    // not reset to unknown by the reload (#681 D9b, R2-3).
+    await notifier.load(widget.projectRef.orKnown(notifier.ref));
     if (!mounted) return;
     if (imported.activityIds.isEmpty) {
       // "Import all" where every track was already in the trip: nothing to
@@ -854,26 +802,12 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     // on every selectActivity() call. Whatever else reads a facet listens to
     // that facet (#294; test/projects/facets/root_listener_audit_test.dart).
     final title = context.select<ProjectNotifier, String>(
-      (n) => n.projectName ?? widget.projectName,
+      (n) => n.projectName ?? '',
     );
     final isLoading = context.select<ProjectNotifier, bool>((n) => n.isLoading);
     // The notifier itself, so an account change (a new notifier, with new
     // facets) rebuilds the facet listeners below. Its notifies do not.
     final notifier = context.select<ProjectNotifier, ProjectNotifier>((n) => n);
-    // A rename made from this trip (issue #679, D2), followed once this
-    // screen is on top: read here so either change rebuilds it, however
-    // settings was left and whenever the rename answered.
-    final renamedFrom =
-        context.select<ProjectNotifier, ProjectRef?>((n) => n.pendingRenameFrom);
-    final isCurrent = ModalRoute.of(context)?.isCurrent ?? false;
-    if (isCurrent &&
-        !_followRenameScheduled &&
-        renamedFrom != null &&
-        renamedFrom.name == widget.projectName &&
-        renamedFrom.ownerId == widget.ownerId) {
-      _followRenameScheduled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _followRename());
-    }
 
     final isNarrow = MediaQuery.sizeOf(context).width < 720;
 
@@ -927,13 +861,13 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
                   lng = cam.center.longitude;
                   zoom = cam.zoom;
                 } catch (_) {}
-                context.go(widget.projectRef.withOwner(viewportSyncPath(
+                context.go(viewportSyncPath(
                   basePath: '/view',
-                  projectName: widget.projectName,
+                  tripId: widget.tripId,
                   lat: lat,
                   lng: lng,
                   zoom: zoom,
-                )));
+                ));
               },
               style: const ButtonStyle(
                   visualDensity: VisualDensity.compact,

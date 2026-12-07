@@ -12,7 +12,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 void main() {
   testWidgets('tapping the phone number copies it to the clipboard',
       (tester) async {
-    final notifier = ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+    final notifier = ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
     final person = {'id': 1, 'name': 'Alice', 'phone': '+1 555-0100'};
 
     String? copied;

@@ -37,7 +37,7 @@ ProjectNotifier _notifier({
   List<Map<String, dynamic>>? items,
 }) =>
     ProjectNotifier(ProjectService())
-      ..ref = const ProjectRef(name: 'Trip')
+      ..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner')
       ..geoFacetWriter.replaceKeepingLod(
           const {'type': 'FeatureCollection', 'features': <dynamic>[]})
       ..itemsFacetWriter.setItems(items ??

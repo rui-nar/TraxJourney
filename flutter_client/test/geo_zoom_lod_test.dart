@@ -24,7 +24,7 @@ import 'package:traxjourney_client/src/projects/project_data_cache.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 http.Response _json(Map<String, dynamic> body) =>
     http.Response(jsonEncode(body), 200);
@@ -235,7 +235,7 @@ void main() {
     await n.load(_ref);
     expect(await _waitFor(() => _points(n) == 9), isTrue);
 
-    await n.load(const ProjectRef(name: 'Other'));
+    await n.load(const ProjectRef(id: 'Other', name: 'Other', role: 'owner'));
     // A zoom event arriving before the second load's geometry has landed must
     // not fire a refetch against a stale bucket.
     n.setMapZoom(15);

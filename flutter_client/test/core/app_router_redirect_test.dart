@@ -29,6 +29,7 @@ import 'package:traxjourney_client/src/projects/app_screen.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 import 'package:traxjourney_client/src/projects/projects_notifier.dart';
+import 'package:traxjourney_client/src/projects/projects_screen.dart';
 import 'package:traxjourney_client/src/projects/projects_service.dart';
 import 'package:traxjourney_client/src/crypto/device_key_store.dart';
 import 'package:traxjourney_client/src/settings/settings_screen.dart';
@@ -54,7 +55,8 @@ AuthNotifier _loggedInAuth(String userId) {
 class _FakeProjectService extends ProjectService {
   @override
   Future<Map<String, dynamic>> getDetailsMeta(ProjectRef ref) async => {
-        'name': ref.name,
+        // The server names the trip; a URL-built ref has only its id (#681).
+        'name': ref.id,
         'activities': <dynamic>[],
         'items': <dynamic>[],
         'people': <dynamic>[],
@@ -249,14 +251,14 @@ void main() {
   });
 
   test(
-      'resolves to /view?project=<name> when a last-opened project pref is set',
+      'resolves to /view?trip=<trip_id> when a last-opened project pref is set',
       () async {
     final auth = _loggedInAuth('user-1');
-    await saveLastOpenedProject(auth.user!.id, const ProjectRef(name: 'Trip A'));
+    await saveLastOpenedProject(auth.user!.id, const ProjectRef(id: 'Trip A', name: 'Trip A', role: 'owner'));
 
     final target = await rootRedirectTarget(auth.user?.id);
 
-    expect(target, '/view?project=Trip%20A');
+    expect(target, '/view?trip=Trip+A');
   });
 
   test('resolves to /projects when no last-opened project pref is set',
@@ -271,7 +273,7 @@ void main() {
   test('resolves to /projects for a different user than the one who saved',
       () async {
     final saver = _loggedInAuth('user-1');
-    await saveLastOpenedProject(saver.user!.id, const ProjectRef(name: 'Trip A'));
+    await saveLastOpenedProject(saver.user!.id, const ProjectRef(id: 'Trip A', name: 'Trip A', role: 'owner'));
     final otherUser = _loggedInAuth('user-2');
 
     final target = await rootRedirectTarget(otherUser.user?.id);
@@ -352,17 +354,17 @@ void main() {
   // buildRouter() itself is exercised end-to-end below in the
   // "buildRouter() end-to-end" group.
   group('/app route (GoRouter, mirroring app_router.dart)', () {
-    testWidgets('/app?project=<name> resolves to a mounted AppScreen',
+    testWidgets('/app?trip=<trip_id> resolves to a mounted AppScreen',
         (tester) async {
       final auth = _loggedInAuth('user-1');
       final router = GoRouter(
-        initialLocation: '/app?project=${Uri.encodeComponent('Trip A')}',
+        initialLocation: '/app?trip=${Uri.encodeComponent('Trip A')}',
         routes: [
           GoRoute(
             path: '/app',
             builder: (context, state) {
-              final projectName = state.uri.queryParameters['project'] ?? '';
-              return AppScreen(projectName: projectName);
+              final tripId = state.uri.queryParameters['trip'] ?? '';
+              return AppScreen(tripId: tripId);
             },
           ),
         ],
@@ -433,7 +435,7 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      router.go('/app?project=${Uri.encodeComponent('Trip A')}');
+      router.go('/app?trip=${Uri.encodeComponent('Trip A')}');
       // Deliberately not pumpAndSettle(): AppScreen mounts a real map (tile
       // fetches, animation controllers) that never fully quiesces under
       // flutter_test — same reasoning as the /app group above. Unlike that
@@ -550,6 +552,91 @@ void main() {
       expect(service.completes, [(code: 'the-code', state: 'the-state')]);
       expect(find.byType(SettingsScreen), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  // #681 D5: a link from before trips had ids names the trip, which no
+  // longer finds it — it lands on the trip list with a notice instead.
+  group('authRedirectTarget — old ?project= trip links (issue #681)', () {
+    for (final route in [
+      '/app',
+      '/view',
+      '/stats',
+      '/project-settings',
+      '/strava-import',
+      '/polarsteps-import',
+      '/photo-upgrade',
+    ]) {
+      test('$route?project=<name> goes to the list with the out-of-date notice',
+          () async {
+        final target = await authRedirectTarget(_loggedInAuth('user-1'),
+            Uri.parse('$route?project=Trip%20A&owner=7'));
+        expect(target, '/projects?notice=stale-link');
+        expect(ProjectsNotice.parse(Uri.parse(target!).queryParameters['notice']),
+            ProjectsNotice.staleLink);
+      });
+    }
+
+    test('a ?trip= link is left alone, even with a stray project param',
+        () async {
+      final auth = _loggedInAuth('user-1');
+      expect(await authRedirectTarget(auth, Uri.parse('/view?trip=abc')),
+          isNull);
+      expect(
+          await authRedirectTarget(
+              auth, Uri.parse('/view?trip=abc&project=Trip')),
+          isNull);
+    });
+
+    test('a project param on a route that opens no trip is left alone',
+        () async {
+      expect(
+          await authRedirectTarget(
+              _loggedInAuth('user-1'), Uri.parse('/settings?project=Trip')),
+          isNull);
+    });
+
+    test('the notice says the link is out of date', () {
+      expect(ProjectsNotice.staleLink.message,
+          'This link is out of date. Open the trip from your list.');
+    });
+
+    testWidgets('the real router lands on the list and shows the notice',
+        (tester) async {
+      final auth = _loggedInAuth('user-1');
+      late GoRouter router;
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AuthNotifier>.value(value: auth),
+            ChangeNotifierProvider<OnboardingNotifier>(
+                create: (_) => OnboardingNotifier(true)),
+            ChangeNotifierProvider<ProjectNotifier>(
+                create: (_) => _TestProjectNotifier(_FakeProjectService())),
+            ChangeNotifierProvider<ThemeNotifier>(
+                create: (_) => ThemeNotifier()),
+            ChangeNotifierProvider<ProjectsNotifier>(
+                create: (_) => ProjectsNotifier(ProjectsService())),
+          ],
+          child: Builder(
+            builder: (context) {
+              router = buildRouter(context);
+              return MaterialApp.router(routerConfig: router);
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      router.go('/view?project=${Uri.encodeComponent('Trip A')}');
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(router.routeInformationProvider.value.uri.path, '/projects');
+      expect(find.byType(ProjectsScreen), findsOneWidget);
+      expect(find.text(ProjectsNotice.staleLink.message), findsOneWidget);
     });
   });
 }

@@ -479,6 +479,13 @@ class _FakeStripe:
             def delete(cid):  # must never be called
                 fake.log.append(("customer.delete", cid))
 
+            @staticmethod
+            def create(**params):
+                fake.log.append(("customer.create", params))
+                if customer_error is not None:
+                    raise customer_error
+                return _obj(id="cus_made")
+
         class Session:
             @staticmethod
             def list(**params):
@@ -632,6 +639,51 @@ class TestCancelAllForCustomer:
         fake = _FakeStripe()
         with pytest.raises(GatewayError):
             _install(monkeypatch, fake).cancel_all_for_customer("")
+
+
+class TestOneCustomerPerAccount:
+    """Every checkout names the account's customer, made beforehand (#482, D8)."""
+
+    def test_the_customer_is_created_under_the_accounts_idempotency_key(
+        self, monkeypatch,
+    ):
+        """Two first checkouts at once must get the same customer back."""
+        fake = _FakeStripe()
+        assert _install(monkeypatch, fake).ensure_customer(7, "a@x.io") == "cus_made"
+        assert fake.calls("customer.create") == [{
+            "metadata": {"user_info_id": "7"}, "email": "a@x.io",
+            "idempotency_key": "traxjourney-customer-7",
+        }]
+
+    def test_a_failed_creation_is_an_error(self, monkeypatch):
+        import stripe
+        fake = _FakeStripe(customer_error=stripe.APIConnectionError("reset"))
+        with pytest.raises(GatewayError):
+            _install(monkeypatch, fake).ensure_customer(7, "a@x.io")
+
+    def test_open_checkouts_are_expired(self, monkeypatch):
+        fake = _FakeStripe(sessions=[{"id": "cs_1"}, {"id": "cs_2"}])
+        expired = _install(monkeypatch, fake).expire_open_checkouts("cus_1")
+        assert expired == ["cs_1", "cs_2"]
+        assert fake.calls("session.list") == [
+            {"customer": "cus_1", "status": "open", "limit": 100}]
+        assert fake.calls("session.expire") == ["cs_1", "cs_2"]
+
+    def test_a_session_still_open_after_a_failed_expire_is_an_error(self, monkeypatch):
+        import stripe
+        fake = _FakeStripe(
+            sessions=[{"id": "cs_1"}],
+            expire_error=stripe.APIConnectionError("reset"),
+            session_status_after_expire_error="open",
+        )
+        with pytest.raises(GatewayError):
+            _install(monkeypatch, fake).expire_open_checkouts("cus_1")
+
+    def test_a_listing_failure_is_an_error(self, monkeypatch):
+        import stripe
+        fake = _FakeStripe(list_error=stripe.APIConnectionError("reset"))
+        with pytest.raises(GatewayError):
+            _install(monkeypatch, fake).expire_open_checkouts("cus_1")
 
 
 class TestMissingSubscriptionWithAKnownCustomer:
@@ -1343,3 +1395,71 @@ class TestCheckoutConsentAndTax:
         assert params["automatic_tax"] == {"enabled": True}
         assert "customer_update" not in params
         assert params["customer_email"] == "a@b.c"
+
+
+class TestPendingChange:
+    """The webhook reads a subscription's schedule from Stripe (U1R3)."""
+
+    def _gateway(self, monkeypatch, sub=None, error=None):
+        asked = []
+
+        class Subscription:
+            @staticmethod
+            def retrieve(sid, **params):
+                asked.append((sid, params))
+                if error is not None:
+                    raise error
+                return _obj(**(sub or {"id": sid, "schedule": None}))
+
+        monkeypatch.setattr("src.billing.stripe_gateway._stripe",
+                            lambda: types.SimpleNamespace(Subscription=Subscription))
+        return StripeGateway(), asked
+
+    @staticmethod
+    def _schedule(status="active", start=None, price=None):
+        now = time.time()
+        start = now + 86_400 if start is None else start
+        price = price or {"id": "price_x", "lookup_key": price_lookup_key(TIER_1),
+                          "metadata": {}}
+        return {"id": "sub_1", "schedule": {
+            "id": "sub_sched_1", "status": status,
+            "phases": [
+                {"start_date": now - 86_400, "items": [{"price": {"id": "price_t3"}}]},
+                {"start_date": start, "items": [{"price": price}]},
+            ]}}
+
+    def test_reads_the_future_phase_with_prices_expanded(self, monkeypatch):
+        sched = self._schedule()
+        gateway, asked = self._gateway(monkeypatch, sched)
+        start = sched["schedule"]["phases"][1]["start_date"]
+        assert gateway.pending_change("sub_1") == (TIER_1, start)
+        assert asked == [("sub_1", {"expand": ["schedule.phases.items.price"]})]
+
+    def test_no_schedule_is_nothing_pending(self, monkeypatch):
+        gateway, _ = self._gateway(monkeypatch)
+        assert gateway.pending_change("sub_1") is None
+
+    @pytest.mark.parametrize("status", ["released", "canceled", "completed"])
+    def test_a_schedule_that_no_longer_runs_is_nothing_pending(self, monkeypatch, status):
+        gateway, _ = self._gateway(monkeypatch, self._schedule(status=status))
+        assert gateway.pending_change("sub_1") is None
+
+    def test_every_phase_started_is_nothing_pending(self, monkeypatch):
+        gateway, _ = self._gateway(monkeypatch,
+                                   self._schedule(start=time.time() - 60))
+        assert gateway.pending_change("sub_1") is None
+
+    def test_a_price_named_by_id_resolves_through_the_configured_prices(
+        self, monkeypatch,
+    ):
+        sched = self._schedule()
+        sched["schedule"]["phases"][1]["items"][0]["price"] = "price_t2"
+        gateway, _ = self._gateway(monkeypatch, sched)
+        assert gateway.pending_change("sub_1")[0] == TIER_2
+
+    def test_a_failed_read_is_a_gateway_error(self, monkeypatch):
+        import stripe
+        gateway, _ = self._gateway(monkeypatch,
+                                   error=stripe.APIConnectionError("reset"))
+        with pytest.raises(GatewayError):
+            gateway.pending_change("sub_1")

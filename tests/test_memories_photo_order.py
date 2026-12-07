@@ -69,6 +69,18 @@ from models.user import UserInfo
 _BASELINE_USAGE = 1_000_000
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     # File-backed, one connection per session: several tests run requests and
@@ -162,13 +174,13 @@ def _land(user_id, memory_id, order=None, epoch=None, uuid_str=None) -> str:
 def _reimport(user_id) -> int:
     """A Polarsteps re-import of the fixture memory's step (same name+date):
     adopts the memory and clears its photos."""
-    body = mem_mod.MemoryBody(project_name="My Trip", date="2025-06-01", geo_mode="custom",
+    body = mem_mod.MemoryBody(trip_id=_trip_id("My Trip"), date="2025-06-01", geo_mode="custom",
                               polarsteps_step_id=42)
     return mem_mod.create_memory(body, _user(user_id))["id"]
 
 
 def _new_memory(user_id) -> int:
-    body = mem_mod.MemoryBody(project_name="My Trip", date="2025-06-02", geo_mode="custom")
+    body = mem_mod.MemoryBody(trip_id=_trip_id("My Trip"), date="2025-06-02", geo_mode="custom")
     return mem_mod.create_memory(body, _user(user_id))["id"]
 
 

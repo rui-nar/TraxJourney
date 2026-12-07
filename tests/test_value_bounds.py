@@ -27,6 +27,18 @@ from tests.test_elevation_non_finite import _activity_row, _upload_gpx, app  # n
 from tests.test_gpx_import_api import _gpx_xml
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _all_finite(value) -> bool:
     if isinstance(value, float):
         return math.isfinite(value)
@@ -94,7 +106,7 @@ _ZIGZAG = [(0.0, 0.0 if i % 2 == 0 else 179.9) for i in range(7)]
 
 def _post_gpx(client, xml: str, **form):
     return client.post(
-        "/api/projects/Trip/activities/import-gpx",
+        f"/api/projects/{_trip_id('Trip')}/activities/import-gpx",
         files={"file": ("t.gpx", xml.encode(), "application/gpx+xml")}, data=form)
 
 
@@ -108,7 +120,7 @@ def test_a_gpx_track_past_100000_km_is_refused(app):  # noqa: F811
     assert r.status_code == 422, r.text
     assert "100,000 km" in json.dumps(r.json())
     # The preview says so before the upload.
-    r = client.post("/api/projects/Trip/activities/gpx/inspect",
+    r = client.post(f"/api/projects/{_trip_id('Trip')}/activities/gpx/inspect",
                     files={"file": ("t.gpx", xml.encode(), "application/gpx+xml")})
     assert r.status_code == 200, r.text
     assert any("100,000 km" in e for c in r.json()["candidates"] for e in c["errors"])
@@ -119,7 +131,7 @@ def test_an_edited_track_past_100000_km_is_refused(app):  # noqa: F811
     activity_id = _upload_gpx(client, [100.0, 110.0, 120.0])
     before = _activity_row(engine, activity_id).summary_polyline
 
-    r = client.put(f"/api/projects/Trip/activities/{activity_id}/track", json={
+    r = client.put(f"/api/projects/{_trip_id('Trip')}/activities/{activity_id}/track", json={
         "points": [{"lat": lat, "lng": lng} for lat, lng in _ZIGZAG]})
 
     assert r.status_code == 422, r.text

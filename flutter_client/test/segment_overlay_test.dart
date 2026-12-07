@@ -17,7 +17,7 @@ import 'package:traxjourney_client/src/projects/project_service.dart';
 /// geo-overlay methods are tested; `service` is never called.
 class _Host extends ChangeNotifier with ProjectSegmentCrudMixin {
   @override
-  ProjectRef? projectRef = const ProjectRef(name: 'p');
+  ProjectRef? projectRef = const ProjectRef(id: 'p', name: 'p', role: 'owner');
   @override
   final ItemsFacetWriter itemsFacetWriter = ItemsFacetWriter();
   List<Map<String, dynamic>> get items => itemsFacetWriter.facet.items;

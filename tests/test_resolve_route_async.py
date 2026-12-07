@@ -35,6 +35,18 @@ from src.project.project_io import ProjectIO
 from src.project.project_repo import StaleWriteError, bump_lock_version
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _make_app(user_payload: dict) -> FastAPI:
@@ -58,8 +70,8 @@ def _add_segment(engine, project_id: int, seg: ConnectingSegment) -> None:
         sess.commit()
 
 
-def _load_segment(engine, user_id: int, name: str, seg_id: str) -> ConnectingSegment:
-    project = segments_mod._repo.get_project(_open(engine), user_id, name)
+def _load_segment(engine, project_id: int, seg_id: str) -> ConnectingSegment:
+    project = segments_mod._repo.get_project(_open(engine), project_id)
     return next(s for i in project.items
                if (s := i.segment) and i.item_type == "segment" and s.id == seg_id)
 
@@ -138,18 +150,18 @@ def test_trigger_returns_202_and_marks_pending(env, monkeypatch):
                         lambda *a: calls.append(a))
 
     resp = client.post(
-        "/api/projects/My Trip/segments/seg-1/resolve-route",
+        f"/api/projects/{_trip_id('My Trip')}/segments/seg-1/resolve-route",
         json={"hafas_provider": "vr", "train_number": "273"},
     )
     assert resp.status_code == 202
     assert resp.json() == {"status": "pending", "route_status": "pending"}
 
-    seg = _load_segment(engine, user_id, "My Trip", "seg-1")
+    seg = _load_segment(engine, project_id, "seg-1")
     assert seg.route_status == "pending"
     assert seg.route_started_at is not None
     assert seg.train_number == "273"
     # The background task was scheduled with the right identifiers.
-    assert calls and calls[0][:3] == (user_id, "My Trip", "seg-1")
+    assert calls and calls[0][:2] == (project_id, "seg-1")
 
 
 def test_trigger_rearms_the_automatic_retry_budget(env, monkeypatch):
@@ -169,10 +181,10 @@ def test_trigger_rearms_the_automatic_retry_budget(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "_resolve_route_job", lambda *a: None)
 
     resp = client.post(
-        "/api/projects/My Trip/segments/seg-1/resolve-route", json={})
+        f"/api/projects/{_trip_id('My Trip')}/segments/seg-1/resolve-route", json={})
     assert resp.status_code == 202
 
-    stored = _load_segment(engine, user_id, "My Trip", "seg-1")
+    stored = _load_segment(engine, project_id, "seg-1")
     assert stored.route_degrade_retries == 0
 
 
@@ -180,7 +192,7 @@ def test_trigger_404_for_missing_segment(env, monkeypatch):
     client, *_ = env
     monkeypatch.setattr(segments_mod, "_resolve_route_job", lambda *a: None)
     resp = client.post(
-        "/api/projects/My Trip/segments/nope/resolve-route", json={})
+        f"/api/projects/{_trip_id('My Trip')}/segments/nope/resolve-route", json={})
     assert resp.status_code == 404
 
 
@@ -190,7 +202,7 @@ def test_trigger_400_for_non_transport_segment(env, monkeypatch):
                  ConnectingSegment(id="flt", segment_type="flight"))
     monkeypatch.setattr(segments_mod, "_resolve_route_job", lambda *a: None)
     resp = client.post(
-        "/api/projects/My Trip/segments/flt/resolve-route", json={})
+        f"/api/projects/{_trip_id('My Trip')}/segments/flt/resolve-route", json={})
     assert resp.status_code == 400
 
 
@@ -205,10 +217,10 @@ def test_job_success_writes_resolved(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "_compute_segment_geometry",
                         lambda seg, params: (fake_line, 3, False, "relation_endpoints"))
 
-    _resolve_route_job(user_id, "My Trip", "seg-1",
+    _resolve_route_job(project_id, "seg-1",
                        {"hafas_provider": "vr", "train_number": "273"})
 
-    seg = _load_segment(engine, user_id, "My Trip", "seg-1")
+    seg = _load_segment(engine, project_id, "seg-1")
     assert seg.route_status == "resolved"
     assert seg.route_mode == "rail"
     assert json.loads(seg.route_polyline) == fake_line
@@ -235,9 +247,9 @@ def test_job_failure_marks_failed_and_keeps_great_circle(env, monkeypatch):
 
     monkeypatch.setattr(segments_mod, "_compute_segment_geometry", _boom)
 
-    _resolve_route_job(user_id, "My Trip", "seg-1", {})
+    _resolve_route_job(project_id, "seg-1", {})
 
-    seg = _load_segment(engine, user_id, "My Trip", "seg-1")
+    seg = _load_segment(engine, project_id, "seg-1")
     assert seg.route_status == "failed"
     assert "overpass exploded" in seg.route_error
     # Geometry untouched → map still renders the great-circle arc.
@@ -261,9 +273,9 @@ def test_mark_segment_failed_flips_pending(env):
     client, user_id, project_id, engine = env
     _add_segment(engine, project_id, _pending_segment())
 
-    segments_mod._mark_segment_failed(user_id, "My Trip", "seg-1", "db boom")
+    segments_mod._mark_segment_failed(project_id, "seg-1", "db boom")
 
-    seg = _load_segment(engine, user_id, "My Trip", "seg-1")
+    seg = _load_segment(engine, project_id, "seg-1")
     assert seg.route_status == "failed"
     assert seg.route_error == "db boom"
     assert seg.route_started_at is None
@@ -279,9 +291,9 @@ def test_mark_segment_failed_leaves_terminal_state_untouched(env):
     seg.route_polyline = json.dumps([[24.9, 60.1], [25.7, 66.5]])
     _add_segment(engine, project_id, seg)
 
-    segments_mod._mark_segment_failed(user_id, "My Trip", "seg-1", "boom")
+    segments_mod._mark_segment_failed(project_id, "seg-1", "boom")
 
-    seg = _load_segment(engine, user_id, "My Trip", "seg-1")
+    seg = _load_segment(engine, project_id, "seg-1")
     assert seg.route_status == "resolved"  # unchanged
     assert seg.route_error is None
 
@@ -308,7 +320,7 @@ def test_job_unexpected_exception_propagates_for_rq_retry(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "warm_geo_cache", lambda *a, **k: None)
 
     with pytest.raises(RuntimeError, match="transient load crash"):
-        _resolve_route_job(user_id, "My Trip", "seg-1",
+        _resolve_route_job(project_id, "seg-1",
                            {"hafas_provider": "vr", "train_number": "273"})
 
     # get_project itself is monkeypatched above, so read the row directly
@@ -343,15 +355,15 @@ def test_job_recovers_on_a_later_retry_after_an_unexpected_crash(env, monkeypatc
                         lambda seg, params: (fake_line, 2, False, "relation_endpoints"))
 
     with pytest.raises(RuntimeError):
-        _resolve_route_job(user_id, "My Trip", "seg-1",
+        _resolve_route_job(project_id, "seg-1",
                            {"hafas_provider": "vr", "train_number": "273"})
-    assert _load_segment(engine, user_id, "My Trip", "seg-1").route_status == "pending"
+    assert _load_segment(engine, project_id, "seg-1").route_status == "pending"
 
     # RQ's retry re-invokes the same job — the second attempt succeeds.
-    _resolve_route_job(user_id, "My Trip", "seg-1",
+    _resolve_route_job(project_id, "seg-1",
                        {"hafas_provider": "vr", "train_number": "273"})
 
-    seg = _load_segment(engine, user_id, "My Trip", "seg-1")
+    seg = _load_segment(engine, project_id, "seg-1")
     assert seg.route_status == "resolved"
     assert json.loads(seg.route_polyline) == fake_line
 
@@ -368,10 +380,10 @@ def test_job_degraded_straight_line_is_flagged(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "_compute_segment_geometry",
                         lambda seg, params: (straight, 2, True, "straight"))
 
-    _resolve_route_job(user_id, "My Trip", "seg-1",
+    _resolve_route_job(project_id, "seg-1",
                        {"hafas_provider": "vr", "train_number": "273"})
 
-    seg = _load_segment(engine, user_id, "My Trip", "seg-1")
+    seg = _load_segment(engine, project_id, "seg-1")
     assert seg.route_status == "resolved"
     assert seg.route_degraded is True
     assert json.loads(seg.route_polyline) == straight
@@ -387,19 +399,19 @@ def test_save_project_optimistic_lock_detects_conflict(env):
 
     # Two independent loads observe the same lock_version.
     with Session(engine) as s:
-        p_a = repo.get_project(s, user_id, "My Trip")
+        p_a = repo.get_project(s, project_id)
     with Session(engine) as s:
-        p_b = repo.get_project(s, user_id, "My Trip")
+        p_b = repo.get_project(s, project_id)
     assert p_a.lock_version == p_b.lock_version
 
     # Writer A commits first — bumps lock_version.
     with Session(engine) as s:
-        repo.save_project(s, user_id, p_a, check_version=True)
+        repo.save_project(s, project_id, p_a, check_version=True)
 
     # Writer B still holds the stale version → conflict.
     with Session(engine) as s:
         with pytest.raises(StaleWriteError):
-            repo.save_project(s, user_id, p_b, check_version=True)
+            repo.save_project(s, project_id, p_b, check_version=True)
 
 
 def test_blind_save_does_not_raise(env):
@@ -409,13 +421,13 @@ def test_blind_save_does_not_raise(env):
     repo = segments_mod._repo
 
     with Session(engine) as s:
-        p = repo.get_project(s, user_id, "My Trip")
+        p = repo.get_project(s, project_id)
     with Session(engine) as s:
-        repo.save_project(s, user_id, p, check_version=True)   # bump to 1
+        repo.save_project(s, project_id, p, check_version=True)   # bump to 1
     # A blind save with a stale in-memory version still succeeds.
     p.lock_version = 0
     with Session(engine) as s:
-        repo.save_project(s, user_id, p)  # no check → no raise
+        repo.save_project(s, project_id, p)  # no check → no raise
 
 
 # ── 5. Concurrent resolves (issues #172, #173) ─────────────────────────────────
@@ -464,10 +476,10 @@ def test_three_concurrent_resolves_all_reach_a_terminal_status(env, monkeypatch)
     # test_concurrent_resolves_do_not_touch_the_optimistic_lock proves — the
     # lock is the shared resource they used to fight over.
     for seg_id in seg_ids:
-        _resolve_route_job(user_id, "My Trip", seg_id, {})
+        _resolve_route_job(project_id, seg_id, {})
 
     for seg_id in seg_ids:
-        seg = _load_segment(engine, user_id, "My Trip", seg_id)
+        seg = _load_segment(engine, project_id, seg_id)
         assert seg.route_status == "resolved", f"{seg_id} did not reach a verdict"
         assert seg.route_started_at is None
         assert json.loads(seg.route_polyline) == [[24.9, 60.1], [24.7, 59.4]]
@@ -492,14 +504,14 @@ def test_a_resolve_never_takes_the_optimistic_lock(env, monkeypatch):
 
     # Move the lock out from under the second job before it writes. A writer
     # that took the CAS would fail here; a payload write must not notice.
-    _resolve_route_job(user_id, "My Trip", "ferry-1", {})
+    _resolve_route_job(project_id, "ferry-1", {})
     with Session(engine) as sess:
         bump_lock_version(sess, project_id)
         sess.commit()
-    _resolve_route_job(user_id, "My Trip", "ferry-2", {})
+    _resolve_route_job(project_id, "ferry-2", {})
 
     for seg_id in ("ferry-1", "ferry-2"):
-        assert _load_segment(engine, user_id, "My Trip", seg_id).route_status == "resolved"
+        assert _load_segment(engine, project_id, seg_id).route_status == "resolved"
 
 
 def test_a_structural_save_cannot_clobber_a_landed_resolve(env, monkeypatch):
@@ -520,18 +532,18 @@ def test_a_structural_save_cannot_clobber_a_landed_resolve(env, monkeypatch):
 
     # A structural mutation loads its snapshot while both segments are pending.
     with Session(engine) as sess:
-        snapshot = segments_mod._repo.get_project(sess, user_id, "My Trip")
+        snapshot = segments_mod._repo.get_project(sess, project_id)
 
-    _resolve_route_job(user_id, "My Trip", "ferry-1", {})
-    assert _load_segment(engine, user_id, "My Trip", "ferry-1").route_status == "resolved"
+    _resolve_route_job(project_id, "ferry-1", {})
+    assert _load_segment(engine, project_id, "ferry-1").route_status == "resolved"
 
     # Saving the stale snapshot must be refused, not silently applied.
     snapshot.items.reverse()
     with Session(engine) as sess:
         with pytest.raises(StaleWriteError):
-            segments_mod._repo.save_project(sess, user_id, snapshot, check_version=True)
+            segments_mod._repo.save_project(sess, project_id, snapshot, check_version=True)
 
-    assert _load_segment(engine, user_id, "My Trip", "ferry-1").route_status == "resolved"
+    assert _load_segment(engine, project_id, "ferry-1").route_status == "resolved"
 
 
 def test_a_superseded_job_cannot_overwrite_a_newer_verdict(env, monkeypatch):
@@ -558,10 +570,10 @@ def test_a_superseded_job_cannot_overwrite_a_newer_verdict(env, monkeypatch):
         sess.commit()
 
     # An older job finishes and tries to write with its own stale token.
-    _resolve_route_job(user_id, "My Trip", "ferry-1", {},
+    _resolve_route_job(project_id, "ferry-1", {},
                        "2026-07-30T09:00:00Z")
 
-    seg = _load_segment(engine, user_id, "My Trip", "ferry-1")
+    seg = _load_segment(engine, project_id, "ferry-1")
     assert seg.route_status == "pending", "stale verdict overwrote the newer trigger"
     assert seg.route_started_at == "2026-07-30T10:00:00Z"
 
@@ -574,11 +586,11 @@ def test_two_triggers_in_flight_both_succeed(env, monkeypatch):
 
     for seg_id in ("ferry-1", "ferry-2"):
         resp = client.post(
-            f"/api/projects/My Trip/segments/{seg_id}/resolve-route", json={})
+            f"/api/projects/{_trip_id('My Trip')}/segments/{seg_id}/resolve-route", json={})
         assert resp.status_code == 202, resp.text
 
     for seg_id in ("ferry-1", "ferry-2"):
-        assert _load_segment(engine, user_id, "My Trip", seg_id).route_status == "pending"
+        assert _load_segment(engine, project_id, seg_id).route_status == "pending"
 
 
 # ── 6. Dispatch goes through the job queue (issue #173, phase C) ───────────────
@@ -603,16 +615,15 @@ def test_the_trigger_enqueues_onto_the_resolve_queue(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "enqueue", _spy_enqueue)
 
     resp = client.post(
-        "/api/projects/My Trip/segments/ferry-1/resolve-route", json={})
+        f"/api/projects/{_trip_id('My Trip')}/segments/ferry-1/resolve-route", json={})
     assert resp.status_code == 202
 
     assert seen["queue"] == segments_mod.QUEUE_RESOLVE
     assert seen["func"] is segments_mod._resolve_route_job
-    assert seen["args"][:3] == (user_id, "My Trip", "ferry-1")
+    assert seen["args"][:2] == (project_id, "ferry-1")
     # The started_at token is carried to the job so a superseded verdict is
     # discarded — see test_a_superseded_job_cannot_overwrite_a_newer_verdict.
-    assert seen["args"][4] == _load_segment(
-        engine, user_id, "My Trip", "ferry-1").route_started_at
+    assert seen["args"][3] == _load_segment(engine, project_id, "ferry-1").route_started_at
 
 
 # ── HAFAS-failure fallback logging ──────────────────────
@@ -760,7 +771,7 @@ def test_job_hafas_fallback_flagged_distinctly_from_clean_resolve(env, monkeypat
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
         mock_rail.return_value = type(
             "R", (), {"polyline": real_line, "degraded": False, "strategy": "straight", "source": "overpass"})()
-        _resolve_route_job(user_id, "My Trip", "seg-hafas-fail",
+        _resolve_route_job(project_id, "seg-hafas-fail",
                            {"hafas_provider": "vr", "train_number": "273"})
 
     hafas_stops = [
@@ -772,11 +783,11 @@ def test_job_hafas_fallback_flagged_distinctly_from_clean_resolve(env, monkeypat
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
         mock_rail.return_value = type(
             "R", (), {"polyline": real_line, "degraded": False, "strategy": "relation_uic", "source": "overpass"})()
-        _resolve_route_job(user_id, "My Trip", "seg-clean",
+        _resolve_route_job(project_id, "seg-clean",
                            {"hafas_provider": "vr", "train_number": "273"})
 
-    fallback_seg = _load_segment(engine, user_id, "My Trip", "seg-hafas-fail")
-    clean_seg = _load_segment(engine, user_id, "My Trip", "seg-clean")
+    fallback_seg = _load_segment(engine, project_id, "seg-hafas-fail")
+    clean_seg = _load_segment(engine, project_id, "seg-clean")
 
     # Neither is "degraded" — OSM found real track in both cases — so
     # route_hafas_failed is the only signal distinguishing them.
@@ -808,10 +819,10 @@ def test_hafas_failure_reason_is_persisted_on_the_resolved_segment(env, monkeypa
         mock_rail.return_value = type(
             "R", (), {"polyline": [[24.9414, 60.1719], [25.7294, 66.5039]],
                       "degraded": True, "strategy": "straight", "source": "overpass"})()
-        _resolve_route_job(user_id, "My Trip", "seg-why",
+        _resolve_route_job(project_id, "seg-why",
                            {"hafas_provider": "db", "train_number": "ICE 75"})
 
-    seg = _load_segment(engine, user_id, "My Trip", "seg-why")
+    seg = _load_segment(engine, project_id, "seg-why")
     assert seg.route_status == "resolved"
     assert seg.route_hafas_failed is True
     assert seg.route_error
@@ -838,10 +849,10 @@ def test_a_clean_resolve_leaves_route_error_empty(env, monkeypatch):
         mock_rail.return_value = type(
             "R", (), {"polyline": [[1.0, 1.0], [2.0, 2.0]],
                       "degraded": False, "strategy": "relation_uic", "source": "overpass"})()
-        _resolve_route_job(user_id, "My Trip", "seg-ok",
+        _resolve_route_job(project_id, "seg-ok",
                            {"hafas_provider": "vr", "train_number": "273"})
 
-    seg = _load_segment(engine, user_id, "My Trip", "seg-ok")
+    seg = _load_segment(engine, project_id, "seg-ok")
     assert seg.route_status == "resolved"
     assert seg.route_error is None
 

@@ -45,6 +45,18 @@ _ROUTE = json.dumps([[7.0, 45.0], [7.2, 44.0], [7.5, 44.6], [7.8, 44.2], [8.0, 4
 _NEW_ROUTE = json.dumps([[7.0, 45.0], [7.4, 45.9], [7.6, 45.1], [8.0, 45.5]])
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 def _segment(seg_id: str, status: str, polyline: str | None) -> str:
     return json.dumps({
         "id": seg_id,
@@ -112,8 +124,8 @@ def env(tmp_path, monkeypatch):
 
 
 _PAYLOADS = {
-    "full": lambda c: c.get("/api/geo/project?name=Trip"),
-    "simplified": lambda c: c.get("/api/geo/project/simplified?name=Trip&zoom=8"),
+    "full": lambda c: c.get(f"/api/geo/project?trip_id={_trip_id('Trip')}"),
+    "simplified": lambda c: c.get(f"/api/geo/project/simplified?trip_id={_trip_id('Trip')}&zoom=8"),
     "share simplified": lambda c: c.get(f"/api/share/{TOKEN}/geo/simplified?zoom=8"),
 }
 
@@ -151,7 +163,7 @@ def test_the_hash_is_of_the_string_meta_hands_the_client(env):
     # a resolve; a hash of anything else would never match, and the patch
     # would never be let go.
     client, *_ = env
-    meta = client.get("/api/projects/Trip/meta")
+    meta = client.get(f"/api/projects/{_trip_id('Trip')}/meta")
     assert meta.status_code == 200
     polyline = next(
         i["segment"]["route_polyline"] for i in meta.json()["items"]
@@ -175,7 +187,7 @@ def test_a_resolve_verdict_is_served_past_the_caches(env, payload):
         _repo.update_segment_fields(sess, pid, "resolved", {
             "route_status": "resolved", "route_polyline": _NEW_ROUTE})
         sess.commit()
-    bust_geo_cache(uid, "Trip")
+    bust_geo_cache(pid)
 
     segs = _segments(fetch(client))
     assert segs["pending"]["route_status"] == "resolved"

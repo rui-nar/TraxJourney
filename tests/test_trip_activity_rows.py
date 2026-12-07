@@ -36,6 +36,18 @@ _ENVELOPE = "v1.d3JhcHBlZA==.Y2lwaGVydGV4dA=="
 repo = ProjectRepo()
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def engine(monkeypatch):
     engine = create_engine("sqlite:///:memory:",
@@ -110,10 +122,18 @@ def _strava_activity(sid: int = _STRAVA_ID, name: str = "Morning ride") -> Activ
     })
 
 
+def _pid(engine, owner: int, trip: str) -> int:
+    """The row id of *owner*'s trip *trip*: the repo addresses trips by id."""
+    with Session(engine) as sess:
+        return sess.exec(select(DBProject.id).where(
+            DBProject.user_info_id == owner, DBProject.name == trip)).one()
+
+
 def _add(engine, owner: int, trip: str, activities, adder: int | None = None):
     def _mutate(project):
         project.add_activities(activities)
-    return repo.save_project_with_retry(owner, trip, _mutate, activity_user_id=adder)
+    return repo.save_project_with_retry(
+        _pid(engine, owner, trip), _mutate, activity_user_id=adder)
 
 
 def _two_trips_one_ride(engine):
@@ -319,9 +339,9 @@ def test_a_save_never_writes_or_references_another_trips_row(engine):
     uid, a, b = _two_trips_one_ride(engine)
     before = _get(engine, 2)
     with Session(engine) as sess:
-        project = repo.get_project(sess, uid, "A")
+        project = repo.get_project(sess, _pid(engine, uid, "A"))
         project.items.append(ProjectItem(item_type="activity", activity_id=2))
-        repo.save_project(sess, uid, project)
+        repo.save_project(sess, _pid(engine, uid, "A"), project)
 
     assert _items(engine, a) == [1]
     assert _items(engine, b) == [2]
@@ -338,9 +358,9 @@ def test_a_save_carrying_another_trips_row_as_an_activity_copies_it(engine):
     with Session(engine) as sess:
         walk = repo._row_to_activity(sess.get(DBActivity, -8))
         walk.name = "Walk, renamed"
-        project = repo.get_project(sess, uid, "A")
+        project = repo.get_project(sess, _pid(engine, uid, "A"))
         project.add_activities([walk])
-        repo.save_project(sess, uid, project)
+        repo.save_project(sess, _pid(engine, uid, "A"), project)
 
     assert _get(engine, -8) == before
     (copy_id,) = set(_items(engine, a)) - {1}
@@ -354,9 +374,9 @@ def test_a_held_row_is_not_rewritten_by_a_save(engine):
     uid, a, _b = _two_trips_one_ride(engine)
     before = _get(engine, 1)
     with Session(engine) as sess:
-        project = repo.get_project(sess, uid, "A", include_heavy=False)
+        project = repo.get_project(sess, _pid(engine, uid, "A"), include_heavy=False)
         project.activities[0].name = "Changed in memory"
-        repo.save_project(sess, uid, project)
+        repo.save_project(sess, _pid(engine, uid, "A"), project)
 
     after = _get(engine, 1)
     assert after == before
@@ -677,7 +697,7 @@ def test_adding_over_the_api_to_two_trips_gives_each_its_own_row(engine, client)
         "map": {"summary_polyline": _POLY}}]}
     for trip in ("One", "Two"):
         assert http.post("/api/projects/", json={"name": trip}).status_code == 201
-        assert http.post(f"/api/projects/{trip}/activities", json=body).status_code == 200
+        assert http.post(f"/api/projects/{_trip_id(trip)}/activities", json=body).status_code == 200
 
     with Session(engine) as sess:
         rows = sess.exec(select(DBActivity)).all()
@@ -691,7 +711,7 @@ def test_a_trip_payload_carries_no_shared_with_others(engine, client):
     _row(engine, 1, owner=uid, strava_id=_STRAVA_ID, strava_user_id=uid)
     _trip(engine, uid, "A", [1])
 
-    for path in ("/api/projects/A", "/api/projects/A/meta"):
+    for path in (f"/api/projects/{_trip_id('A')}", f"/api/projects/{_trip_id('A')}/meta"):
         resp = http.get(path)
         assert resp.status_code == 200, resp.text
         assert "shared_with_others" not in resp.text
@@ -719,9 +739,9 @@ def test_a_loaded_activity_carries_its_strava_id_split_family_and_snapshot(engin
     _trip(engine, uid, "A", [1, -5])
 
     with Session(engine) as sess:
-        acts = {a.id: a for a in repo.get_project(sess, uid, "A").activities}
+        acts = {a.id: a for a in repo.get_project(sess, _pid(engine, uid, "A")).activities}
         light = {a.id: a for a in repo.get_project(
-            sess, uid, "A", include_heavy=False).activities}
+            sess, _pid(engine, uid, "A"), include_heavy=False).activities}
 
     head, tail = acts[1], acts[-5]
     assert (head.strava_id, head.split_root_id, head.split_base_name) == (

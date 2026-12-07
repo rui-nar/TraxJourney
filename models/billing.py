@@ -2,10 +2,10 @@
 
 Two tables, deliberately separate:
 
-* ``Subscription`` mirrors what the payment provider says about a user. It is a
-  *cache* of provider state, rewritten by webhooks; the provider remains the
-  source of truth. ``admin_override_plan`` sits alongside it so a comped or
-  support-granted plan survives untouched when a webhook rewrites the rest.
+* ``Subscription`` holds what belongs to the account (the Stripe customer, an
+  operator's comp, the #441 contract), and ``StoreSubscription`` one row per
+  subscription in any store: a *cache* of provider state, rewritten by
+  webhooks; the provider remains the source of truth (#482).
 * ``UserUsage`` is a running counter of bytes on disk, incremented/decremented
   on upload and delete. Quota checks read this instead of walking the
   filesystem — ``src.admin.storage.dir_size`` takes seconds on a photo-heavy
@@ -15,46 +15,31 @@ Two tables, deliberately separate:
 from __future__ import annotations
 
 import time
+import uuid
 
+import sqlalchemy
 import sqlmodel
 
 
 class Subscription(sqlmodel.SQLModel, table=True):
-    """Per-user subscription state, as last reported by the payment provider."""
+    """What belongs to the account, whatever store sold its plan (#482).
+
+    The state of each subscription lives in :class:`StoreSubscription`, one row
+    per subscription; the plan in force is read from those rows
+    (``entitlements.governing_row``). This row keeps the Stripe customer, the
+    operator's comp, the #441 contract and consent, and the account's token
+    for in-app purchases.
+    """
 
     id: int | None = sqlmodel.Field(default=None, primary_key=True)
     user_info_id: int = sqlmodel.Field(
         foreign_key="userinfo.id", unique=True, index=True
     )
-    # Plan this subscription grants while ``status`` is live: a plans.py id.
-    plan: str = sqlmodel.Field(default="free")
-    # Provider status verbatim ("active", "trialing", "past_due", "canceled", …);
-    # "none" when the user has never checked out.
-    status: str = sqlmodel.Field(default="none")
-    provider: str = sqlmodel.Field(default="stripe")
-    # Provider identifiers. The customer id is indexed because webhooks arrive
-    # keyed by customer, not by our user id.
+    # The account's Stripe customer. Indexed because webhooks arrive keyed by
+    # customer, not by our user id. Every checkout reuses it (#482, D8).
     provider_customer_id: str = sqlmodel.Field(default="", index=True)
-    provider_subscription_id: str = sqlmodel.Field(default="")
-    # End of the paid period, unix seconds. Access is granted up to this instant
-    # even after a cancellation, which is what "cancel at period end" means.
-    current_period_end: float = sqlmodel.Field(default=0.0)
-    cancel_at_period_end: bool = sqlmodel.Field(default=False)
-    # A tier change the provider has agreed to but not applied yet — a downgrade
-    # waits for the paid period to end (issue #153). Stored separately from
-    # ``plan`` because the plan in force is still the old one: overwriting it
-    # would downgrade the account the moment they asked, which is the opposite
-    # of what "at the end of the period" means. "" = nothing pending.
-    pending_plan: str = sqlmodel.Field(default="")
-    # When the pending change takes effect, unix seconds.
-    pending_plan_at: float = sqlmodel.Field(default=0.0)
     # Operator-granted plan, independent of any payment ("" = no override).
     admin_override_plan: str = sqlmodel.Field(default="")
-    # Last provider event applied, for idempotent webhook replay.
-    last_event_id: str = sqlmodel.Field(default="")
-    # Provider timestamp of the last applied event, so a redelivered *older*
-    # event cannot move state backwards (webhooks arrive out of order).
-    last_event_at: float = sqlmodel.Field(default=0.0)
     # The current contract (issue #441): the subscription that started while
     # no other subscription of the account was running, and when it started
     # being paid for, unix seconds. The withdrawal window runs from its day.
@@ -74,6 +59,65 @@ class Subscription(sqlmodel.SQLModel, table=True):
     # purchase's; Stripe keeps every session's own record too.
     terms_accepted_at: float = sqlmodel.Field(default=0.0)
     terms_version: str = sqlmodel.Field(default="")
+    # Ties an in-app purchase to the account that made it (#581, D7): a random
+    # UUID with hyphens (StoreKit requires that form), never derived from the
+    # account id. The client passes it as the purchase's account token.
+    store_account_token: str = sqlmodel.Field(
+        default_factory=lambda: str(uuid.uuid4()), unique=True, index=True
+    )
+    updated_at: float = sqlmodel.Field(default_factory=time.time)
+
+
+class StoreSubscription(sqlmodel.SQLModel, table=True):
+    """One subscription, in one store, as that store last reported it (#482).
+
+    A cache of the store's state, written only by
+    ``subscriptions.apply_store_state``. An account can hold several rows —
+    an ended subscription and its successor, or two bought at once — and the
+    plan in force comes from all of them (``entitlements.governing_row``).
+    Statuses use Stripe's vocabulary in every store (D4).
+    """
+
+    __tablename__ = "store_subscription"
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint(
+            "store", "external_id", name="uq_store_subscription_store_external_id"),
+    )
+
+    id: int | None = sqlmodel.Field(default=None, primary_key=True)
+    user_info_id: int = sqlmodel.Field(foreign_key="userinfo.id", index=True)
+    # "stripe", "app_store" or "play".
+    store: str
+    # Stripe subscription id; Apple originalTransactionId; Play purchase token.
+    external_id: str
+    # Stripe customer id; "" for the app stores. Indexed: webhooks name it.
+    customer_id: str = sqlmodel.Field(default="", index=True)
+    # Stripe price lookup key, or the store's product id (plans.store_product_id).
+    product_id: str = sqlmodel.Field(default="")
+    # Plan this subscription grants while ``status`` is live: a plans.py id.
+    plan: str = sqlmodel.Field(default="free")
+    # Store status in Stripe's vocabulary ("active", "past_due", "canceled", …).
+    status: str = sqlmodel.Field(default="none")
+    # End of the paid period, unix seconds. Access is granted up to this instant
+    # even after a cancellation, which is what "cancel at period end" means.
+    current_period_end: float = sqlmodel.Field(default=0.0)
+    cancel_at_period_end: bool = sqlmodel.Field(default=False)
+    # A tier change agreed now and applied later, for this subscription — a
+    # downgrade waits for the paid period to end (issue #153). "" = nothing.
+    pending_plan: str = sqlmodel.Field(default="")
+    # When the pending change takes effect, unix seconds.
+    pending_plan_at: float = sqlmodel.Field(default=0.0)
+    # When the pending change was last read from Stripe, unix seconds: taken
+    # before the read, so an answer read earlier never replaces one read later
+    # (U1R3). Schedule events are only a signal to read it again.
+    schedule_checked_at: float = sqlmodel.Field(default=0.0)
+    # The last store event applied to this row, and its store timestamp: the
+    # ordering guard, per subscription (D3).
+    last_event_id: str = sqlmodel.Field(default="")
+    last_event_at: float = sqlmodel.Field(default=0.0)
+    # "production" / "sandbox" for the app stores, "" for Stripe.
+    environment: str = sqlmodel.Field(default="")
+    created_at: float = sqlmodel.Field(default_factory=time.time)
     updated_at: float = sqlmodel.Field(default_factory=time.time)
 
 

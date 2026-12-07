@@ -3,9 +3,9 @@
 Routes:
     POST   /api/projects/import              — upload a .traxj file
     POST   /api/projects/import-zip          — upload a ZIP (.traxj + photos)
-    GET    /api/projects/{name}/export       — download project as GPX file
-    GET    /api/projects/{name}/export-traxj — download project as .traxj JSON
-    GET    /api/projects/{name}/export-zip   — download ZIP (.traxj + photos)
+    GET    /api/projects/{trip_id}/export    — download project as GPX file
+    GET    /api/projects/{trip_id}/export-traxj — download project as .traxj JSON
+    GET    /api/projects/{trip_id}/export-zip   — download ZIP (.traxj + photos)
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ from api.geo import bust_geo_cache
 from api.photo_locks import photo_lock
 from api.photo_order import remove as remove_from_order
 from api.photo_write import PhotoWriteConflict, mutate_photos
-from api.project_access import OwnerParam, resolve_project
+from api.project_access import resolve_trip
 import api.project_shared as project_shared
 from api.project_shared import (
     _DATA_DIR, _repo, bust_project_payloads, queue_share_tiles_refresh, queue_stats_refresh,
@@ -62,7 +62,7 @@ from src.project.photo_placement import already_present, place_photos
 from src.project.project_io import InvalidProjectFile, ProjectIO
 from src.project.repo_transfer import (
     Placement, PhotoRemoval, PhotoUpgradeRunning, ProjectNameTaken, SpanCheck,
-    photo_upgrade_running,
+    WrittenTrip, photo_upgrade_running,
 )
 from src.project.staged_photos import StagedPhotos, staged_total
 from src.project.zip_import import MANIFEST_NAME, InvalidTripArchive, read_trip_zip
@@ -79,6 +79,10 @@ _log = get_logger(__name__)
 # ── Response schemas ──────────────────────────────────────────────────────────
 
 class ImportedOut(BaseModel):
+    trip_id: Optional[str] = Field(
+        description="The imported trip's permanent id: a new one, unless the "
+                    "trip was replaced. Null only when a new trip was renamed "
+                    "or deleted before this answer")
     name: str = Field(description="Name of the imported project")
     outcome: Literal["created", "copied", "replaced"] = Field(
         description="created: a new trip under the file's name; copied: a new "
@@ -398,9 +402,9 @@ async def import_project(
 
     name = fname[: -len(ProjectIO.EXTENSION)]
     copy = on_conflict == "copy"
-    removals = None
+    replaced = None
     with get_session() as sess:
-        taken = _repo.project_exists(sess, user_info_id, name)
+        taken = _repo.name_taken(sess, user_info_id, name)
         # Refused before the plan limit is checked: at the limit the user must
         # still learn the name is taken and get to choose (issue #452).
         if taken and on_conflict is None:
@@ -409,38 +413,40 @@ async def import_project(
             # The same trip, new content: no new trip, so no limit on the
             # number of trips. Its length is checked before the commit.
             try:
-                removals = _repo.replace_project(
+                replaced = _repo.replace_project(
                     sess, user_info_id, name, project, data_dir=project_shared._DATA_DIR,
                     span_check=_trip_days_check(user_info_id))
             except PhotoUpgradeRunning:
                 return _photo_upgrade_running()
-        if removals is None:
+        if replaced is None:
             # A copy or a new name is a new trip. The storage quota does not
             # apply: nothing lands on disk. The size is bounded by
             # MAX_IMPORT_BYTES instead, whatever the plan (issue #434).
             ensure_project_quota(sess, user_info_id)
             try:
-                imported = _repo.import_project(
+                written = _repo.import_project(
                     sess, user_info_id, name, project, copy=copy,
                     span_check=_trip_days_check(user_info_id))
             except ProjectNameTaken:
                 # A concurrent request took the name after the check above.
                 return _name_conflict(name)
         else:
-            imported = name
-    if removals is not None:
-        _remove_photos(removals)
-        queue_stats_refresh(background_tasks, user_info_id, imported)
-        queue_share_tiles_refresh(background_tasks, user_info_id, imported)
-    # Cached payloads of this name are now wrong: the replaced trip's, or a
-    # deleted trip's of the same name (issue #178).
-    bust_geo_cache(user_info_id, imported)
+            written = replaced.trip
+    if replaced is not None:
+        _remove_photos(replaced.removals)
+        queue_stats_refresh(background_tasks, written.project_id)
+        queue_share_tiles_refresh(background_tasks, written.project_id)
+    # Cached payloads of this trip are now wrong: the replaced trip's, or, as
+    # SQLite can reuse a deleted row's id, a deleted trip's (issue #178).
+    bust_geo_cache(written.project_id)
 
-    if removals is not None:
+    if replaced is not None:
         outcome = "replaced"
     else:
-        outcome = "created" if imported == name else "copied"
-    return {"name": imported, "outcome": outcome}
+        outcome = "created" if written.name == name else "copied"
+    # The id of the row the import wrote, never a lookup by name after the
+    # commit, which a rename or delete in between would defeat (U1R1-1).
+    return {"trip_id": written.trip_id, "name": written.name, "outcome": outcome}
 
 
 router.add_api_route(
@@ -521,12 +527,13 @@ def _ensure_room(sess, user_info_id: int, incoming: int) -> None:
 def _ingest_zip(
     user_info_id: int, name: str, project: Project, staged: StagedPhotos,
     on_conflict: Optional[str],
-) -> Tuple[Optional[str], Optional[List[PhotoRemoval]], List[Placement]]:
+) -> Tuple[Optional[WrittenTrip], Optional[List[PhotoRemoval]], List[Placement]]:
     """Check the storage quota and write the trip; place no file.
 
-    Returns the trip's name (None when the name was taken meanwhile and no
-    ``on_conflict`` was given), the photo files a Replace dropped, and the
-    staged photos to move into place, all as of the commit.
+    Returns the trip written (None when the name was taken meanwhile and no
+    ``on_conflict`` was given), the photo files a Replace dropped (None for a
+    new trip), and the staged photos to move into place, all as of the
+    commit.
 
     The quota counts every staged photo, less, on a Replace only, those the
     trip already has in place: a copy or a new name places every one. An
@@ -534,29 +541,29 @@ def _ingest_zip(
     already over its limit can still restore a trip that adds nothing.
     """
     placements: List[Placement] = []
-    removals = None
+    replaced = None
     data_dir = project_shared._DATA_DIR
     with get_session() as sess:
-        if on_conflict == "replace" and _repo.project_exists(sess, user_info_id, name):
+        if on_conflict == "replace" and _repo.name_taken(sess, user_info_id, name):
             skip = already_present(sess, user_info_id, name, project, data_dir=data_dir)
             _ensure_room(sess, user_info_id, staged_total(staged, skip))
-            removals = _repo.replace_project(
+            replaced = _repo.replace_project(
                 sess, user_info_id, name, project, data_dir=data_dir,
                 staged=staged, placements=placements,
                 span_check=_trip_days_check(user_info_id))
-        if removals is not None:
-            return name, removals, placements
+        if replaced is not None:
+            return replaced.trip, replaced.removals, placements
         # A new trip, or the trip to replace went meanwhile.
         ensure_project_quota(sess, user_info_id)
         _ensure_room(sess, user_info_id, staged_total(staged))
         try:
-            imported = _repo.import_project(
+            written = _repo.import_project(
                 sess, user_info_id, name, project, copy=on_conflict == "copy",
                 staged=staged, placements=placements,
                 span_check=_trip_days_check(user_info_id))
         except ProjectNameTaken:
             return None, None, []
-    return imported, None, placements
+    return written, None, placements
 
 
 #: photo_lock's key for each placement kind: the one that kind's uploads take.
@@ -629,12 +636,13 @@ async def import_project_zip(
 
     # Settled before the archive is read: reading it can take minutes.
     with get_session() as sess:
-        taken = _repo.project_exists(sess, user_info_id, name)
+        taken = _repo.name_taken(sess, user_info_id, name)
         if taken and on_conflict is None:
             return _name_conflict(name)
         if not (taken and on_conflict == "replace"):
             ensure_project_quota(sess, user_info_id)
-        elif photo_upgrade_running(sess, _repo.project_id_for(sess, user_info_id, name)):
+        elif ((trip := _repo.trip_to_replace(sess, user_info_id, name)) is not None
+              and photo_upgrade_running(sess, trip.id)):
             # Refused before minutes of reading. replace_project's own check,
             # under the write lock, is still the one that decides.
             return _photo_upgrade_running()
@@ -650,12 +658,12 @@ async def import_project_zip(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
         try:
-            imported, removals, placements = await run_in_threadpool(
+            written, removals, placements = await run_in_threadpool(
                 _ingest_zip, user_info_id, name, project, staged, on_conflict)
         except PhotoUpgradeRunning:
             # An apply started while the archive was read.
             return _photo_upgrade_running()
-        if imported is None:
+        if written is None:
             # A concurrent request took the name after the check above.
             return _name_conflict(name)
 
@@ -674,17 +682,19 @@ async def import_project_zip(
             await run_in_threadpool(shutil.rmtree, staging, ignore_errors=True)
 
     if removals is not None:
-        queue_stats_refresh(background_tasks, user_info_id, imported)
-        queue_share_tiles_refresh(background_tasks, user_info_id, imported)
-    # Cached payloads of this name are now wrong: the replaced trip's, or a
-    # deleted trip's of the same name (issue #178).
-    bust_geo_cache(user_info_id, imported)
+        queue_stats_refresh(background_tasks, written.project_id)
+        queue_share_tiles_refresh(background_tasks, written.project_id)
+    # Cached payloads of this trip are now wrong: the replaced trip's, or, as
+    # SQLite can reuse a deleted row's id, a deleted trip's (issue #178).
+    bust_geo_cache(written.project_id)
 
     if removals is not None:
         outcome = "replaced"
     else:
-        outcome = "created" if imported == name else "copied"
-    return {"name": imported, "outcome": outcome}
+        outcome = "created" if written.name == name else "copied"
+    # The id of the row the import wrote, never a lookup by name after the
+    # commit, which a rename or delete in between would defeat (U1R1-1).
+    return {"trip_id": written.trip_id, "name": written.name, "outcome": outcome}
 
 
 router.add_api_route(
@@ -714,18 +724,17 @@ _SEGMENT_GPX_POINTS = 50
 _SAFE_NAME = re.compile(r"[^\w\-. ]")
 
 
-@router.get("/{name}/export", summary="Export project as GPX")
+@router.get("/{trip_id}/export", summary="Export project as GPX")
 def export_project_gpx(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Build and send the project as a GPX file."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project = _repo.get_project(
-            sess, row.user_info_id, name,
+            sess, row.id,
         )
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
@@ -894,18 +903,17 @@ def _traxj_document(project) -> Dict[str, Any]:
     return data
 
 
-@router.get("/{name}/export-traxj", summary="Export project as .traxj file")
+@router.get("/{trip_id}/export-traxj", summary="Export project as .traxj file")
 def export_project_traxj(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Download the project as a .traxj JSON file (no embedded photos)."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         project = _repo.get_project(
-            sess, row.user_info_id, name,
+            sess, row.id,
             journal_user_id=user_info_id,
         )
     if project is None:
@@ -943,22 +951,21 @@ def _iter_chunks(spool: IO[bytes]) -> Iterator[bytes]:
         spool.close()
 
 
-@router.get("/{name}/export-zip", summary="Export project as ZIP (with photos)")
+@router.get("/{trip_id}/export-zip", summary="Export project as ZIP (with photos)")
 def export_project_zip(
-    name: str,
+    trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
-    owner: OwnerParam = None,
 ):
     """Download a ZIP containing the .traxj file, the memory photos and the
     caller's own journal photos (#469)."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        row = resolve_project(sess, user_info_id, name, owner)
+        row = resolve_trip(sess, user_info_id, trip_id)
         # Memory photos live under the project OWNER's data dir (issue #106) —
         # not the caller's, who may be a companion.
         owner_dir_id = str(row.user_info_id)
         project = _repo.get_project(
-            sess, row.user_info_id, name,
+            sess, row.id,
             journal_user_id=user_info_id,
         )
     if project is None:

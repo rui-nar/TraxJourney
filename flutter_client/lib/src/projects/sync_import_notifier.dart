@@ -114,10 +114,18 @@ class SyncImportNotifier extends ChangeNotifier {
     // Polarsteps memory text is encrypted when the user owns the trip and the
     // account is encrypted (#505); while the key is locked, an import with
     // steps doesn't start (#506). Strava activities alone need no key.
-    // Ownership comes from the session's own id: the dialog's ref is built
-    // from the URL and has no server role (its default says "owner").
-    final owned =
-        ref.resolveRoleFor(_api.tokenUserId?.toString()).role == 'owner';
+    // Ownership comes from the server (#681 D9b): the dialog's ref may be
+    // built from the URL, which carries no owner. Only steps need it.
+    var owned = false;
+    if (psToImport.isNotEmpty) {
+      try {
+        owned = await _ownsTrip(ref);
+      } on Exception catch (e) {
+        error = e.toString().replaceFirst('Exception: ', '');
+        notifyListeners();
+        return 0;
+      }
+    }
     final blocked = owned && psToImport.isNotEmpty
         ? encryption.writeBlockedMessage
         : null;
@@ -178,8 +186,8 @@ class SyncImportNotifier extends ChangeNotifier {
           final encName = owned ? await encryption.protect(name) : name;
           final encDescription =
               owned ? await encryption.protect(description) : description;
-          final result = await _api.post(ref.withOwner('/api/memories/'), {
-            'project_name': ref.name,
+          final result = await _api.post('/api/memories/', {
+            'trip_id': ref.id,
             'date': date,
             'geo_mode': (lat != null && lon != null) ? 'custom' : 'start_of_day',
             'name': ?encName,
@@ -218,6 +226,23 @@ class SyncImportNotifier extends ChangeNotifier {
       notifyListeners();
     }
     return created;
+  }
+
+  /// Whether the signed-in user owns [ref]'s trip, as the server says (#681
+  /// D9b): the ref's owner when it is known, else the trip's `/meta`
+  /// `owner_id`. Throws when neither can say — the import then fails; it
+  /// never guesses "owner", since ownership picks the key memories go under.
+  Future<bool> _ownsTrip(ProjectRef ref) async {
+    var ownerId = ref.ownerId;
+    if (ownerId == null) {
+      final meta = await _api.get(ref.path('/meta')) as Map<String, dynamic>;
+      ownerId = meta['owner_id'] as int?;
+    }
+    final self = _api.tokenUserId;
+    if (ownerId == null || self == null) {
+      throw Exception('Could not check who owns this trip');
+    }
+    return ownerId == self;
   }
 
   Future<void> _uploadPhotoFromUrl(String memId, String photoUrl) async {

@@ -24,14 +24,18 @@ from sqlalchemy import delete, func, update
 from sqlmodel import select
 
 from api.deps import require_admin
-from models.billing import Subscription, SubscriptionRefund
+from models.billing import StoreSubscription, Subscription, SubscriptionRefund
 from models.db import get_session
 from models.project_db import DBActivity, DBMemory, DBProject
 from models.user import LocalUser, UserInfo
 from src.admin.storage import cached_user_storage, refresh_storage_cache
 from src.admin.tiers import user_encryption_tier, user_encryption_tiers
 from src.auth import session_epoch
-from src.billing.entitlements import plan_display_name, plan_from_subscription
+from src.billing.entitlements import (
+    governing_row,
+    plan_display_name,
+    plan_from_subscription,
+)
 from src.billing.plans import FREE, PLAN_ORDER
 from src.billing.subscriptions import lock_account, set_admin_override
 from src.billing.gateway import GatewayError, get_gateway
@@ -204,30 +208,43 @@ def _stripe_customer_url(customer_id: str) -> str | None:
     return base + customer_id
 
 
-def _billing_fields(sub: Subscription | None) -> dict:
+def _billing_fields(sub: Subscription | None,
+                    rows: list[StoreSubscription] = ()) -> dict:
     """Plan/comp/Stripe-link fields for one user's ``UserRow``/``SearchResult``.
 
-    ``sub`` is ``None`` for a user who never checked out and was never comped —
-    plain ``free``, same as a subscription row with no plan and no override.
+    ``sub`` is the account's billing row, ``None`` for a user who never checked
+    out and was never comped; ``rows`` its subscriptions, of which the one
+    deciding the plan (#482, D2) gives the plan and status. No row at all is
+    plain ``free``.
     """
-    if sub is None:
-        return {
-            "plan": FREE,
-            "plan_name": plan_display_name(FREE),
-            "is_comped": False,
-            "subscription_status": "none",
-            "stripe_customer_url": None,
-        }
-    plan = sub.admin_override_plan or plan_from_subscription(
-        sub.plan, sub.status, sub.current_period_end
-    )
+    governing = governing_row(rows)
+    plan = (sub.admin_override_plan if sub else "") or (
+        plan_from_subscription(governing.plan, governing.status,
+                               governing.current_period_end)
+        if governing else FREE)
     return {
         "plan": plan,
         "plan_name": plan_display_name(plan),
-        "is_comped": bool(sub.admin_override_plan),
-        "subscription_status": sub.status or "none",
-        "stripe_customer_url": _stripe_customer_url(sub.provider_customer_id),
+        "is_comped": bool(sub and sub.admin_override_plan),
+        "subscription_status": (governing.status if governing else "") or "none",
+        "stripe_customer_url": _stripe_customer_url(
+            sub.provider_customer_id if sub else ""),
     }
+
+
+def _store_rows_by_user(sess, user_ids=None) -> dict[int, list[StoreSubscription]]:
+    """The subscription rows of the listed users (``None``: everyone's), in
+    one query rather than one per user."""
+    query = select(StoreSubscription)
+    if user_ids is not None:
+        ids = list(user_ids)
+        if not ids:
+            return {}
+        query = query.where(StoreSubscription.user_info_id.in_(ids))
+    out: dict[int, list[StoreSubscription]] = {}
+    for row in sess.exec(query).all():
+        out.setdefault(row.user_info_id, []).append(row)
+    return out
 
 
 def _log_level_response() -> LogLevelResponse:
@@ -272,6 +289,7 @@ def stats(_admin: Annotated[dict, Depends(require_admin)]):
         subs_by_user = {
             s.user_info_id: s for s in sess.exec(select(Subscription)).all()
         }
+        rows_by_user = _store_rows_by_user(sess)
         # Snapshot the plain profile fields before leaving the session so the
         # (potentially slow) storage walk below holds no DB connection.
         profiles = [
@@ -297,7 +315,7 @@ def stats(_admin: Annotated[dict, Depends(require_admin)]):
             storage_bytes=storage,
             encryption_tier=tiers.get(uid, "none"),
             is_admin=is_admin,
-            **_billing_fields(subs_by_user.get(uid)),
+            **_billing_fields(subs_by_user.get(uid), rows_by_user.get(uid, [])),
         ))
 
     recent = sum(
@@ -350,6 +368,7 @@ def search_users(
             .limit(limit)
         ).all()
         tiers = user_encryption_tiers(sess, [ui.id for ui, _, _ in rows])
+        rows_by_user = _store_rows_by_user(sess, [ui.id for ui, _, _ in rows])
         return [
             SearchResult(
                 id=ui.id,
@@ -359,7 +378,7 @@ def search_users(
                 auth_provider=ui.auth_provider,
                 encryption_tier=tiers[ui.id],
                 is_admin=bool(ui.is_admin),
-                **_billing_fields(sub),
+                **_billing_fields(sub, rows_by_user.get(ui.id, [])),
             )
             for ui, lu, sub in rows
         ]

@@ -416,12 +416,14 @@ tile fetcher, using the server's `MAPBOX_TOKEN` — and prints the same
 summary line, without going through a job row, quota or the queue:
 
 ```
-python -m src.video.bench --project "Tour de France" --owner 3 \
+python -m src.video.bench --trip-id 3f2b9c0e8d7a4b1c9e6f5a4d3c2b1a09 \
     --length 90 --height 1080 [--format mobile] [--camera variable] \
     [--preview] [--crf 20] [--tune animation] \
     [--dump-frames 450,1350,2250] [--out DIR] [--profile FILE]
 ```
 
+- `--trip-id` is the trip's `trip_id`, its permanent id
+  (`project.public_id`, #681); a rename does not change it.
 - `--camera` is passed to the renderer as-is: `variable` (default),
   `overview`, `fixed` or `fixed_strict`.
 - `--preview` renders the low-resolution animated WebP preview
@@ -451,7 +453,7 @@ user's render:
 
 ```
 docker compose run --rm worker-video python -m src.video.bench \
-    --project "Tour de France" --owner 3 --length 90 --height 1080
+    --trip-id 3f2b9c0e8d7a4b1c9e6f5a4d3c2b1a09 --length 90 --height 1080
 ```
 
 Encoder candidates (D7: `-crf` 18–21, with and without `-tune animation`) are

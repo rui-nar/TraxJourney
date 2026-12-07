@@ -100,15 +100,16 @@ class _JoinTripScreenState extends State<JoinTripScreen> {
       );
       if (!mounted) return;
       _refreshProjectsList();
+      // By the trip id the accept answered with (#681 D12).
       context.go(
-          joined.withOwner('/view?project=${Uri.encodeComponent(joined.name)}'));
+          Uri(path: '/view', queryParameters: joined.routeParams).toString());
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.statusCode == 409) {
-        // The caller owns this trip — just open it (as owner, no ?owner=).
-        final name = _preview?.projectName ?? '';
+        // The caller owns this trip. The refusal carries no trip id, and a
+        // name finds no trip (#681), so it is opened from the list.
         _refreshProjectsList();
-        context.go('/view?project=${Uri.encodeComponent(name)}');
+        context.go('/projects');
         return;
       }
       setState(() {

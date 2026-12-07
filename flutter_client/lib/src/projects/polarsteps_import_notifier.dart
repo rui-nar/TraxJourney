@@ -123,7 +123,7 @@ class PolarstepsImportNotifier extends ChangeNotifier {
       final tripId = trip['id'] as int;
       final ref = _projectRef;
       final projectParam = ref != null
-          ? ref.withOwner('?project_name=${Uri.encodeComponent(ref.name)}')
+          ? '?for_trip=${Uri.encodeComponent(ref.id)}'
           : '';
       final raw = await _api.get(
               '/api/polarsteps/trips/$tripId/steps$projectParam')
@@ -243,10 +243,16 @@ class PolarstepsImportNotifier extends ChangeNotifier {
         .toList();
     if (toImport.isEmpty) return 0;
 
-    // Who owns the trip, from the session's own id: the screen's ref is built
-    // from the URL and has no server role (its default says "owner").
-    final owned =
-        ref.resolveRoleFor(_api.tokenUserId?.toString()).role == 'owner';
+    // Who owns the trip comes from the server (#681 D9b): the screen's ref may
+    // be built from the URL, which carries no owner.
+    final bool owned;
+    try {
+      owned = await _ownsTrip(ref);
+    } on Exception catch (e) {
+      error = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+      return 0;
+    }
     final blocked = owned ? encryption.writeBlockedMessage : null;
     if (blocked != null) {
       error = blocked;
@@ -334,7 +340,7 @@ class PolarstepsImportNotifier extends ChangeNotifier {
       final encDescription =
           owned ? await encryption.protect(description) : description;
       final body = <String, dynamic>{
-        'project_name': ref.name,
+        'trip_id': ref.id,
         'date': date,
         'geo_mode': (lat != null && lon != null) ? 'custom' : 'start_of_day',
         'name': ?encName,
@@ -343,7 +349,7 @@ class PolarstepsImportNotifier extends ChangeNotifier {
         'lon': ?lon,
         'polarsteps_step_id': ?stepId,
       };
-      final result = await _postWithRetry(ref.withOwner('/api/memories/'), body);
+      final result = await _postWithRetry('/api/memories/', body);
       final memId = result['id']?.toString();
       var photosAttempted = 0;
       var photosSucceeded = 0;
@@ -395,6 +401,23 @@ class PolarstepsImportNotifier extends ChangeNotifier {
       '/api/memories/$memId/photos/from-url',
       {'url': photoUrl, 'order': order},
     );
+  }
+
+  /// Whether the signed-in user owns [ref]'s trip, as the server says (#681
+  /// D9b): the ref's owner when it is known, else the trip's `/meta`
+  /// `owner_id`. Throws when neither can say — the import then fails; it
+  /// never guesses "owner", since ownership picks the key memories go under.
+  Future<bool> _ownsTrip(ProjectRef ref) async {
+    var ownerId = ref.ownerId;
+    if (ownerId == null) {
+      final meta = await _api.get(ref.path('/meta')) as Map<String, dynamic>;
+      ownerId = meta['owner_id'] as int?;
+    }
+    final self = _api.tokenUserId;
+    if (ownerId == null || self == null) {
+      throw Exception('Could not check who owns this trip');
+    }
+    return ownerId == self;
   }
 
   /// POST with automatic retry on 5xx — handles transient server errors

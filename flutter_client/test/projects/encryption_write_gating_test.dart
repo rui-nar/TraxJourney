@@ -35,8 +35,10 @@ import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 import 'package:traxjourney_client/src/projects/sync_import_notifier.dart';
 
-const _ownTrip = ProjectRef(name: 'Trip');
-const _companionTrip = ProjectRef(name: 'Trip', ownerId: 7, role: 'editor');
+// The session user (1) owns it: the imports take ownership from the ref's
+// owner when it is known (#681 D9b).
+const _ownTrip = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'owner');
+const _companionTrip = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'editor');
 
 /// Every content request the app sent (encryption endpoints excluded).
 final List<http.Request> _sent = [];
@@ -47,6 +49,9 @@ var _statusEnabled = false;
 /// Answers to content writes; tests replace it to refuse with a 409.
 http.Response Function(http.Request) _writeAnswer =
     (_) => http.Response('{"id": "m1"}', 200);
+
+/// The `owner_id` GET …/meta answers; null makes it fail.
+int? _metaOwner = 1;
 
 Future<http.Response> _handler(http.Request req) async {
   final path = req.url.path;
@@ -64,7 +69,10 @@ Future<http.Response> _handler(http.Request req) async {
   }
   _sent.add(req);
   if (req.method == 'GET' && path.endsWith('/meta')) {
-    return http.Response(jsonEncode({'name': 'Trip', 'items': []}), 200);
+    final owner = _metaOwner;
+    if (owner == null) return http.Response('{"detail": "boom"}', 500);
+    return http.Response(
+        jsonEncode({'name': 'Trip', 'items': [], 'owner_id': owner}), 200);
   }
   return _writeAnswer(req);
 }
@@ -140,6 +148,7 @@ void main() {
     projectDataCache.resetForTest();
     _sent.clear();
     _writeAnswer = (_) => http.Response('{"id": "m1"}', 200);
+    _metaOwner = 1;
     api.clearToken();
   });
 
@@ -316,6 +325,8 @@ void main() {
   });
 
   group('Polarsteps import', () {
+    setUp(() => api.setToken(_jwt(sub: 1)));
+
     final step = {
       'id': 11, 'name': 'Lac Blanc', 'description': 'Lunch',
       'date': '2026-01-01', 'photos': <Map<String, dynamic>>[],
@@ -324,6 +335,19 @@ void main() {
     PolarstepsImportNotifier importer() => PolarstepsImportNotifier(client: api)
       ..steps = [step]
       ..selectedStepIds.add(11);
+
+    test('sends the trip id, not its name or owner (#681)', () async {
+      expect(await importer().importSelected(_ownTrip), 1);
+      final post = _posts('/api/memories/').single;
+      expect(_body(post)['trip_id'], 'Trip');
+      expect(_body(post).containsKey('project_name'), isFalse);
+      expect(post.url.queryParameters, isEmpty);
+    });
+
+    _urlRefImports((ref) async {
+      final n = importer();
+      return (await n.importSelected(ref), n.error);
+    });
 
     test('on an owned trip of an encrypted account, sends envelopes', () async {
       await _unlock();
@@ -338,7 +362,7 @@ void main() {
     test('ownership comes from the session, not the ref\'s default role', () async {
       await _unlock();
       // A URL-built ref: owner id set, role left at its "owner" default.
-      const urlRef = ProjectRef(name: 'Trip', ownerId: 7);
+      const urlRef = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 7, role: 'owner');
 
       api.setToken(_jwt(sub: 8));
       await importer().importSelected(urlRef);
@@ -377,10 +401,37 @@ void main() {
   });
 
   group('sync import', () {
+    setUp(() => api.setToken(_jwt(sub: 1)));
+
     final step = {
       'id': 11, 'name': 'Lac Blanc', 'description': 'Lunch',
       'date': '2026-01-01', 'photos': <Map<String, dynamic>>[],
     };
+
+    test('sends the trip id, not its name or owner (#681)', () async {
+      final n = SyncImportNotifier(
+          stravaActivities: const [], psSteps: [step], apiClient: api);
+      expect(await n.importSelected(_ownTrip), 1);
+      final post = _posts('/api/memories/').single;
+      expect(_body(post)['trip_id'], 'Trip');
+      expect(_body(post).containsKey('project_name'), isFalse);
+      expect(post.url.queryParameters, isEmpty);
+    });
+
+    test('Strava activities alone need no owner: no /meta read', () async {
+      _writeAnswer = (_) => http.Response('{"added": 1}', 200);
+      final n = SyncImportNotifier(
+          stravaActivities: [{'id': 5, 'name': 'Ride'}], psSteps: const [],
+          apiClient: api);
+      expect(await n.importSelected(const ProjectRef.fromUrl('Trip')), 1);
+      expect(_sent.where((r) => r.url.path.endsWith('/meta')), isEmpty);
+    });
+
+    _urlRefImports((ref) async {
+      final n = SyncImportNotifier(
+          stravaActivities: const [], psSteps: [step], apiClient: api);
+      return (await n.importSelected(ref), n.error);
+    });
 
     test('on an owned trip of an encrypted account, sends envelopes', () async {
       await _unlock();
@@ -411,6 +462,60 @@ void main() {
           apiClient: api);
       expect(await n.importSelected(_ownTrip), 1);
     });
+  });
+}
+
+/// What an import (Polarsteps or sync) must do with a ref built from a URL,
+/// which knows the trip id only (#681 D9b): ownership comes from the trip's
+/// `/meta`, never from what the ref lacks. [import] answers the count and
+/// the importer's error.
+void _urlRefImports(Future<(int, String?)> Function(ProjectRef ref) import) {
+  const fromUrl = ProjectRef.fromUrl('Trip');
+
+  test("a companion importing into an encrypted owner's trip opened from a "
+      'URL sends what it sends when the URL carries the owner: plaintext, '
+      'never an envelope under its own key', () async {
+    await _unlock();
+    api.setToken(_jwt(sub: 8));
+    _metaOwner = 7;
+    // A URL from before #681, carrying the owner.
+    expect((await import(const ProjectRef(id: 'Trip', name: '', ownerId: 7))).$1, 1);
+    final withOwner = _body(_posts('/api/memories/').single);
+    _sent.clear();
+
+    expect((await import(fromUrl)).$1, 1);
+
+    expect(_sent.first.method, 'GET');
+    expect(_sent.first.url.path, '/api/projects/Trip/meta');
+    final body = _body(_posts('/api/memories/').single);
+    expect(body, withOwner);
+    expect((body['name'], body['description']), ('Lac Blanc', 'Lunch'));
+  });
+
+  test('the owner importing into their trip opened from a URL sends envelopes',
+      () async {
+    await _unlock();
+    api.setToken(_jwt(sub: 7));
+    _metaOwner = 7;
+
+    expect((await import(fromUrl)).$1, 1);
+
+    final body = _body(_posts('/api/memories/').single);
+    expect(await _decrypted(body['name']), 'Lac Blanc');
+    expect(await _decrypted(body['description']), 'Lunch');
+  });
+
+  test('when /meta cannot say who owns the trip, the import fails and sends '
+      'nothing; it never assumes "owner"', () async {
+    await _unlock();
+    api.setToken(_jwt(sub: 7));
+    _metaOwner = null;
+
+    final (count, error) = await import(fromUrl);
+
+    expect(count, 0);
+    expect(error, isNotNull);
+    expect(_posts('/api/memories/'), isEmpty);
   });
 }
 

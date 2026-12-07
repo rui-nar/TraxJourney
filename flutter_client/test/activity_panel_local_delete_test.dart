@@ -104,7 +104,7 @@ void main() {
       (tester) async {
     final service = _RecordingService();
     final notifier = ProjectNotifier(service);
-    notifier.ref = const ProjectRef(name: 'trip');
+    notifier.ref = const ProjectRef(id: 'trip', name: 'trip', role: 'owner');
     notifier.itemsFacetWriter.setActivities([
       {
         'id': -7,
@@ -146,7 +146,7 @@ void main() {
     const item = {'item_type': 'activity', 'activity_id': -7};
     final service = _RefusingService(tail, item);
     final notifier = ProjectNotifier(service);
-    notifier.ref = const ProjectRef(name: 'trip');
+    notifier.ref = const ProjectRef(id: 'trip', name: 'trip', role: 'owner');
     notifier.itemsFacetWriter.setActivities([Map.of(tail)]);
     notifier.itemsFacetWriter.setItems([Map.of(item)]);
     await pumpPanel(tester, notifier);

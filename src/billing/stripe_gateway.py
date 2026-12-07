@@ -25,7 +25,7 @@ from src.billing.gateway import (
 )
 from src.billing.plans import FREE, PAID_PLANS, price_lookup_key
 from src.billing.refunds import WITHDRAWAL_TERMS_VERSION
-from src.billing.webhook_events import price_id_for_plan
+from src.billing.webhook_events import plan_for_price_object, price_id_for_plan
 from src.utils.logging import get_logger
 
 _log = get_logger(__name__)
@@ -250,6 +250,97 @@ class StripeGateway:
             "session_id": str(_field(session, "id") or ""),
         }
 
+    def ensure_customer(self, user_info_id: int, email: str) -> str:
+        """Create the account's Stripe customer before its first checkout (D8).
+
+        Under the idempotency key ``traxjourney-customer-<id>``: two first
+        checkouts at once (two tabs) get the same customer back rather than
+        one each. The caller stores it, keeping one stored meanwhile.
+        """
+        stripe = _stripe()
+        params: dict = {"metadata": {"user_info_id": str(user_info_id)}}
+        if email:
+            params["email"] = email
+        try:
+            customer = stripe.Customer.create(
+                **params, idempotency_key=f"traxjourney-customer-{user_info_id}")
+        except Exception as exc:
+            _log.warning("Stripe customer creation failed for account %s: %s",
+                         user_info_id, exc)
+            raise GatewayError(str(exc)) from exc
+        customer_id = str(_field(customer, "id") or "")
+        if not customer_id:
+            raise GatewayError("Stripe returned a customer without an id")
+        return customer_id
+
+    def expire_open_checkouts(self, customer_id: str) -> list[str]:
+        """Expire every open checkout session of ``customer_id`` (D8)."""
+        stripe = _stripe()
+        if not customer_id:
+            return []
+        try:
+            return self._expire_open_sessions(stripe, customer_id)
+        except GatewayError:
+            raise
+        except Exception as exc:
+            _log.warning("Stripe session listing failed for customer %s: %s",
+                         customer_id, exc)
+            raise GatewayError(str(exc)) from exc
+
+    def _expire_open_sessions(self, stripe, customer_id: str) -> list[str]:
+        """List the customer's open checkout sessions and expire each one."""
+        sessions = stripe.checkout.Session.list(
+            customer=customer_id, status="open", limit=100
+        )
+        expired = []
+        for session in sessions.auto_paging_iter():
+            session_id = str(_field(session, "id") or "")
+            self._expire_session(stripe, session_id)
+            expired.append(session_id)
+        return expired
+
+    def pending_change(self, subscription_id: str) -> tuple[str, float] | None:
+        """Read the subscription's schedule as it is now (U1R3).
+
+        The schedule comes expanded with its phases' prices, so the plan is
+        read from the lookup key like every other price. No schedule, one that
+        no longer runs, or no phase still to start: None.
+        """
+        stripe = _stripe()
+        try:
+            sub = stripe.Subscription.retrieve(
+                subscription_id, expand=["schedule.phases.items.price"])
+        except Exception as exc:
+            _log.warning("Stripe subscription %s could not be read: %s",
+                         subscription_id, exc)
+            raise GatewayError(str(exc)) from exc
+        schedule = _field(sub, "schedule")
+        if not schedule or isinstance(schedule, str):
+            return None
+        if str(_field(schedule, "status") or "") not in _RUNNING_SCHEDULE_STATUSES:
+            return None
+        now = time.time()
+        upcoming = [p for p in (_field(schedule, "phases") or [])
+                    if float(_field(p, "start_date") or 0) > now]
+        if not upcoming:
+            return None
+        phase = min(upcoming, key=lambda p: float(_field(p, "start_date") or 0))
+        price = next((_field(i, "price") for i in (_field(phase, "items") or [])
+                      if _field(i, "price")), None)
+        if not price:
+            return None
+        if isinstance(price, str):
+            price_obj = {"id": price}
+        else:
+            metadata = _field(price, "metadata")
+            price_obj = {
+                "id": str(_field(price, "id") or ""),
+                "lookup_key": str(_field(price, "lookup_key") or ""),
+                "metadata": {"plan": _field(metadata, "plan")} if metadata else {},
+            }
+        return (plan_for_price_object(price_obj),
+                float(_field(phase, "start_date") or 0))
+
     def expire_checkout_session(self, session_id: str) -> None:
         """Expire one checkout session; see :meth:`_expire_session`."""
         stripe = _stripe()
@@ -435,11 +526,7 @@ class StripeGateway:
             return []  # a deleted customer has nothing left that can bill
 
         try:
-            sessions = stripe.checkout.Session.list(
-                customer=customer_id, status="open", limit=100
-            )
-            for session in sessions.auto_paging_iter():
-                self._expire_session(stripe, str(_field(session, "id") or ""))
+            self._expire_open_sessions(stripe, customer_id)
             subscriptions = stripe.Subscription.list(
                 customer=customer_id, status="all", limit=100
             )
@@ -691,6 +778,10 @@ class StripeGateway:
 
 #: Stripe subscription statuses that will never bill again.
 _ENDED_STATUSES = frozenset({"canceled", "incomplete_expired"})
+
+#: Subscription-schedule statuses whose phases are still to run; a released,
+#: canceled or completed schedule changes nothing any more.
+_RUNNING_SCHEDULE_STATUSES = frozenset({"not_started", "active"})
 
 
 def _is_terms_url_missing(exc: Exception) -> bool:

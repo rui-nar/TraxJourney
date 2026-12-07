@@ -54,7 +54,7 @@ Future<Map<String, dynamic>> _dedupFetch(
 
 /// Forgets every fetch in flight, so the next caller starts its own. Called
 /// when the session ends (issue #418): the keys name a trip, not an account,
-/// so the next account to open a trip of the same name would otherwise be
+/// so the next account to open the same trip would otherwise be
 /// handed the previous one's response.
 void resetInFlightFetches() => _inFlightFetches.clear();
 
@@ -86,7 +86,7 @@ class ProjectService {
       final cached = await projectDataCache.readFullDetails(ref);
       if (cached != null) return cached;
     }
-    return _dedupFetch('details:${ref.ownerId ?? 0}:${ref.name}', () async {
+    return _dedupFetch('details:${ref.id}', () async {
       // The version the answer is for, read before the request (issue #379).
       final lockVersion = projectDataCache.lockVersionOf(ref);
       // Bytes, then a worker-isolate parse: this is the ~12 MB payload whose
@@ -191,7 +191,7 @@ class ProjectService {
   }
 
   /// Fetches the GeoJSON FeatureCollection for [ref].
-  /// GET /api/geo/project?name={name}
+  /// GET /api/geo/project?trip_id={trip_id}
   ///
   /// The full-res endpoint sends activity tracks as Google-encoded polylines
   /// (in `properties.polyline`, with empty `coordinates`) to keep the payload
@@ -206,7 +206,7 @@ class ProjectService {
       final cached = await readCachedGeo(ref);
       if (cached != null) return cached;
     }
-    return _dedupFetch('geo:${ref.ownerId ?? 0}:${ref.name}', () async {
+    return _dedupFetch('geo:${ref.id}', () async {
       // The version the answer is for, read before the request (issue #379).
       final lockVersion = projectDataCache.lockVersionOf(ref);
       final expanded = await _fetchFullGeo(ref);
@@ -242,12 +242,12 @@ class ProjectService {
   /// endpoints and would 401 against this one.
   Future<Map<String, dynamic>> fetchFullGeoUncached(ProjectRef ref) =>
       _dedupFetch(
-          'geoFullUncached:${ref.ownerId ?? 0}:${ref.name}'
+          'geoFullUncached:${ref.id}'
           ':${projectDataCache.lockVersionOf(ref)}',
           () => _fetchFullGeo(ref));
 
   Future<Map<String, dynamic>> _fetchFullGeo(ProjectRef ref) async {
-    final encoded = Uri.encodeComponent(ref.name);
+    final encoded = Uri.encodeComponent(ref.id);
     // Compact payload: activity tracks as Google-encoded polylines, decoded by
     // expandEncodedActivities (~4.5× smaller than expanded coordinates). The
     // earlier web crash — decodePolyline yielding a ~42e6 latitude — was a
@@ -257,7 +257,7 @@ class ProjectService {
     final bytes = await perfSpans.stage(
         'fetch_geo',
         () => api.getBytes(
-            ref.withOwner('/api/geo/project?name=$encoded&encoded=1'),
+            '/api/geo/project?trip_id=$encoded&encoded=1',
             timeout: const Duration(seconds: 90)));
     perfSpans.note('geo', perfSizeLabel(bytes.length));
     // Parse and polyline-expansion fused into one worker-isolate hop — they
@@ -290,7 +290,7 @@ class ProjectService {
   /// have given it; no feature is ever dropped. An older server ignores the
   /// parameter and returns the whole trip, which is a superset.
   ///
-  /// GET /api/geo/project/simplified?name={name}&zoom={zoom}&bbox={bbox}
+  /// GET /api/geo/project/simplified?trip_id={trip_id}&zoom={zoom}&bbox={bbox}
   Future<Map<String, dynamic>> getSimplifiedGeo(ProjectRef ref, double zoom,
       {GeoBox? bbox}) {
     // Keyed by the server's own quantisation, so a mode toggle mid-load and a
@@ -299,7 +299,7 @@ class ProjectService {
     // requests for different regions are two different answers.
     final bucket = zoom.ceil();
     return _dedupFetch(
-        'geoLod:${ref.ownerId ?? 0}:${ref.name}:$bucket:${bbox?.param ?? 'all'}',
+        'geoLod:${ref.id}:$bucket:${bbox?.param ?? 'all'}',
         () => fetchSimplifiedGeo(ref, zoom, bbox));
   }
 
@@ -324,11 +324,10 @@ class ProjectService {
   @protected
   Future<Map<String, dynamic>> fetchSimplifiedGeo(
       ProjectRef ref, double zoom, GeoBox? bbox) async {
-    final encoded = Uri.encodeComponent(ref.name);
+    final encoded = Uri.encodeComponent(ref.id);
     final box = bbox == null ? '' : '&bbox=${bbox.param}';
     final bytes = await perfSpans.geoLodFetch(() => api.getBytesWithHeaders(
-        ref.withOwner(
-            '/api/geo/project/simplified?name=$encoded&zoom=$zoom$box'),
+        '/api/geo/project/simplified?trip_id=$encoded&zoom=$zoom$box',
         timeout: const Duration(seconds: 90)));
     perfSpans.note('geo_lod', perfSizeLabel(bytes.length));
     // Same hop as the full-res path, so the geometry caches are seeded and
@@ -346,19 +345,18 @@ class ProjectService {
       heavy.expandEncodedActivities(geo);
 
   /// Fetches pre-computed low-res GeoJSON (straight lines per activity) for [ref].
-  /// GET /api/geo/project/low-res?name={name}
+  /// GET /api/geo/project/low-res?trip_id={trip_id}
   Future<Map<String, dynamic>> getLowResGeo(ProjectRef ref) async {
     final scope = projectDataCache.scope; // see getDetails
     final cached = await projectDataCache.readLowResGeo(ref);
     if (cached != null) return cached;
-    return _dedupFetch('lowResGeo:${ref.ownerId ?? 0}:${ref.name}', () async {
+    return _dedupFetch('lowResGeo:${ref.id}', () async {
       // The version the answer is for, read before the request (issue #379).
       final lockVersion = projectDataCache.lockVersionOf(ref);
-      final encoded = Uri.encodeComponent(ref.name);
+      final encoded = Uri.encodeComponent(ref.id);
       final bytes = await perfSpans.stage(
           'fetch_low_res_geo',
-          () => api.getBytes(
-              ref.withOwner('/api/geo/project/low-res?name=$encoded'),
+          () => api.getBytes('/api/geo/project/low-res?trip_id=$encoded',
               timeout: _kLoadTimeout));
       perfSpans.note('low_res_geo', perfSizeLabel(bytes.length));
       // decodeGeoOffIsolate, not the plain JSON decode: the low-res payload

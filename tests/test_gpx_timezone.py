@@ -32,6 +32,18 @@ AT_SEA = (40.0, -30.0)          # mid-Atlantic, west of the Azores
 NULL_ISLAND = (0.0, 0.0)        # Gulf of Guinea, on the prime meridian
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 # ── The helper ────────────────────────────────────────────────────────────────
 
 class TestZoneAt:
@@ -178,13 +190,13 @@ def env(monkeypatch):
 
 
 def _inspect(client, content):
-    return client.post("/api/projects/Trip/activities/gpx/inspect",
+    return client.post(f"/api/projects/{_trip_id('Trip')}/activities/gpx/inspect",
                        files={"file": ("t.gpx", content, "application/gpx+xml")})
 
 
 def _import(client, content, **fields):
     return client.post(
-        "/api/projects/Trip/activities/import-gpx",
+        f"/api/projects/{_trip_id('Trip')}/activities/import-gpx",
         files={"file": ("t.gpx", content, "application/gpx+xml")},
         data={k: v for k, v in fields.items() if v is not None})
 

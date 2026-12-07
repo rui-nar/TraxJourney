@@ -7,7 +7,7 @@ import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
 ProjectNotifier _notifier() {
-  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+  final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
   n.itemsFacetWriter.setPeople([
     {'id': 1, 'name': 'Alice', 'email': 'alice@x.com'},
     {'id': 2, 'name': 'Bob'},
@@ -49,7 +49,7 @@ void main() {
 
   testWidgets('Groups tab lists groups with member counts (#50)',
       (tester) async {
-    final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(name: 'Trip');
+    final n = ProjectNotifier(ProjectService())..ref = const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
     n.itemsFacetWriter.setPeople([
       {'id': 1, 'name': 'Alice', 'group_id': 5},
       {'id': 2, 'name': 'Bob', 'group_id': 5},

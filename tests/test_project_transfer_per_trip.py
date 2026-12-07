@@ -30,6 +30,18 @@ _TRACK = [(48.0, 2.0), (48.0, 2.01), (48.0, 2.02), (48.0, 2.03), (48.0, 2.04)]
 _POLYLINE = polyline_lib.encode(_TRACK)
 
 
+def _trip_id(name: str, owner: int | None = None) -> str:
+    """The trip_id (#681) of the trip named *name* — *owner*'s, when given."""
+    import models.db
+    from models.project_db import DBProject
+    from sqlmodel import select
+    with models.db.get_session() as sess:
+        query = select(DBProject.public_id).where(DBProject.name == name)
+        if owner is not None:
+            query = query.where(DBProject.user_info_id == owner)
+        return sess.exec(query).one()
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     import api.router as router
@@ -107,12 +119,12 @@ def test_keep_both_of_a_split_and_edited_trip_gives_an_independent_family(env):
     client, engine, ids = env
     _import(client, "Alps", _file([_ride(111)]))
     (head,) = _trip_rows(engine, ids["owner"], "Alps")
-    r = client.post(f"/api/projects/Alps/activities/{head.id}/split", json={"split_index": 2})
+    r = client.post(f"/api/projects/{_trip_id('Alps')}/activities/{head.id}/split", json={"split_index": 2})
     assert r.status_code == 200, r.text
     original = _trip_rows(engine, ids["owner"], "Alps")
     assert [a.name for a in original] == ["Ride (1/2)", "Ride (2/2)"]
 
-    exported = client.get("/api/projects/Alps/export-traxj").content
+    exported = client.get(f"/api/projects/{_trip_id('Alps')}/export-traxj").content
     acts = {a["id"]: a for a in json.loads(exported)["activities"]}
     assert acts[head.id]["strava_id"] == 111
     assert acts[head.id]["original_polyline"] == _POLYLINE
@@ -139,7 +151,7 @@ def test_keep_both_of_a_split_and_edited_trip_gives_an_independent_family(env):
     assert head2.summary_polyline == original[0].summary_polyline != _POLYLINE
 
     # Resetting the copy's split restores the whole track there, and only there.
-    r = client.post(f"/api/projects/{copy}/activities/{head2.id}/reset")
+    r = client.post(f"/api/projects/{_trip_id(copy)}/activities/{head2.id}/reset")
     assert r.status_code == 200, r.text
     (restored,) = _trip_rows(engine, ids["owner"], copy)
     assert (restored.id, restored.name, restored.summary_polyline, restored.is_edited) == (
@@ -208,3 +220,15 @@ def test_replace_keeps_an_encrypted_rows_owner_and_a_copy_takes_the_importer(env
     (copied,) = _trip_rows(engine, ids["owner"], copy)
     assert (copied.name, copied.user_info_id, copied.strava_user_id) == (
         sealed, ids["owner"], ids["owner"])
+
+
+def test_a_renamed_trip_still_answers_on_its_trip_id(env):
+    """The trip id survives a rename (#681); a stranger still gets 404."""
+    client, engine, ids = env
+    _import(client, "Alps", _file([_ride(111)]))
+    trip_id = _trip_id("Alps")
+    assert client.put(f"/api/projects/{trip_id}", json={"new_name": "Renamed"}).status_code == 200
+
+    assert client.get(f"/api/projects/{trip_id}/export-traxj").status_code == 200
+    client.app.dependency_overrides[get_current_user] = lambda: {"sub": str(ids["companion"])}
+    assert client.get(f"/api/projects/{trip_id}/export-traxj").status_code == 404

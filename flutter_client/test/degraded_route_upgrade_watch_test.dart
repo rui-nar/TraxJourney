@@ -14,7 +14,7 @@ import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
-const _ref = ProjectRef(name: 'Trip');
+const _ref = ProjectRef(id: 'Trip', name: 'Trip', role: 'owner');
 
 Map<String, dynamic> _segment(String id, {required bool degraded}) => {
       'id': id,
@@ -124,7 +124,7 @@ void main() {
       ]);
       final n = _TestProjectNotifier(service)..ref = _ref;
 
-      n.ref = const ProjectRef(name: 'Other trip');
+      n.ref = const ProjectRef(id: 'Other trip', name: 'Other trip', role: 'owner');
       await n.checkDegradedRouteUpgrade(_ref);
 
       expect(service.calls, 0);

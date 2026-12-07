@@ -17,16 +17,14 @@ int? tripRowIdForStravaId(List<Map<String, dynamic>> activities, int stravaId) {
 }
 
 class StravaImportScreen extends StatefulWidget {
-  final String projectName;
+  /// The trip's id, from the `?trip=` of the URL (issue #681 D4).
+  final String tripId;
 
-  /// Owning user's id for a project shared with the caller (issue #106);
-  /// null for one of the caller's own projects.
-  final int? ownerId;
+  const StravaImportScreen({super.key, required this.tripId});
 
-  const StravaImportScreen({super.key, required this.projectName, this.ownerId});
-
-  /// Addressing for [projectName]/[ownerId] — issue #106.
-  ProjectRef get projectRef => ProjectRef(name: projectName, ownerId: ownerId);
+  /// Addressing for [tripId]: owner and role unknown until the trip loads
+  /// (#681 D9b).
+  ProjectRef get projectRef => ProjectRef.fromUrl(tripId);
 
   @override
   State<StravaImportScreen> createState() => _StravaImportScreenState();
@@ -118,8 +116,11 @@ class _StravaImportScreenState extends State<StravaImportScreen> {
     }
     if (notifier.error == null) {
       // Reload the project so the newly-added activities appear immediately
-      // in the activity list when we pop back to AppScreen.
-      context.read<ProjectNotifier>().load(widget.projectRef);
+      // in the activity list when we pop back to AppScreen — with the
+      // notifier's ref when it holds this trip, so a known owner and role
+      // are not reset to unknown (#681 D9b, R3-3).
+      final project = context.read<ProjectNotifier>();
+      project.load(widget.projectRef.orKnown(project.ref));
       final msg = 'Added $added ${added == 1 ? "activity" : "activities"} to project. '
           'GPS tracks loading in the background.';
       ScaffoldMessenger.of(context).showSnackBar(
@@ -148,9 +149,12 @@ class _StravaImportScreenState extends State<StravaImportScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // The URL carries only the id (#681 D4): the name is the ambient
+    // notifier's, once it holds this trip.
+    final tripName = context.select<ProjectNotifier, String>(
+        (n) => widget.projectRef.orKnown(n.ref).name);
 
     return Scaffold(
-      // AppBar is fully static — projectName comes from widget, no notifier.
       appBar: AppBar(
         leading: BackButton(onPressed: () => context.pop()),
         title: Column(
@@ -158,7 +162,7 @@ class _StravaImportScreenState extends State<StravaImportScreen> {
           children: [
             const Text('Import from Strava'),
             Text(
-              widget.projectName,
+              tripName,
               style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.7)),
             ),
