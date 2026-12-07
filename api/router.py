@@ -354,19 +354,19 @@ async def _quota_handler(_request, exc: QuotaExceeded):
     do this in principle — they need a bigger plan, and the client turns this
     into an upgrade prompt rather than an error toast.
     """
-    return JSONResponse(
-        status_code=402,
-        content={
-            "detail": str(exc),
-            "code": "quota_exceeded",
-            "resource": exc.resource,
-            "plan": exc.plan,
-            "limit": exc.limit,
-            "used": exc.used,
-            "needed": exc.needed,
-            "request_id": request_id_var.get(),
-        },
-    )
+    content = {
+        "detail": str(exc),
+        "code": "quota_exceeded",
+        "resource": exc.resource,
+        "plan": exc.plan,
+        "limit": exc.limit,
+        "used": exc.used,
+        "needed": exc.needed,
+        "request_id": request_id_var.get(),
+    }
+    if exc.subscribed is not None:
+        content["subscribed"] = exc.subscribed
+    return JSONResponse(status_code=402, content=content)
 
 
 @app.exception_handler(AccountDeletionRefused)

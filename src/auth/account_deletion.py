@@ -48,7 +48,13 @@ from models.project_db import (
     DBRecoveryWrap,
     delete_photo_upgrade_scans,
 )
-from models.billing import StoreSubscription, Subscription, SubscriptionRefund, UserUsage
+from models.billing import (
+    PlanGrant,
+    StoreSubscription,
+    Subscription,
+    SubscriptionRefund,
+    UserUsage,
+)
 from models.user import (
     AppleToken,
     EmailVerification,
@@ -973,6 +979,7 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
                     SubscriptionRefund.customer_id.in_(customer_ids),
                     SubscriptionRefund.state.in_((DONE, SETTLED)))
     _delete_all(StoreSubscription, StoreSubscription.user_info_id == user_info_id)
+    _delete_all(PlanGrant, PlanGrant.user_info_id == user_info_id)
     _delete_all(Subscription, Subscription.user_info_id == user_info_id)
     _delete_all(UserUsage, UserUsage.user_info_id == user_info_id)
 

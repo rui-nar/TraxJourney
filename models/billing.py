@@ -6,6 +6,8 @@ Two tables, deliberately separate:
   operator's comp, the #441 contract), and ``StoreSubscription`` one row per
   subscription in any store: a *cache* of provider state, rewritten by
   webhooks; the provider remains the source of truth (#482).
+* ``PlanGrant`` holds a plan given for a limited time without payment, such
+  as a new account's trial (#718).
 * ``UserUsage`` is a running counter of bytes on disk, incremented/decremented
   on upload and delete. Quota checks read this instead of walking the
   filesystem — ``src.admin.storage.dir_size`` takes seconds on a photo-heavy
@@ -119,6 +121,39 @@ class StoreSubscription(sqlmodel.SQLModel, table=True):
     environment: str = sqlmodel.Field(default="")
     created_at: float = sqlmodel.Field(default_factory=time.time)
     updated_at: float = sqlmodel.Field(default_factory=time.time)
+
+
+class PlanGrant(sqlmodel.SQLModel, table=True):
+    """A plan given for a limited time, with no payment behind it (#718).
+
+    ``source`` says why it was given: ``"trial"`` for the trial a new account
+    starts with (``src.billing.grants``). The unique ``(user_info_id, source)``
+    is what makes each kind of grant once per account. A grant is in force
+    while ``starts_at <= now < ends_at``, and only ever raises the plan
+    (``entitlements.plan_state``): it never lowers a paid one.
+    """
+
+    __tablename__ = "plan_grant"
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint(
+            "user_info_id", "source", name="uq_plan_grant_user_info_id_source"),
+    )
+
+    id: int | None = sqlmodel.Field(default=None, primary_key=True)
+    user_info_id: int = sqlmodel.Field(
+        foreign_key="userinfo.id", ondelete="CASCADE", index=True
+    )
+    # The plans.py id granted.
+    plan: str
+    source: str
+    # Unix seconds, server clock. In force from ``starts_at`` up to, not
+    # including, ``ends_at``.
+    starts_at: float
+    ends_at: float
+    created_at: float = sqlmodel.Field(default_factory=time.time)
+    # When the e-mails about the grant were sent, unix seconds; 0 = not yet.
+    reminder_sent_at: float = sqlmodel.Field(default=0.0)
+    ended_notice_sent_at: float = sqlmodel.Field(default=0.0)
 
 
 class SubscriptionRefund(sqlmodel.SQLModel, table=True):
