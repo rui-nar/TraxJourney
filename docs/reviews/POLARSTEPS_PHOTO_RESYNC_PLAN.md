@@ -206,3 +206,5 @@ Orchestrator choices for the owner to confirm:
 - One sentence of `docs/RELEASING.md` was reworded by the orchestrator after F2's verifier called it loose (77466e94).
 - U1: a missing `photo_count` on replace is a 422; the storage refusal goes through `ensure_storage_quota` against the trip's owner; replace deletes only the files of listed photos.
 - U3: the two actions sit in a menu beside the step's tile; the result is reported as a count of queued photos.
+
+The owner confirmed these choices on 2026-12-07, including the I1-3 and I2-1 overrides.
