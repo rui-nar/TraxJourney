@@ -6,6 +6,9 @@ library;
 
 import 'dart:convert';
 
+import 'package:flutter/painting.dart' show ImageProvider;
+
+import '../api/api_image.dart';
 import '../api/client.dart';
 import '../core/project_ref.dart';
 
@@ -363,10 +366,9 @@ class AlbumUpgradeService {
 
   String get baseUrl => _api.baseUrl;
 
-  Map<String, String> get authHeaders {
-    final token = _api.tokenForUpload;
-    return token != null ? {'Authorization': 'Bearer $token'} : {};
-  }
+  /// The image at [url] (an absolute URL of this API), loaded through the
+  /// client so a session-ended 401 signs the device out (issue #703).
+  ImageProvider image(String url) => ApiImage(_api, url);
 
   Future<T> _run<T>(Future<T> Function() call) async {
     try {

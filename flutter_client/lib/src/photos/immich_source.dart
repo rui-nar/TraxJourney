@@ -17,6 +17,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../api/client.dart';
 import 'perceptual_hash.dart';
 import 'photo_match.dart';
 import 'photo_source.dart' show PickedPhoto;
@@ -65,9 +66,8 @@ const Duration kImmichSearchWindowMargin = Duration(hours: 14);
 /// contract as [fetchImmichCandidatesForDay].
 Future<List<ImmichCandidate>> fetchImmichCandidatesForLocalDay({
   required String baseUrl,
-  required Map<String, String> authHeaders,
+  required ApiClient api,
   required String date,
-  http.Client? httpClient,
 }) {
   final parts = date.split('-');
   final dayStart = DateTime.utc(
@@ -77,11 +77,10 @@ Future<List<ImmichCandidate>> fetchImmichCandidatesForLocalDay({
   );
   return fetchImmichCandidatesForDay(
     baseUrl: baseUrl,
-    authHeaders: authHeaders,
+    api: api,
     dayStartUtc: dayStart.subtract(kImmichSearchWindowMargin),
     dayEndUtc:
         dayStart.add(const Duration(days: 1)).add(kImmichSearchWindowMargin),
-    httpClient: httpClient,
   );
 }
 
@@ -95,25 +94,19 @@ Future<List<ImmichCandidate>> fetchImmichCandidatesForLocalDay({
 /// an empty list rather than surfacing an exception to the UI layer.
 Future<List<ImmichCandidate>> fetchImmichCandidatesForDay({
   required String baseUrl,
-  required Map<String, String> authHeaders,
+  required ApiClient api,
   required DateTime dayStartUtc,
   required DateTime dayEndUtc,
-  // Injectable so tests can supply a MockClient (mirrors ApiClient's style).
-  http.Client? httpClient,
 }) async {
-  final client = httpClient ?? http.Client();
   try {
-    final res = await client.post(
-      Uri.parse('$baseUrl/api/immich/search'),
-      headers: {
-        ...authHeaders,
-        'Content-Type': 'application/json',
-      },
-      body: jsonEncode({
+    // Sent through [api] so a session-ended 401 signs the device out (#703).
+    final req = http.Request('POST', Uri.parse('$baseUrl/api/immich/search'))
+      ..headers['Content-Type'] = 'application/json'
+      ..body = jsonEncode({
         'taken_after': dayStartUtc.toUtc().toIso8601String(),
         'taken_before': dayEndUtc.toUtc().toIso8601String(),
-      }),
-    );
+      });
+    final res = await api.send(req);
     if (res.statusCode < 200 || res.statusCode >= 300) return [];
 
     final decoded = jsonDecode(res.body);
@@ -216,15 +209,13 @@ List<ImmichCandidate> filterImmichCandidatesForDay({
 /// an unusable photo.
 Future<PickedPhoto> downloadImmichCandidate({
   required String baseUrl,
-  required Map<String, String> authHeaders,
+  required ApiClient api,
   required ImmichCandidate candidate,
-  http.Client? httpClient,
 }) async {
-  final client = httpClient ?? http.Client();
-  final res = await client.get(
+  final res = await api.send(http.Request(
+    'GET',
     Uri.parse('$baseUrl/api/immich/assets/${candidate.id}/original'),
-    headers: authHeaders,
-  );
+  ));
   if (res.statusCode < 200 || res.statusCode >= 300) {
     throw Exception(
         'Failed to download Immich photo ${candidate.id}: HTTP ${res.statusCode}');

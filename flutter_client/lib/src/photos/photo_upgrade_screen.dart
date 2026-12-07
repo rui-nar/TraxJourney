@@ -13,8 +13,8 @@
 library;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:http/http.dart' as http;
 
+import '../api/client.dart';
 import '../core/design_tokens.dart';
 import '../projects/project_notifier.dart';
 import 'immich_source.dart';
@@ -160,7 +160,7 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
     // filter below buckets on the photo's local capture time.
     final raw = await fetchImmichCandidatesForLocalDay(
       baseUrl: widget.notifier.apiBaseUrl,
-      authHeaders: widget.notifier.photoAuthHeaders,
+      api: api,
       date: date,
     );
     return filterImmichCandidatesForDay(
@@ -195,11 +195,7 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
       return widget.fetchImmichThumbnailHash!(candidate);
     }
     try {
-      final res = await http.get(
-        Uri.parse(_immichThumbUrl(candidate)),
-        headers: widget.notifier.photoAuthHeaders,
-      );
-      if (res.statusCode < 200 || res.statusCode >= 300) return null;
+      final res = await api.getRaw(candidate.thumbUrl);
       return computeAverageHash(res.bodyBytes);
     } catch (_) {
       return null;
@@ -212,7 +208,7 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
     }
     return downloadImmichCandidate(
       baseUrl: widget.notifier.apiBaseUrl,
-      authHeaders: widget.notifier.photoAuthHeaders,
+      api: api,
       candidate: candidate,
     );
   }
@@ -293,12 +289,11 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
                 onTap: () => Navigator.of(sheetContext).pop(candidate),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(6),
-                  child: Image.network(
-                    _immichThumbUrl(candidate),
+                  child: Image(
+                    image: widget.notifier.photoImage(_immichThumbUrl(candidate)),
                     width: 72,
                     height: 72,
                     fit: BoxFit.cover,
-                    headers: widget.notifier.photoAuthHeaders,
                     errorBuilder: (_, _, _) => Container(
                       width: 72,
                       height: 72,
@@ -351,8 +346,7 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
     }
     try {
       final url = widget.notifier.photoThumbUrl(_memoryId, uuid);
-      final res = await http.get(Uri.parse(url), headers: widget.notifier.photoAuthHeaders);
-      if (res.statusCode < 200 || res.statusCode >= 300) return null;
+      final res = await api.getRaw(url.substring(api.baseUrl.length));
       return computeAverageHash(res.bodyBytes);
     } catch (_) {
       return null;
@@ -498,12 +492,12 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(6),
-                child: Image.network(
-                  widget.notifier.photoThumbUrl(_memoryId, row.oldUuid),
+                child: Image(
+                  image: widget.notifier.photoImage(
+                      widget.notifier.photoThumbUrl(_memoryId, row.oldUuid)),
                   width: 56,
                   height: 56,
                   fit: BoxFit.cover,
-                  headers: widget.notifier.photoAuthHeaders,
                   errorBuilder: (_, _, _) => Container(
                     width: 56,
                     height: 56,
