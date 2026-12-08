@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+  <body style="font-family: sans-serif; color: #1a1a1a;">
+    <p>Hello {{ display_name }},</p>
+    <p>
+      <strong>{{ plan_name }}</strong> is included with your {{ app_name }}
+      account until <strong>{{ end_date }}</strong> (UTC).
+    </p>
+    <p>
+      Nothing is charged when it ends: no payment method was asked for, and
+      nothing renews by itself.
+    </p>
+    <p>
+      Everything you have stays available after that date: you can still view,
+      share and export every trip, memory and photo.
+    </p>
+    <p>
+      To keep the limits of {{ plan_name }} or another paid plan, see the plans.
+    </p>
+    <p>
+      <a href="{{ plan_url }}"
+         style="display: inline-block; padding: 10px 20px; background: #1d4ed8;
+                color: #ffffff; text-decoration: none; border-radius: 6px;">
+        See the plans
+      </a>
+    </p>
+  </body>
+</html>

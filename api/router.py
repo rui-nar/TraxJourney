@@ -79,6 +79,7 @@ from models.project_db import _check_schema_contract
 from src.admin.bootstrap import seed_admin
 from src.auth.credentials_crypto import credentials_keyring
 from src.backup.backup_service import backup_db
+from src.billing.trial_notices import sweep_trial_notices
 from src.billing.usage import reconcile_all_usage
 from src.utils.logging import configure_logging, env_level, get_logger, request_id_var
 from src.utils.metrics import (
@@ -181,6 +182,11 @@ async def lifespan(_app: FastAPI):
     # enabled, so a self-hosted instance never pays for the walk.
     _scheduler.add_job(reconcile_all_usage, "cron", hour=3, minute=30,
                        id="usage_reconcile", replace_existing=True)
+    # The two e-mails about a trial, three days before it ends and when it has
+    # ended (#718). No-op unless billing and trials are on. Hourly, on a minute
+    # no other job uses.
+    _scheduler.add_job(sweep_trial_notices, "cron", minute=5,
+                       id="trial_notices", replace_existing=True)
     # A degraded (straight-line) resolve is often transient Overpass mirror
     # flakiness, not permanent — retry it on a schedule instead of leaving it
     # stuck until the user notices and taps to retry manually (issue #207).
