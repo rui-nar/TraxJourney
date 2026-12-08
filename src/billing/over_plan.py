@@ -13,11 +13,14 @@ from sqlmodel import select
 from models.project_db import DBProject
 from src.billing.entitlements import (
     plan_for,
+    plan_state,
     project_count,
+    quotas_enforced,
     storage_used,
     trip_days_used,
 )
-from src.billing.plans import limits_for, over_quota
+from src.billing.plans import _format_bytes, limits_for, over_quota
+from src.exceptions.errors import QuotaExceeded
 
 
 @dataclass(frozen=True)
@@ -70,3 +73,53 @@ def reasons(
             out.append(Reason("trip_days", limits.max_trip_days, days))
 
     return out
+
+
+def _refusal_message(reason: Reason) -> str:
+    """What the user is told, one wording per reason: none tells them to
+    remove trips when trips are not what is over."""
+    if reason.resource == "projects":
+        return (f"This account has {reason.used} trips and your plan covers "
+                f"{reason.limit}. Everything you have stays available. To add "
+                "more, choose a plan or remove some trips.")
+    if reason.resource == "storage":
+        return (f"This account stores {_format_bytes(reason.used)} of photos and "
+                f"your plan covers {_format_bytes(reason.limit)}. Everything you "
+                "have stays available. To add more, choose a plan or remove some "
+                "photos.")
+    return (f"This trip is {reason.used} days long and your plan covers "
+            f"{reason.limit}. Everything in it stays available. To add to it, "
+            "choose a plan.")
+
+
+def ensure_can_add(
+    sess,
+    owner_id: int,
+    project_id: int | None = None,
+    now: float | None = None,
+) -> None:
+    """Raise :class:`QuotaExceeded` if the account ``owner_id`` holds more than
+    its plan covers, so it may not add data (Decision 6).
+
+    ``owner_id`` is whose plan applies: the trip's owner for anything added to
+    a trip, a companion's write included. With ``project_id`` that trip's
+    length counts too; without one only the account-level limits do, so a
+    person is not refused because some other trip is long.
+
+    The refusal names what the account already holds (``needed == used``), so
+    the upgrade sheet recommends the plan that covers it. Reading, editing and
+    deleting never come here: deleting is how an account gets back inside.
+    """
+    if not quotas_enforced():
+        return
+    state = plan_state(sess, owner_id, now)
+    found = [r for r in reasons(sess, owner_id, project_id, plan=state.plan, now=now)
+             if project_id is not None or r.resource != "trip_days"]
+    if not found:
+        return
+    first = found[0]
+    raise QuotaExceeded(
+        _refusal_message(first),
+        plan=state.plan, limit=first.limit, used=first.used, needed=first.used,
+        resource=first.resource, subscribed=state.subscribed,
+    )

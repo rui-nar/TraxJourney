@@ -50,6 +50,7 @@ from models.user import UserInfo
 from src.models.value_bounds import Lat, Lon
 from src.project.project_repo import bump_lock_version
 from src.billing.entitlements import ensure_storage_quota, ensure_trip_days_quota
+from src.billing.over_plan import ensure_can_add
 from src.billing.usage import unlink_and_record
 from src.utils.photo_paths import photo_file, photo_files, photo_folder
 from src.utils.photo_store import InvalidPhoto, PhotoTooLarge, photo_media_type, prepare_photo, save_photo_files
@@ -323,6 +324,8 @@ def create_journal(
 
         _raise_if_author_mismatch(sess, user_info_id, body.description)
 
+        # The trip's owner over their plan: nothing is added to it (#718).
+        ensure_can_add(sess, owner_id, project_id)
         # Plan limit on trip length (issue #121) — an entry dated outside the
         # trip's current span stretches it.
         ensure_trip_days_quota(sess, project_id, owner_id, body.date)
@@ -488,7 +491,8 @@ async def upload_photo(
     """Upload a JPEG photo to a journal entry; a 400×400 thumbnail is generated automatically."""
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
-        _get_owned_journal(sess, journal_id, user_info_id)
+        row = _get_owned_journal(sess, journal_id, user_info_id)
+        ensure_can_add(sess, sess.get(DBProject, row.project_id).user_info_id, row.project_id)
     raw = await file.read()
     if len(raw) > _MAX_PHOTO_UPLOAD_BYTES:
         raise HTTPException(
@@ -525,6 +529,7 @@ async def queue_photo_from_url(
     with get_session() as sess:
         row = _get_owned_journal(sess, journal_id, user_info_id)
         project_id = row.project_id
+        ensure_can_add(sess, sess.get(DBProject, project_id).user_info_id, project_id)
         # Kept in step with memories (#237), where a re-import's clear bumps
         # the epoch; nothing bumps a journal entry's, so this always matches.
         epoch = load_state(row.photo_order_json)["epoch"]

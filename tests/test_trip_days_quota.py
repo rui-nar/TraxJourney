@@ -12,7 +12,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import api.strava as strava_module
 import models.db as db_module
@@ -252,14 +252,32 @@ class TestStravaImport:
 
 class TestAlreadyTooLong:
     """A trip that was already longer than the limit when enforcement was
-    switched on must stay editable — it just cannot grow."""
+    switched on stays readable and editable — it cannot grow, and nothing can
+    be added to it (#718, Decision 6)."""
 
-    def test_editing_inside_the_existing_span_still_works(self, env, monkeypatch):
+    def test_adding_inside_the_span_is_refused_but_editing_and_reading_work(
+            self, env, monkeypatch):
         client, engine = env
         _seed_memory(engine, "2026-06-01")
         _seed_memory(engine, "2026-12-01")   # 184 days, way past Free's 10
         _enforcing(monkeypatch)
-        assert _add_memory(client, "2026-08-15").status_code == 201
+
+        added = _add_memory(client, "2026-08-15")
+        assert added.status_code == 402
+        body = added.json()
+        assert body["code"] == "quota_exceeded"
+        assert body["resource"] == "trip_days"
+        assert body["detail"].startswith(
+            "This trip is 184 days long and your plan covers 10.")
+
+        with Session(engine) as sess:
+            memory_id = sess.exec(
+                select(DBMemory.id).where(DBMemory.date == "2026-06-01")).one()
+        edited = client.put(f"/api/memories/{memory_id}", json={
+            "date": "2026-06-01", "geo_mode": "custom", "name": "Renamed",
+            "lat": 1.0, "lon": 2.0})
+        assert edited.status_code == 200, edited.text
+        assert client.get(f"/api/projects/{_trip_id('Trip 1')}").status_code == 200
 
     def test_but_it_cannot_get_any_longer(self, env, monkeypatch):
         client, engine = env
