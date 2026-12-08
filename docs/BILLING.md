@@ -354,9 +354,13 @@ background fetches have finished.
   and on a later visit once the Polarsteps trip is chosen again while the
   summary reports `left_out` above zero. It reloads the steps listing (which is
   what ties a step to the memory it became), keeping the user's selection,
-  re-syncs in merge mode every step whose memory has photos left out, then
-  imports the selected steps not yet imported. Both are idempotent (step id
-  for memories, content hash for photos), so completing never duplicates. It
+  re-syncs in merge mode every step whose memory has photos left out. After an
+  import on the same screen, it then imports the selected steps not yet
+  imported: those the run failed or never started. On a later visit, where no
+  import has run on the screen, the selection is only the pre-selection of
+  every new step, so it imports no step and creates no memory; those steps stay
+  selected for the Import button. Both are idempotent (step id for memories,
+  content hash for photos), so completing never duplicates. It
   is never started automatically; if the reload fails nothing starts and the
   action stays.
 - **The trip screen** reads the summary when a trip loads and when its photo
