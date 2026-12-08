@@ -114,6 +114,20 @@ Run on the deployed production web client. Web only: the home page is a server-r
 | H5 | JavaScript disabled: the page is complete (title, text, links); no request leaves traxjourney.com and no cookie is set | | | n/a | n/a |
 | H6 | `curl -sI` on `/` has no `X-Robots-Tag`; on `/login` it says `noindex, nofollow` (see [DEPLOYMENT_VPS.md](DEPLOYMENT_VPS.md)) | | n/a | n/a | n/a |
 
+## Share link previews
+
+Paste a share link into a chat app and check what it shows. Web only for the paste checks, which run on the deployed production server; S6 runs on every platform. Use two chat apps (for example WhatsApp and Signal or iMessage) and record which in the notes. A chat app may keep an earlier preview of a link, so use a link that was not pasted before, or a different chat app, for S4.
+
+| Id | Check | Web Chrome | Web Safari/Firefox | Android | iOS |
+|---|---|---|---|---|---|
+| S1 | Paste a share link in two chat apps: each shows the trip's name, its dates and a card with the route outline | | n/a | n/a | n/a |
+| S2 | Paste the "without memories" link of the same trip: the same card, and no memory name anywhere | | n/a | n/a | n/a |
+| S3 | Paste the link to one memory (with-memories link only): the title shows the memory's name, then the trip's | | n/a | n/a | n/a |
+| S4 | Rename the trip, then paste its link again: the new name shows | | n/a | n/a | n/a |
+| S5 | Revoke a link, then open the address of its picture (`/api/share/<token>/preview.png`): it answers 404 | | n/a | n/a | n/a |
+| S6 | Open a shared trip as a guest (signed out): the banner has a "Create your own trip" button and it opens sign-up | | | | |
+| S7 | Name a trip in Japanese and paste its link: the card has no name, the title shows the name correctly | | n/a | n/a | n/a |
+
 ## Notes
 
 <!-- One line per note: `A4 (iOS): ...` -->
