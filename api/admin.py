@@ -18,7 +18,7 @@ import time
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, update
 from sqlmodel import select
@@ -33,6 +33,7 @@ from models.billing import (
 from models.db import get_session
 from models.project_db import DBActivity, DBMemory, DBProject
 from models.user import LocalUser, UserInfo
+from src.admin import funnel as admin_funnel
 from src.admin.storage import cached_user_storage, refresh_storage_cache
 from src.admin.tiers import user_encryption_tier, user_encryption_tiers
 from src.auth import session_epoch
@@ -122,6 +123,27 @@ class Totals(BaseModel):
 class StatsResponse(BaseModel):
     totals: Totals
     users: list[UserRow]
+
+
+class FunnelCohortOut(BaseModel):
+    week_start: str = Field(description="The Monday, UTC, the sign-up week starts on (YYYY-MM-DD)")
+    signed_up: int
+    first_trip: int
+    exported: int
+    paid: int
+    pending: bool = Field(description="Some accounts' windows have not ended yet: no rates")
+    late: bool = Field(description="Frozen, or still unfrozen, more than two days after "
+                                   "the week closed: posters, deleted accounts and "
+                                   "trips, and early paid starts may be undercounted")
+    first_trip_rate: float | None = Field(description="Fraction of signed_up; null when "
+                                                      "pending or signed_up is 0")
+    exported_rate: float | None
+    paid_rate: float | None
+
+
+class FunnelResponse(BaseModel):
+    window_days: int = Field(description="Days each account is observed from its sign-up")
+    cohorts: list[FunnelCohortOut] = Field(description="Newest week first")
 
 
 class SearchResult(BaseModel):
@@ -381,6 +403,20 @@ def stats(_admin: Annotated[dict, Depends(require_admin)]):
         ),
         users=rows,
     )
+
+
+@router.get("/funnel", response_model=FunnelResponse,
+            summary="Sign-up → first trip → export → paid, per sign-up week")
+def funnel(
+    _admin: Annotated[dict, Depends(require_admin)],
+    weeks: Annotated[int, Query(ge=1, le=52)] = 12,
+):
+    """The last ``weeks`` calendar weeks of the funnel (#715). Closed weeks
+    are frozen totals; nothing about an account is returned."""
+    with get_session() as sess:
+        cohorts = admin_funnel.report(sess, weeks, time.time())
+    return FunnelResponse(window_days=admin_funnel.FUNNEL_WINDOW_DAYS,
+                          cohorts=cohorts)
 
 
 @router.get("/storage/refresh", summary="Force-recompute storage cache")
