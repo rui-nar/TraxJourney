@@ -10,6 +10,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from scalar_fastapi import get_scalar_api_reference
 from starlette.convertors import PathConvertor, register_url_convertor
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.brand import APP_NAME
@@ -318,12 +319,34 @@ install_middleware(app)
 # says noindex, except the marketing and legal pages of a server that opted in.
 # The only place the header is set. robots.txt forbids nothing: a crawler kept
 # from fetching a URL never reads its noindex.
-@app.middleware("http")
-async def robots_header_middleware(request, call_next):
-    response = await call_next(request)
-    if not (site.indexable() and request.url.path in site.indexable_paths()):
-        response.headers["X-Robots-Tag"] = "noindex, nofollow"
-    return response
+#
+# A plain ASGI middleware, not ``@app.middleware("http")``: that wraps the rest
+# of the stack in call_next's child task, and registered after
+# install_middleware it would sit outside the access-log middleware, whose
+# request_id/user_id contextvars would then never reach the catch-all 500
+# handler (I1-1). It has no call_next, so its position cannot matter.
+class RobotsHeaderMiddleware:
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope["path"]
+
+        async def send_with_header(message):
+            if message["type"] == "http.response.start" and not (
+                site.indexable() and path in site.indexable_paths()
+            ):
+                headers = MutableHeaders(scope=message)
+                headers["X-Robots-Tag"] = "noindex, nofollow"
+            await send(message)
+
+        await self.app(scope, receive, send_with_header)
+
+
+app.add_middleware(RobotsHeaderMiddleware)
 
 app.include_router(activities_router)
 app.include_router(activity_fields_router)
