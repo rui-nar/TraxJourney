@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
+import 'package:traxjourney_client/src/core/store_review.dart';
 import 'package:traxjourney_client/src/projects/video_status_card.dart';
 
 http.Response _json(int status, Object body) => http.Response(
@@ -20,7 +21,20 @@ http.Response _json(int status, Object body) => http.Response(
       headers: {'content-type': 'application/json'},
     );
 
+/// Counts the review prompts the cards ask for (issue #714).
+class _CountingReview implements StoreReview {
+  int calls = 0;
+
+  @override
+  Future<void> maybeAsk() async => calls++;
+}
+
 void main() {
+  final review = _CountingReview();
+  final realReview = storeReview;
+  setUp(() => storeReview = review..calls = 0);
+  tearDown(() => storeReview = realReview);
+
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test('polls to done, then downloads the MP4 through the job route', () async {
@@ -96,6 +110,59 @@ void main() {
     expect(n.state, VideoCardState.rendering);
     expect(n.progress, 0.25);
     n.dispose();
+  });
+
+  group('store review (issue #714)', () {
+    Future<VideoStatusNotifier> tracked(String status,
+        {int downloadStatus = 200}) async {
+      final client = ApiClient(httpClient: MockClient((req) async {
+        if (req.url.path.endsWith('/download')) {
+          return http.Response.bytes([1], downloadStatus);
+        }
+        return _json(200, {'status': status, 'progress': 1.0});
+      }))
+        ..setToken('jwt');
+      final n = VideoStatusNotifier(
+          client: client, pollInterval: Duration.zero, save: (_, _) {});
+      await n.start(
+          ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
+          jobId: 1);
+      await pumpEventQueue(times: 20);
+      return n;
+    }
+
+    test('a successful download asks once', () async {
+      final n = await tracked('done');
+      expect(review.calls, 0);
+      await n.download();
+      expect(review.calls, 1);
+      n.dispose();
+    });
+
+    test('a failed download does not ask', () async {
+      final n = await tracked('done', downloadStatus: 500);
+      await n.download();
+      expect(n.downloadError, isNotNull);
+      expect(review.calls, 0);
+      n.dispose();
+    });
+
+    test('done then dismissed asks', () async {
+      final n = await tracked('done');
+      expect(n.state, VideoCardState.done);
+      await n.dismiss();
+      expect(review.calls, 1);
+      n.dispose();
+    });
+
+    test('failed or expired then dismissed does not ask', () async {
+      for (final status in ['failed', 'expired']) {
+        final n = await tracked(status);
+        await n.dismiss();
+        n.dispose();
+      }
+      expect(review.calls, 0);
+    });
   });
 
   group('the stored job (issue #681)', () {

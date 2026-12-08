@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import com.google.android.play.core.review.ReviewManagerFactory
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -57,11 +58,46 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        registerStoreReview(flutterEngine)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).also {
             it.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "take" -> take(call.argument<Number>("maxBytes")!!.toLong(), result)
                     else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    /**
+     * `isAvailable` / `request` on [REVIEW_CHANNEL] (issue #714): the Play
+     * In-App Review flow. The reply to `request` is sent once, when the flow
+     * has been launched and finished, or on the first failure; Play decides
+     * whether a sheet is shown at all, and does not say.
+     */
+    private fun registerStoreReview(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, REVIEW_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isAvailable" -> result.success(true)
+                    "request" -> requestReview(result)
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun requestReview(result: MethodChannel.Result) {
+        val manager = ReviewManagerFactory.create(this)
+        manager.requestReviewFlow().addOnCompleteListener { request ->
+            if (!request.isSuccessful) {
+                result.error("review_failed", request.exception?.message, null)
+                return@addOnCompleteListener
+            }
+            manager.launchReviewFlow(this, request.result).addOnCompleteListener { launch ->
+                if (launch.isSuccessful) {
+                    result.success(null)
+                } else {
+                    result.error("review_failed", launch.exception?.message, null)
                 }
             }
         }
@@ -153,5 +189,6 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val CHANNEL = "com.traxjourney.app/incoming_file"
+        const val REVIEW_CHANNEL = "traxjourney/store_review"
     }
 }
