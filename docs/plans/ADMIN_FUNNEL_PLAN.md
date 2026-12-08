@@ -88,8 +88,11 @@ overwritten, and a deleted account vanishes from its week.
    count may be low, accounts and trips deleted since are missing, and —
    for weeks before the `store_subscription` migration (`9be3e89ea3b6`),
    whose copied rows carry the time of their last event, not their first —
-   paid starts may be low (R1-2). The report says so. A closed week that is
-   still unfrozen two days after closing is reported `late` too.
+   paid starts may be low (R1-2). The report says so. A closed week with
+   sign-ups that is still unfrozen two days after closing is reported
+   `late` too; a week with no sign-ups is never late (R2-1). The caveat
+   about paid starts holds for any week whose sign-ups predate that
+   migration, late or not; the admin guide says so (R2-2).
    *Rules out* computing every week on the fly (wrong after a month, see
    above) and keeping poster rows forever (changes a retention the privacy
    policy describes).
@@ -107,7 +110,8 @@ overwritten, and a deleted account vanishes from its week.
 7. **The admin screen gets a "Funnel" card**: one row per week — week,
    sign-ups, and for each step the count and, for a closed week, the
    percentage; a pending week says "in progress" where the percentage would
-   be; a late week carries a note. No chart.
+   be; a late week carries a note that names what
+   may be low: posters, deleted accounts and trips, early paid starts. No chart.
 
 8. **Nothing new is recorded about a person.** No source of a sign-up, no
    page view, no visitor counting (the issue's constraint). Share-link
@@ -208,8 +212,8 @@ REVIEW.md defaults apply, with these additions:
   do; an admin account and an account with `created_at` 0 are in no cohort, and
   no week of 1969 or 1970 is ever frozen; a trip created inside the window
   and deleted before the freeze is not counted; `weeks=3` returns exactly
-  the last three calendar weeks, empty ones included; a closed week left
-  unfrozen for three days is reported `late`; a week still inside its window is
+  the last three calendar weeks, empty ones included; a closed week with sign-ups left
+  unfrozen for three days is reported `late`, an empty one is not; a week still inside its window is
   `pending` with `null` rates; a closed week has rates; a closed week with
   no sign-ups has `null` rates and is not frozen; after `freeze_closed`,
   deleting a counted poster row and a counted account changes nothing in
@@ -239,7 +243,8 @@ REVIEW.md defaults apply, with these additions:
   the card per Decision 7, percentages rounded to whole numbers.
 - **Acceptance:** widget tests: a closed week shows counts and percentages;
   a pending week shows counts and "in progress", no percentage; a late week
-  shows its note; a closed week with no sign-ups shows no percentage; a
+  shows its note, which names posters, deleted accounts and trips, and
+  paid starts; a closed week with no sign-ups shows no percentage; a
   failing or 404 funnel call leaves the rest of the screen working and no
   card. `flutter analyze` clean; `flutter test test/admin` passes.
 - **Not in scope:** charts; export.
@@ -254,8 +259,8 @@ REVIEW.md defaults apply, with these additions:
 - **Context:** all Decisions; the "What it shows" section.
 - **Do:** a "Funnel" subsection: cohort, window, each step's exact meaning,
   pending and late weeks (and what a late week may undercount: posters,
-  deleted accounts and trips, paid starts before the store-subscription
-  migration), that deleted accounts and deleted trips are not counted, that
+  deleted accounts and trips, paid starts), that paid starts may be low for any week
+  whose sign-ups predate the store-subscription migration, late or not, that deleted accounts and deleted trips are not counted, that
   totals are frozen and kept, and that nothing about where a sign-up came
   from is recorded.
 - **Acceptance:** `pytest tests/test_docs_layout.py

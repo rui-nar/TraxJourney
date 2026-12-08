@@ -44,3 +44,35 @@ Envelope questions, answered by the orchestrator:
 - Guard: accounts with `created_at <= 0` are in no cohort; `weeks` means calendar weeks; U1 acceptance covers both
 - Override: —
 - Outcome: guard added (plan: Decisions 1 and 6, U1 acceptance)
+
+## Round 2 — 2026-12-08, reviewed at 393455b9 (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+
+### R2-1 — The "closed and still unfrozen after two days" rule marks every empty closed week as late, for good
+- Trigger: the admin opens the card when a listed week has no sign-up → it is never frozen, so it is `late` on every read
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 5 and U1 acceptance — only a week with sign-ups can be late)
+
+### R2-2 — The R1-2 guard only covers weeks frozen late
+- Trigger: an account signs up shortly before the store-subscription migration and its row is touched after day 21 → its week is frozen on time without it in `paid`, with no flag
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=inferred
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: the admin guide states the caveat for any week whose sign-ups predate the migration, late or not
+- Override: —
+- Outcome: guard added (plan: Decision 5, U3)
+
+### R2-3 — The U2 implementer is not given what the late note must say
+- Trigger: the U2 implementer builds the card from Decisions 6 and 7 → a generic "late" label
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: done anyway as the missing half of R1-2's guard, which already required the note to say it (plan: Decision 7, U2 acceptance)
