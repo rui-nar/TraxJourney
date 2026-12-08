@@ -11,16 +11,26 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart';
 import 'billing_service.dart';
+import 'owner_limit_dialog.dart';
 import 'plan_picker.dart';
 
 /// Show the upgrade prompt for a quota refusal.
-Future<void> showUpgradeSheet(
+///
+/// A refusal about another account (a companion on the owner's trip) cannot be
+/// lifted by buying here: the owner dialog explains it instead. Returns true
+/// when the user was sent to a purchase.
+Future<bool> showUpgradeSheet(
   BuildContext context,
   QuotaError error, {
   BillingService? service,
   Future<void> Function(String url)? launcher,
-}) {
+}) async {
+  if (!error.isOwnAccount(api.tokenUserId)) {
+    await showOwnerLimitDialog(context, error);
+    return false;
+  }
   return showPlanPicker(
     context,
     // The refusal names the plan that was in force, so the picker can mark it
