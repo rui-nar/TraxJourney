@@ -131,8 +131,9 @@ class FunnelCohortOut(BaseModel):
     first_trip: int
     exported: int
     paid: int
-    pending: bool = Field(description="Some accounts' windows have not ended yet: no rates")
-    late: bool = Field(description="Frozen, or still unfrozen, more than two days after "
+    pending: bool = Field(description="Some accounts' windows, or the day of grace "
+                                      "after them, have not ended yet: no rates")
+    late: bool = Field(description="Frozen, or still unfrozen, more than a day after "
                                    "the week closed: posters, deleted accounts and "
                                    "trips, and early paid starts may be undercounted")
     first_trip_rate: float | None = Field(description="Fraction of signed_up; null when "

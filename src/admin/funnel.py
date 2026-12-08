@@ -6,7 +6,11 @@ are in none. Each account is observed for ``FUNNEL_WINDOW_DAYS`` from its own
 sign-up, and a step counts only if it happened inside that window. Each step
 is counted on its own, not as a subset of the one before.
 
-A week is closed once its last account's window has ended. A closed week with
+A week is closed ``FUNNEL_GRACE_DAYS`` after its last account's window has
+ended: the grace lets a poster or video requested at the end of a window
+finish, and a subscription first seen there settle, before the week is read
+for good. A step still counts by when it was requested or first seen, inside
+the window, whatever its status was when the window ended. A closed week with
 sign-ups is frozen into ``funnel_cohort`` by the hourly :func:`freeze_job` and
 read from there from then on, so poster rows expiring, a subscription being
 overwritten or an account being deleted cannot change it after the fact.
@@ -36,12 +40,17 @@ _log = get_logger(__name__)
 #: 14-day trial and a week to decide. Under the 30 days poster rows are kept
 #: after they finish, so a week closes before its posters are swept.
 FUNNEL_WINDOW_DAYS = 21
+#: How long after the last window ends a week stays pending (Decision 4).
+FUNNEL_GRACE_DAYS = 1
 
 _DAY_S = 24 * 3600
 _WEEK_S = 7 * _DAY_S
 _WINDOW_S = FUNNEL_WINDOW_DAYS * _DAY_S
-#: A closed week still unfrozen, or frozen, this long after it closed is late.
-_LATE_AFTER_S = 2 * _DAY_S
+_GRACE_S = FUNNEL_GRACE_DAYS * _DAY_S
+#: A closed week still unfrozen, or frozen, more than this after it closed is
+#: late. One day: closing is day 29 for the week's earliest accounts, and
+#: their finished posters are deleted at day 30.
+_LATE_AFTER_S = 1 * _DAY_S
 
 #: Subscription statuses that are not a payment: nothing was ever paid for
 #: them. A trial that ended unpaid reads ``canceled`` and is counted; nothing
@@ -67,12 +76,12 @@ def _epoch(week: datetime.date) -> float:
 
 
 def _closes_at(week: datetime.date) -> float:
-    """When the window of the week's last possible account ends."""
-    return _epoch(week) + _WEEK_S + _WINDOW_S
+    """A grace after the window of the week's last possible account ends."""
+    return _epoch(week) + _WEEK_S + _WINDOW_S + _GRACE_S
 
 
 def is_closed(week: datetime.date, now: float) -> bool:
-    """Whether every window of the week's accounts has ended."""
+    """Whether every window of the week's accounts, and the grace, has ended."""
     return now >= _closes_at(week)
 
 
@@ -87,7 +96,9 @@ def _cohort_filter(start: float, end: float):
 
 
 def _in_window(col, now: float):
-    """``col`` falls inside its account's window, and before ``now``."""
+    """``col`` — when the step was requested or first seen — falls inside its
+    account's window, and before ``now``. The status is judged as it is now,
+    so a job finished or a subscription paid during the grace counts."""
     return (
         col >= UserInfo.created_at,
         col < UserInfo.created_at + _WINDOW_S,

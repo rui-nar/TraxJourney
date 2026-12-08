@@ -39,6 +39,6 @@ class FunnelCohort(sqlmodel.SQLModel, table=True):
     paid: int
     # When the row was written, unix seconds.
     frozen_at: float = sqlmodel.Field(default_factory=time.time)
-    # Frozen more than two days after the week closed: poster use, deleted
+    # Frozen more than a day after the week closed: poster use, deleted
     # accounts and trips, and early paid starts may be undercounted.
     late: bool = sqlmodel.Field(default=False)

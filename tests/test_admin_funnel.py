@@ -36,10 +36,11 @@ _WINDOW = funnel.FUNNEL_WINDOW_DAYS * _DAY
 #: A Monday, and the week it starts.
 W0 = datetime.date(2026, 10, 5)
 W0_AT = datetime.datetime(2026, 10, 5, tzinfo=datetime.timezone.utc).timestamp()
-#: When W0 closes: its last possible account's window has ended.
-W0_CLOSES = W0_AT + 7 * _DAY + _WINDOW
+_GRACE = funnel.FUNNEL_GRACE_DAYS * _DAY
+#: When W0 closes: a day of grace after its last possible account's window.
+W0_CLOSES = W0_AT + 7 * _DAY + _WINDOW + _GRACE
 #: A clock at which W0 is closed and not yet late.
-NOW = W0_CLOSES + _DAY
+NOW = W0_CLOSES + 3600
 #: The sign-up time of the accounts seeded in W0 (a Tuesday).
 T = W0_AT + _DAY
 
@@ -130,9 +131,24 @@ def test_week_start_is_monday_utc():
     assert funnel.week_start(W0_AT - 1) == W0 - datetime.timedelta(days=7)
 
 
-def test_is_closed_when_the_last_window_has_ended():
-    assert not funnel.is_closed(W0, W0_CLOSES - 1)
-    assert funnel.is_closed(W0, W0_CLOSES)
+def test_is_closed_a_day_after_the_last_window_has_ended():
+    week_end = W0_AT + 7 * _DAY
+    assert funnel.FUNNEL_GRACE_DAYS == 1
+    assert not funnel.is_closed(W0, week_end + 21 * _DAY)
+    assert not funnel.is_closed(W0, week_end + 22 * _DAY - 1)
+    assert funnel.is_closed(W0, week_end + 22 * _DAY)
+
+
+def test_a_week_exactly_21_days_after_its_end_is_pending_and_not_frozen(engine):
+    now = W0_AT + 7 * _DAY + 21 * _DAY
+    _user(engine, T)
+    row = _report(engine, _weeks_back(now, W0), now)[W0.isoformat()]
+    assert row["pending"] is True and row["late"] is False
+    assert row["first_trip_rate"] is None
+    assert _freeze(engine, now) == 0
+    later = now + _DAY
+    assert _report(engine, _weeks_back(later, W0), later)[W0.isoformat()]["pending"] is False
+    assert _freeze(engine, later) == 1
 
 
 # ── Each step, and its window ─────────────────────────────────────────────────
@@ -280,10 +296,12 @@ def test_a_closed_week_with_no_sign_ups_has_no_rates_and_is_not_frozen(engine):
     assert row["exported_rate"] is None and row["paid_rate"] is None
 
 
-def test_a_closed_week_left_unfrozen_for_three_days_is_late(engine):
-    now = W0_CLOSES + 3 * _DAY
+def test_a_closed_week_left_unfrozen_for_more_than_a_day_is_late(engine):
     _user(engine, T)
     empty = W0 - datetime.timedelta(weeks=1)
+    on_time = W0_CLOSES + _DAY
+    assert _report(engine, _weeks_back(on_time, W0), on_time)[W0.isoformat()]["late"] is False
+    now = W0_CLOSES + _DAY + 1
     report = _report(engine, _weeks_back(now, empty), now)
     assert report[W0.isoformat()]["late"] is True
     assert report[empty.isoformat()]["late"] is False
@@ -313,18 +331,18 @@ def test_a_frozen_week_does_not_move(engine):
     assert _report(engine, weeks)[W0.isoformat()] == before
 
 
-def test_a_week_frozen_three_days_after_closing_is_late(engine):
+def test_a_week_frozen_more_than_a_day_after_closing_is_late(engine):
     _user(engine, T)
-    now = W0_CLOSES + 3 * _DAY
+    now = W0_CLOSES + _DAY + 1
     assert _freeze(engine, now) == 1
     with Session(engine) as sess:
         assert sess.exec(select(FunnelCohort)).one().late is True
     assert _report(engine, _weeks_back(now, W0), now)[W0.isoformat()]["late"] is True
 
 
-def test_a_week_frozen_on_time_is_not_late(engine):
+def test_a_week_frozen_within_a_day_of_closing_is_not_late(engine):
     _user(engine, T)
-    assert _freeze(engine, W0_CLOSES + 60) == 1
+    assert _freeze(engine, W0_CLOSES + _DAY) == 1
     with Session(engine) as sess:
         row = sess.exec(select(FunnelCohort)).one()
     assert (row.week_start, row.late, row.window_days, row.signed_up) == \
@@ -335,6 +353,53 @@ def test_only_closed_weeks_are_frozen(engine):
     _user(engine, T)
     assert _freeze(engine, W0_CLOSES - 1) == 0
     assert _freeze(engine, W0_CLOSES) == 1
+
+
+#: The last account the week can hold, and when its window ends.
+_T_LAST = W0_AT + 7 * _DAY - 60
+_T_LAST_WINDOW_END = _T_LAST + _WINDOW
+#: Week end + the window: without the grace the week would close here.
+_NO_GRACE_CLOSE = W0_AT + 7 * _DAY + _WINDOW
+
+
+def test_a_video_finished_during_the_grace_is_counted(engine):
+    """Requested in the last hour of the window, still running when it ends,
+    done before the freeze: counted in the frozen row."""
+    uid = _user(engine, _T_LAST)
+    pid = _project(engine, uid, 0.0)
+    with Session(engine) as sess:
+        job = DBVideoJob(project_id=pid, user_info_id=uid, kind="video",
+                         status="running", created_at=_T_LAST_WINDOW_END - 1800)
+        sess.add(job)
+        sess.commit()
+        job_id = job.id
+    at_window_end = _report(engine, _weeks_back(_T_LAST_WINDOW_END, W0),
+                            _T_LAST_WINDOW_END)[W0.isoformat()]
+    assert at_window_end["pending"] is True and at_window_end["exported"] == 0
+    assert _freeze(engine, _NO_GRACE_CLOSE) == 0
+
+    with Session(engine) as sess:
+        sess.get(DBVideoJob, job_id).status = "done"
+        sess.commit()
+    assert _freeze(engine, W0_CLOSES) == 1
+    with Session(engine) as sess:
+        assert sess.exec(select(FunnelCohort)).one().exported == 1
+
+
+def test_a_subscription_paid_during_the_grace_is_counted(engine):
+    """First seen inside the window as incomplete, active at the freeze."""
+    uid = _user(engine, _T_LAST)
+    _sub(engine, uid, _T_LAST_WINDOW_END - 1800, status="incomplete")
+    assert _freeze(engine, _NO_GRACE_CLOSE) == 0
+
+    with Session(engine) as sess:
+        row = sess.exec(select(StoreSubscription)).one()
+        row.status = "active"
+        sess.add(row)
+        sess.commit()
+    assert _freeze(engine, W0_CLOSES) == 1
+    with Session(engine) as sess:
+        assert sess.exec(select(FunnelCohort)).one().paid == 1
 
 
 def test_freezing_twice_inserts_once(engine):
