@@ -30,9 +30,14 @@ const Map<String, String> kOverPlanReasonText = {
 ({String head, List<String> reasons})? trialNoticeText(BillingStatus status) {
   if (!status.billingEnabled) return null;
   if (status.overPlan) {
+    // Only the length of one trip is over: adding elsewhere still works.
+    final tripOnly = status.overPlanReasons.length == 1 &&
+        status.overPlanReasons.first == 'trip_days';
     return (
-      head: 'Everything you have stays available. Adding is paused because '
-          'this account holds more than your plan covers:',
+      head: tripOnly
+          ? 'Adding to a trip longer than your plan covers is paused.'
+          : 'Everything you have stays available. Adding is paused because '
+              'this account holds more than your plan covers:',
       reasons: [
         for (final r in status.overPlanReasons) ?kOverPlanReasonText[r],
       ],
@@ -125,7 +130,14 @@ class TrialNoticeSlot extends StatefulWidget {
   /// Opens the plan page. Injected in tests; defaults to the router.
   final VoidCallback? onSeePlans;
 
-  const TrialNoticeSlot({super.key, this.service, this.onSeePlans});
+  /// What the screen holds that the status depends on (the trip count). The
+  /// status is read again when this changes from one non-null value to
+  /// another; null means "not known yet" and never triggers a read, so the
+  /// first arrival of the value costs no extra request.
+  final Object? refreshKey;
+
+  const TrialNoticeSlot(
+      {super.key, this.service, this.onSeePlans, this.refreshKey});
 
   @override
   State<TrialNoticeSlot> createState() => _TrialNoticeSlotState();
@@ -133,29 +145,53 @@ class TrialNoticeSlot extends StatefulWidget {
 
 class _TrialNoticeSlotState extends State<TrialNoticeSlot> {
   BillingStatus? _status;
+  Object? _knownKey;
+  int _reads = 0;
 
   @override
   void initState() {
     super.initState();
+    _knownKey = widget.refreshKey;
     _load();
   }
 
+  @override
+  void didUpdateWidget(TrialNoticeSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final key = widget.refreshKey;
+    if (key == null) return;
+    final changed = _knownKey != null && key != _knownKey;
+    _knownKey = key;
+    if (changed) _load();
+  }
+
+  /// Keeps the status on screen until the new one arrives, and keeps it when
+  /// the read fails. Only the latest read lands.
   Future<void> _load() async {
+    final read = ++_reads;
     try {
       final status = await (widget.service ?? BillingService()).status();
-      if (mounted) setState(() => _status = status);
+      if (mounted && read == _reads) setState(() => _status = status);
     } catch (_) {
       // Information only.
     }
+  }
+
+  Future<void> _seePlans() async {
+    final custom = widget.onSeePlans;
+    if (custom != null) {
+      custom();
+      return;
+    }
+    await context.push(kPlanRoute);
+    // The plan may have changed while they were away.
+    if (mounted) _load();
   }
 
   @override
   Widget build(BuildContext context) {
     final status = _status;
     if (status == null) return const SizedBox.shrink();
-    return TrialNotice(
-      status: status,
-      onSeePlans: widget.onSeePlans ?? () => context.push(kPlanRoute),
-    );
+    return TrialNotice(status: status, onSeePlans: _seePlans);
   }
 }

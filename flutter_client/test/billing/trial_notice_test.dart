@@ -28,7 +28,7 @@ final _running = _me({
 });
 
 class _FakeBilling implements BillingService {
-  final Map<String, dynamic>? payload;
+  Map<String, dynamic>? payload;
   int calls = 0;
 
   _FakeBilling(this.payload);
@@ -95,10 +95,11 @@ void main() {
     const head = 'Everything you have stays available. Adding is paused '
         'because this account holds more than your plan covers:';
 
+    const tripHead = 'Adding to a trip longer than your plan covers is paused.';
+
     for (final (reason, line) in [
       ('projects', 'more trips than the plan includes'),
       ('storage', 'more photo storage than the plan includes'),
-      ('trip_days', 'a trip longer than the plan covers'),
     ]) {
       testWidgets('says $reason in words', (tester) async {
         await _show(tester, _me({
@@ -110,6 +111,31 @@ void main() {
         expect(find.textContaining('• '), findsOneWidget);
       });
     }
+
+    testWidgets('a trip-length-only reason is scoped to that trip',
+        (tester) async {
+      await _show(
+          tester,
+          _me({
+            'over_plan': true,
+            'over_plan_reasons': ['trip_days'],
+          }),
+          onSeePlans: () {});
+      expect(find.text(tripHead), findsOneWidget);
+      expect(find.text(head), findsNothing);
+      expect(find.text('• a trip longer than the plan covers'), findsOneWidget);
+      expect(find.text('See plans'), findsOneWidget);
+    });
+
+    testWidgets('trip length with another reason stays account-wide',
+        (tester) async {
+      await _show(tester, _me({
+        'over_plan': true,
+        'over_plan_reasons': ['projects', 'trip_days'],
+      }));
+      expect(find.text(head), findsOneWidget);
+      expect(find.text(tripHead), findsNothing);
+    });
 
     testWidgets('lists every reason, one line each', (tester) async {
       await _show(tester, _me({
@@ -175,6 +201,68 @@ void main() {
       await _pump(tester, TrialNoticeSlot(service: _FakeBilling(null)));
       expect(tester.takeException(), isNull);
       expect(find.byType(TrialNotice), findsNothing);
+    });
+
+    group('refresh', () {
+      final over = _me({
+        'over_plan': true,
+        'over_plan_reasons': ['projects'],
+      });
+      final key = ValueNotifier<int?>(null);
+
+      Future<void> pumpKeyed(WidgetTester tester, _FakeBilling billing) {
+        key.value = 1;
+        return tester.pumpWidget(MaterialApp(
+          theme: lightTheme,
+          home: Scaffold(
+            body: ValueListenableBuilder<int?>(
+              valueListenable: key,
+              builder: (_, k, _) => TrialNoticeSlot(
+                  service: billing, onSeePlans: () {}, refreshKey: k),
+            ),
+          ),
+        ));
+      }
+
+      testWidgets('reads again when the key changes, and follows the status',
+          (tester) async {
+        final billing = _FakeBilling(over);
+        await pumpKeyed(tester, billing);
+        await tester.pumpAndSettle();
+        expect(billing.calls, 1);
+        expect(find.textContaining('Adding is paused'), findsOneWidget);
+
+        billing.payload = _me();
+        key.value = 0;
+        await tester.pumpAndSettle();
+        expect(billing.calls, 2);
+        expect(find.textContaining('Adding is paused'), findsNothing);
+      });
+
+      testWidgets('no extra read while the key is unchanged or unknown',
+          (tester) async {
+        final billing = _FakeBilling(over);
+        await pumpKeyed(tester, billing);
+        await tester.pumpAndSettle();
+        key.value = null; // loading
+        await tester.pumpAndSettle();
+        key.value = 1; // back to the value already known
+        await tester.pumpAndSettle();
+        expect(billing.calls, 1);
+        expect(find.textContaining('Adding is paused'), findsOneWidget);
+      });
+
+      testWidgets('keeps the old notice when the re-read fails',
+          (tester) async {
+        final billing = _FakeBilling(over);
+        await pumpKeyed(tester, billing);
+        await tester.pumpAndSettle();
+        billing.payload = null;
+        key.value = 2;
+        await tester.pumpAndSettle();
+        expect(billing.calls, 2);
+        expect(find.textContaining('Adding is paused'), findsOneWidget);
+      });
     });
   });
 }

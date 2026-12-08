@@ -238,7 +238,12 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 // ── Unverified-email prompt (issue #110) ──────────────────
                 const VerifyEmailBanner(),
                 // ── Trial running, or adding paused (#718) ────────────────
-                const TrialNoticeSlot(),
+                // The notice depends on the trip count: read again when a
+                // delete, create or import changes it.
+                Selector<ProjectsNotifier, int?>(
+                  selector: (_, n) => n.isLoading ? null : n.projects.length,
+                  builder: (_, count, _) => TrialNoticeSlot(refreshKey: count),
+                ),
                 // ── Unconfirmed recovery key (Decision 16) ────────────────
                 RecoveryKeyBanner(service: encryption),
                 // ── Invites addressed to me (issue #110) ──────────────────
