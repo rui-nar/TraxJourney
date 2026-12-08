@@ -70,10 +70,13 @@ plan feature and is not removable.
 2. **Who may remove it: one server rule.**
    `entitlements.brand_mark_removable(sess, user_info_id) -> bool` is `True`
    when billing is off, or when the account has a paid plan **of its own,
-   whatever a trial adds** — from #718's `plan_state(...)`: with an
-   administrator's override, `plan != FREE`; otherwise
-   `subscribed_plan != FREE`. (`from_trial` is not the test: it is also true
-   for a subscriber whose trial outranks the plan they bought, R2-1.)
+   whatever a trial adds** — from #718's `plan_state(...)`:
+   `plan != FREE and (not from_trial or subscribed_plan != FREE)`. That
+   form needs nothing `PlanState` does not carry, and gives: an
+   administrator's override to a paid plan → yes; an override to Free, even
+   over a live subscription → no (R3-1); a trial alone → no; a subscriber
+   whose trial outranks the plan they bought → yes (R2-1). The billing-off
+   test comes first: `plan_state` reports `subscribed_plan == FREE` there.
    It does not look at `quotas_enforced()`: the mark is a plan feature, not a
    quota, and applies as soon as billing is on. *Rules out* tying it to quota
    enforcement, which would make "removable on paid plans" false on a server
@@ -242,7 +245,9 @@ REVIEW.md defaults apply, with these additions:
   billing on and each paid plan → `True`; admin override to a paid plan →
   `True`; an account in a live trial with no subscription → `False`; an
   account that bought Tier 1 during a live Tier 2 trial → `True`; an
-  account whose subscription equals or outranks its trial → `True`; `/api/billing/me` carries the field in each case.
+  account whose subscription equals or outranks its trial → `True`; an
+  administrator's override to Free on an account with a live paid
+  subscription → `False`; `/api/billing/me` carries the field in each case.
   `tests/test_brand.py` pins `BRAND_MARK` contains `APP_NAME` and
   `SITE_HOST`. `pytest tests/test_brand_mark_rule.py tests/test_brand.py
   tests/test_plan_features_backed.py tests/test_billing*.py -q` passes, and

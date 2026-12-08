@@ -77,3 +77,18 @@ REVIEW.md §5 table, with no triager run.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: Decision 9 — the move happens where the rectangle is resolved, before placement, bounded by the top margin; U2 acceptance covers both)
+
+## Round 3 — 2026-12-08, reviewed at 8f073f7a (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07; decided straight from the REVIEW.md §5 table, with no triager
+run. No Fix now decision: the plan review stops here (§6).
+
+### R3-1 — Decision 2 reads the override from `plan_state`, which does not expose it; no acceptance case covers an override to Free
+- Trigger: the U1 implementer approximates the rule from `PlanState`'s four fields → an account an administrator set to Free over a live subscription can remove the mark; every acceptance case still passes
+- Scores: trigger=plausible, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: U1 acceptance gains "override to Free on an account with a live paid subscription → False"; Decision 2 states the rule in `PlanState`'s own fields
+- Override: —
+- Outcome: guard added (plan)
