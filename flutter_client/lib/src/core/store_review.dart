@@ -12,7 +12,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:in_app_review/in_app_review.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
@@ -49,13 +49,27 @@ abstract class ReviewPrompter {
   Future<void> request();
 }
 
-/// [ReviewPrompter] over the `in_app_review` plugin.
-class InAppReviewPrompter implements ReviewPrompter {
-  @override
-  Future<bool> isAvailable() => InAppReview.instance.isAvailable();
+/// [ReviewPrompter] over the `traxjourney/store_review` channel that
+/// `MainActivity` and `AppDelegate` answer. Not the `in_app_review` plugin,
+/// which cannot build with AGP 9's built-in Kotlin.
+class ChannelReviewPrompter implements ReviewPrompter {
+  static const _channel = MethodChannel('traxjourney/store_review');
 
+  /// A channel that is missing or fails is a store that is not available.
   @override
-  Future<void> request() => InAppReview.instance.requestReview();
+  Future<bool> isAvailable() async {
+    try {
+      return await _channel.invokeMethod<bool>('isAvailable') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Throws `PlatformException` when the store refuses; `StoreReview` swallows it.
+  @override
+  Future<void> request() => _channel.invokeMethod<void>('request');
 }
 
 bool get _runsOnStorePlatform =>
@@ -102,7 +116,7 @@ class StoreReview {
       )) {
         return;
       }
-      final prompter = _prompter ??= InAppReviewPrompter();
+      final prompter = _prompter ??= ChannelReviewPrompter();
       if (!await prompter.isAvailable()) return;
       await prompter.request();
       await prefs.setString(_kLastAskedPrefKey, reviewVersionKey(_appVersion)!);

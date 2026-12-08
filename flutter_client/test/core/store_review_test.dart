@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:traxjourney_client/src/core/store_review.dart';
@@ -164,6 +165,67 @@ void main() {
       await service(prompter, version: 'dev').maybeAsk();
       await service(prompter, mobile: false).maybeAsk();
       expect(prompter.requests, 0);
+      expect(await recorded(), isNull);
+    });
+  });
+
+  group('ChannelReviewPrompter', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('traxjourney/store_review');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    setUp(() => SharedPreferences.setMockInitialValues({}));
+    tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    StoreReview over() => StoreReview(
+        prompter: ChannelReviewPrompter(),
+        isMobileStorePlatform: true,
+        appVersion: 'v1.2.0');
+
+    Future<String?> recorded() async =>
+        (await SharedPreferences.getInstance()).getString(_kPrefKey);
+
+    test('available: request is invoked once and the version recorded',
+        () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return call.method == 'isAvailable' ? true : null;
+      });
+      await over().maybeAsk();
+      expect(calls, ['isAvailable', 'request']);
+      expect(await recorded(), '1.2');
+    });
+
+    test('isAvailable false: no request, nothing recorded', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return false;
+      });
+      await over().maybeAsk();
+      expect(calls, ['isAvailable']);
+      expect(await recorded(), isNull);
+    });
+
+    test('isAvailable failing counts as unavailable', () async {
+      messenger.setMockMethodCallHandler(
+          channel, (call) async => throw PlatformException(code: 'boom'));
+      expect(await ChannelReviewPrompter().isAvailable(), isFalse);
+    });
+
+    test('request failing: nothing escapes, nothing recorded', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'request') throw PlatformException(code: 'boom');
+        return true;
+      });
+      await over().maybeAsk();
+      expect(await recorded(), isNull);
+    });
+
+    test('channel missing: nothing escapes, nothing recorded', () async {
+      await over().maybeAsk();
       expect(await recorded(), isNull);
     });
   });
