@@ -14,8 +14,6 @@ every limit; a second trip puts it over.
 from __future__ import annotations
 
 import io
-import json
-import zipfile
 from types import SimpleNamespace
 
 import pytest
@@ -201,23 +199,6 @@ _GPX = (
     b'</trkseg></trk></gpx>')
 
 
-def _trip_doc() -> bytes:
-    """A trip file whose content fits Trip 1's dates."""
-    items = [{"item_type": "memory", "memory": {
-        "name": f"Day {day}", "date": day, "public_id": f"pub-{day}", "photos": [],
-        "geo_mode": "custom", "lat": 45.9, "lon": 6.8}}
-        for day in ("2026-06-01", "2026-06-10")]
-    return json.dumps({"version": 1, "name": "x", "items": items,
-                       "activities": []}).encode("utf-8")
-
-
-def _trip_zip() -> bytes:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr(f"Trip 1{ProjectIO.EXTENSION}", _trip_doc())
-    return buf.getvalue()
-
-
 # ── The routes of U3 step 2 ───────────────────────────────────────────────────
 # Each: (name, call, success status, stores photo bytes). ``call`` takes the env.
 
@@ -268,13 +249,6 @@ ROUTES = [
     ("encounter", lambda e: e.client.post("/api/encounters/", json={
         "trip_id": _trip_id("Trip 1"), "person_id": e.ids.person, "date": "2026-06-05",
         "geo_mode": "custom", "lat": 1.0, "lon": 2.0}), 201, False),
-    ("import_replace", lambda e: e.client.post(
-        "/api/projects/import", params={"on_conflict": "replace"},
-        files={"file": (f"Trip 1{ProjectIO.EXTENSION}", _trip_doc(), "application/json")}),
-     201, False),
-    ("import_zip_replace", lambda e: e.client.post(
-        "/api/projects/import-zip", params={"on_conflict": "replace"},
-        files={"file": ("Trip 1.zip", _trip_zip(), "application/zip")}), 201, False),
 ]
 
 _IDS = [r[0] for r in ROUTES]
@@ -432,6 +406,96 @@ def test_the_trip_length_message(env, monkeypatch):
 
     assert detail == ("This trip is 15 days long and your plan covers 10. Everything in "
                       "it stays available. To add to it, choose a plan.")
+
+
+# ── Trip import: restoring is not adding ──────────────────────────────────────
+# Decision 6 exemption (orchestrator default, owner to confirm): an import in
+# replace mode onto an existing trip is not refused for an over-plan account;
+# the span check and the storage check on incoming bytes still apply. An import
+# that creates a new trip is still refused.
+
+def _export(env, fmt: str) -> bytes:
+    path = "export-traxj" if fmt == "traxj" else "export-zip"
+    r = env.client.get(f"/api/projects/{_trip_id('Trip 1')}/{path}")
+    assert r.status_code == 200, r.text
+    return r.content
+
+
+def _import(env, fmt: str, content: bytes, on_conflict: str):
+    if fmt == "traxj":
+        return env.client.post(
+            "/api/projects/import", params={"on_conflict": on_conflict},
+            files={"file": (f"Trip 1{ProjectIO.EXTENSION}", content, "application/json")})
+    return env.client.post(
+        "/api/projects/import-zip", params={"on_conflict": on_conflict},
+        files={"file": ("Trip 1.zip", content, "application/zip")})
+
+
+def _post_memory(env, date: str) -> int:
+    r = env.client.post("/api/memories/", json=_memory_body(date))
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _go_over(env, monkeypatch, reason: str) -> None:
+    """Put the owner over the plan on *reason* only. Trip 1 gets exported
+    content first, through the API (an export walks the trip's items): a
+    memory at each end, one with a photo, so its ZIP export brings bytes."""
+    first = _post_memory(env, "2026-06-01")
+    _post_memory(env, "2026-06-10")
+    up = env.client.post(f"/api/memories/{first}/photos",
+                         files={"file": ("p.jpg", _jpeg(), "image/jpeg")})
+    assert up.status_code == 201, up.text
+    if reason == "projects":
+        _second_trip(env.engine)
+    else:
+        monkeypatch.setenv("FREE_MAX_PROJECTS", "5")
+        if reason == "storage":
+            _set_usage(env.engine, 3 * _MB)
+        else:
+            _post_memory(env, "2026-06-15")  # 15 days
+
+
+_REASONS = ["projects", "storage", "trip_days"]
+
+
+@pytest.mark.parametrize("fmt", ["traxj", "zip"])
+@pytest.mark.parametrize("reason", _REASONS)
+def test_an_over_plan_owner_can_replace_a_trip_from_its_own_export(
+        env, monkeypatch, reason, fmt):
+    _go_over(env, monkeypatch, reason)
+    exported = _export(env, fmt)
+    _enforcing(monkeypatch)
+    with Session(env.engine) as sess:
+        assert over_plan.reasons(sess, 1, project_id=1)[0].resource == reason
+
+    r = _import(env, fmt, exported, "replace")
+
+    assert r.status_code == 201, r.text
+    assert r.json()["outcome"] == "replaced"
+
+
+@pytest.mark.parametrize("fmt,reason", [
+    ("traxj", "projects"), ("zip", "projects"),
+    ("traxj", "trip_days"), ("zip", "trip_days"),
+    # Over on storage, only a file that brings bytes is refused as a new trip:
+    # a trip file carries none, and test_import_zip pins that a ZIP without
+    # photos is accepted (see the U3 report).
+    ("zip", "storage"),
+])
+def test_an_over_plan_owner_cannot_import_its_export_as_a_new_trip(
+        env, monkeypatch, fmt, reason):
+    _go_over(env, monkeypatch, reason)
+    exported = _export(env, fmt)
+    _enforcing(monkeypatch)
+    rows, files = _rows(env.engine), _files(env.data)
+
+    r = _import(env, fmt, exported, "copy")
+
+    assert r.status_code == 402, r.text
+    assert r.json()["resource"] == reason
+    assert _rows(env.engine) == rows
+    assert _files(env.data) == files
 
 
 # ── ensure_can_add itself ─────────────────────────────────────────────────────
