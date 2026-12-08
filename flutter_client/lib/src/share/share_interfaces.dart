@@ -21,8 +21,13 @@ abstract class ShareCapabilities {
 /// Produces the binary assets to attach to a post.
 abstract class ShareAssetSource {
   /// Renders the trip map as a PNG. [dayFocus] zooms to [date]'s route when set.
-  /// Returns null if rendering is unavailable on this platform.
-  Future<Uint8List?> renderMapImage({required bool dayFocus, String? date});
+  /// [showBrandMark] prints the app's mark on it (the map credit is always
+  /// printed). Returns null if rendering is unavailable on this platform.
+  Future<Uint8List?> renderMapImage({
+    required bool dayFocus,
+    String? date,
+    required bool showBrandMark,
+  });
 
   /// Fetches full-res bytes for the given memory photo [uuids].
   Future<List<Uint8List>> fetchPhotos(int memoryId, List<String> uuids);

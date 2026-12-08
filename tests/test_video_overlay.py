@@ -705,3 +705,69 @@ def test_end_card_shortens_a_row_too_long_even_at_the_floor_size(monkeypatch):
     assert any(s.endswith("…") and mode.title() not in s for s in seen)
     left, top, right, bottom = card.rgb.getbbox()
     assert left >= (w - 0.85 * w) / 2 - 1 and right <= (w + 0.85 * w) / 2 + 1
+
+
+# ── the end card's mark and map credit (docs/plans/BRAND_MARK_PLAN.md, #713) ──
+
+def _end_card_texts(monkeypatch, brand_mark: bool):
+    seen = []
+    real = overlay_module._fit_text
+    monkeypatch.setattr(overlay_module, "_fit_text",
+                        lambda text, *a: seen.append(text) or real(text, *a))
+    Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), SMALL, "Trip", brand_mark=brand_mark)
+    return seen
+
+
+def test_the_end_card_prints_the_mark_then_the_map_credit(monkeypatch):
+    from src.brand import BRAND_MARK
+    from src.poster.tile_stitcher import MAP_CREDIT
+    assert _end_card_texts(monkeypatch, True)[-2:] == [BRAND_MARK, MAP_CREDIT]
+
+
+def test_without_the_mark_the_end_card_prints_the_map_credit_only(monkeypatch):
+    from src.brand import BRAND_MARK
+    from src.poster.tile_stitcher import MAP_CREDIT
+    texts = _end_card_texts(monkeypatch, False)
+    assert texts[-1] == MAP_CREDIT and BRAND_MARK not in texts
+
+
+def test_the_overlay_draws_the_mark_by_default():
+    assert Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), SMALL, "Trip").brand_mark is True
+
+
+@pytest.mark.parametrize("size", [(1280, 720), (720, 1280), (320, 180), (180, 320)])
+def test_the_mark_makes_the_end_cards_footer_taller(size):
+    tl = _ride_trip([(0.0, 0.0), (0.5, 0.5)])
+    heights = {}
+    for mark in (True, False):
+        _, top, _, bottom = Overlay(tl, size, "Trip", brand_mark=mark).end_card.rgb.getbbox()
+        heights[mark] = bottom - top
+    assert heights[True] > heights[False]
+
+
+@pytest.mark.parametrize("brand_mark", [True, False])
+@pytest.mark.parametrize("size", [s for pair in _TWINS for s in pair] + [(320, 180), (180, 320)])
+def test_the_widest_end_card_keeps_its_footer_inside_the_content_rectangle(
+        size, brand_mark, monkeypatch):
+    long_title = "A very long trip title of exactly sixty characters, no less!"[:60]
+    monkeypatch.setattr(Timeline, "km_totals", property(
+        lambda self: {m: 12345678.0 for m in MODE_COLORS}))
+    w, h = size
+    ov = Overlay(_ride_trip([(0.0, 0.0), (0.5, 0.5)]), size, long_title, brand_mark=brand_mark)
+    ov.modes = list(MODE_COLORS)
+    left, top, right, bottom = ov._end_card(long_title).rgb.getbbox()
+    assert left >= (w - 0.85 * w) / 2 - 1 and right <= (w + 0.85 * w) / 2 + 1
+    c_left, c_top, c_right, c_bottom = ov.content_rect()
+    assert top >= c_top - 1 and bottom <= c_bottom + 1
+
+
+def test_the_product_name_is_never_a_literal_in_the_overlay():
+    """The mark's text lives in src/brand.py only (the plan's conventions)."""
+    assert "TraxJourney" not in Path(overlay_module.__file__).read_text(encoding="utf-8")
+
+
+def test_the_frame_renderer_hands_the_choice_to_the_overlay():
+    tl = _ride_trip([(0.0, 0.0), (0.5, 0.5)])
+    for mark in (True, False):
+        frames = FrameRenderer(tl, SMALL, "Trip", tile_fetcher=fake_tile, brand_mark=mark)
+        assert frames.overlay.brand_mark is mark

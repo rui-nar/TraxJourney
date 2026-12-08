@@ -23,6 +23,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImagePath
 
+from src.brand import BRAND_MARK
+from src.poster.tile_stitcher import MAP_CREDIT
 from src.poster.typography import FontStack, load_emoji_face, load_face, split_runs
 from src.utils.logging import get_logger
 from src.video.camera import (
@@ -473,8 +475,10 @@ class Overlay:
     """Draws one frame's overlay onto its basemap. Built once per render."""
 
     def __init__(self, timeline: Timeline, size: Size, title: str,
-                 camera: str = "variable") -> None:
+                 camera: str = "variable", *, brand_mark: bool = True) -> None:
         self.timeline = timeline
+        # The end card's "Made with" line (#713); the map credit is always drawn.
+        self.brand_mark = brand_mark
         self.size = size
         w, h = size
         s = min(w, h)
@@ -944,8 +948,13 @@ class Overlay:
                 row = fitted
         rows = [(m, _ellipsize(text, row, w * 0.85 - row_px * 1.4)) for m, text in rows]
         line = round(row_px * 1.5)
-        foot, foot_text = _fit_text("TraxJourney", "regular", round(s * 0.03), w * 0.85)
-        block = head.size_px * 1.6 + line * len(rows) + foot.size_px * 2
+        # The footer (#713, Decision 9): the mark when on, then, smaller, the
+        # map credit, which is not an option.
+        foot_px = round(s * 0.03)
+        foot = [_fit_text(BRAND_MARK, "regular", foot_px, w * 0.85)] if self.brand_mark else []
+        foot.append(_fit_text(MAP_CREDIT, "regular", round(s * 0.022), w * 0.85))
+        block = (head.size_px * 1.6 + line * len(rows) + foot_px
+                 + sum(round(stack.size_px * 1.3) for stack, _ in foot))
         _, top, _, bottom = self.content_rect()
         y = (top + bottom - block) / 2
         self._centered(card, y, title, head, _TEXT)
@@ -957,7 +966,10 @@ class Overlay:
             card.alpha_composite(ic, (round(x), round(y)))
             _draw_text(card, (x + row_px * 1.4, y - row_px * 0.1), text, row, _TEXT)
             y += line
-        self._centered(card, y + foot.size_px, foot_text, foot, _MUTED)
+        y += foot_px
+        for stack, text in foot:
+            self._centered(card, y, text, stack, _MUTED)
+            y += round(stack.size_px * 1.3)
         return _Card(card.convert("RGB"), card.getchannel("A"))
 
     def _card_alpha(self, state: FrameState) -> Tuple[Optional[_Card], float]:

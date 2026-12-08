@@ -40,6 +40,79 @@ Storage per user is the sum of file sizes under `data/users/{id}/`. The walk is
 **"Recalculate storage"** action — so a dashboard load never holds a database
 connection during a slow filesystem scan.
 
+### Funnel
+The **Funnel** card answers one question: of the people who signed up in a
+given week, how many created a trip, made a poster or a video, and started
+paying? It reads weekly totals. It never shows who did what.
+
+**Cohort.** A cohort is the accounts that signed up in one calendar week,
+Monday 00:00 UTC to the next Monday. Admin accounts are left out, and so are
+accounts with no recorded sign-up time (older than that column).
+
+**Window.** Each account is watched for **21 days from its own sign-up**. A
+step counts only if it happened inside that account's 21 days. The 14-day trial
+fits inside, with a week left to decide. A step that comes later is not counted.
+
+**The steps.** Each is counted on its own, not as a share of the step before,
+so a week can show more exports than first trips.
+
+- **Sign-ups**: accounts in the cohort.
+- **First trip**: accounts that own at least one trip created inside their
+  window. A trip created in the app and a trip imported are not told apart,
+  because nothing stored tells them apart.
+- **Exported**: accounts that requested at least one poster that finished, or
+  one video that was made (finished, or finished and since expired), inside
+  their window. A video preview does not count.
+- **Paid**: accounts with at least one store subscription first seen inside
+  their window, not from a sandbox, and past the trial: a store's own trial, a
+  payment still awaiting confirmation and a plan granted by an operator are not
+  payments. A subscription that was later canceled still counts: nothing stored
+  tells a cancellation after a payment from a trial that ended unpaid.
+
+Percentages are the share of the week's sign-ups. A week with no sign-ups shows
+no percentage.
+
+**Pending weeks.** A week is *in progress* until its last account's window has
+ended, plus one day. The day lets a poster or video requested at the very end
+of a window finish, and a payment settle, before the numbers are fixed. A
+pending week shows its counts so far and no percentage: they will still grow.
+
+**Frozen totals.** Once a week is closed, its four totals are stored once and
+read from the store from then on. An hourly job does this. This is what keeps a
+closed week from changing when poster records are deleted after 30 days, when a
+subscription's status changes, or when an account is deleted. The stored row
+holds totals per week and nothing about an account, and it is kept without a
+time limit.
+
+**Late weeks.** A week is marked *late* when it was frozen, or has stayed
+unfrozen, more than one day after it closed, for example after an outage or on
+the first run after this feature shipped. Its numbers may undercount:
+
+- **Posters**: the poster records of its earliest accounts expire 30 days after
+  they finish, so exports may be low.
+- **Deleted accounts and trips**: accounts and trips deleted in the meantime
+  are missing.
+- **Paid starts**: see the next point.
+
+A week with no sign-ups is never late.
+
+**Paid starts may be low for older weeks, late or not.** Subscriptions that
+existed before the store-subscription migration were copied with the time of
+their last event, not their first. For any week whose sign-ups predate that
+migration, the paid count can be low even if the week was frozen on time.
+
+**What it cannot know.**
+
+- **Deleted accounts and deleted trips are not counted.** Deleting an account
+  removes it from its week, at every step. A trip deleted before the week was
+  frozen leaves no trace, so someone who tried a trip and deleted it reads as
+  "no first trip", and the count of a pending week can go down.
+- **Where a sign-up came from is not recorded.** There is no source, no page
+  view and no visitor count, and share-link visits are not part of this funnel.
+- A week with only one or two sign-ups keeps its counts after those accounts
+  are deleted. The row names no account, but it is a total small enough to
+  deserve care.
+
 ## User search + password reset
 Search users by email / username / display name, then optionally reset a user's
 password (issues a random temporary password with forced-change-on-login).

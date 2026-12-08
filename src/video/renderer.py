@@ -252,7 +252,8 @@ class FrameRenderer:
                  tile_fetcher: Optional[TileFetcher] = None,
                  max_tiles: Optional[int] = None, camera: str = "variable",
                  shots: Optional[Sequence[Shot]] = None,
-                 states: Optional[Sequence[FrameState]] = None) -> None:
+                 states: Optional[Sequence[FrameState]] = None,
+                 brand_mark: bool = True) -> None:
         start = time.perf_counter()
         if max_tiles is None:
             max_tiles = max_tiles_for(timeline.total_s)
@@ -278,7 +279,7 @@ class FrameRenderer:
         self.basemaps = Basemaps(self.shots, self.size, self.plan,
                                  tile_fetcher=self._timed_fetcher,
                                  render=_TimedRender(render_basemap, self.timings))
-        self.overlay = Overlay(timeline, self.size, title, camera)
+        self.overlay = Overlay(timeline, self.size, title, camera, brand_mark=brand_mark)
         # Building all of the above, for the render summary's setup_s (#539).
         self.setup_seconds = time.perf_counter() - start
 
@@ -428,15 +429,21 @@ def render_timeline(timeline: Timeline, size: Size, out_path: Path, *, title: st
                     max_tiles: Optional[int] = None,
                     frame_range: Optional[range] = None,
                     crf: int = _DEFAULT_CRF, tune: Optional[str] = _DEFAULT_TUNE,
-                    camera: str = "variable") -> Path:
+                    camera: str = "variable", brand_mark: bool = True) -> Path:
     """Render *timeline* (or *frame_range* of it) at *size* into *out_path*,
     in *camera* mode, within *max_tiles* tiles (default: its length's
     budget, :func:`max_tiles_for`)."""
     if progress is not None:
         progress(0.0, "planning")
     frames = FrameRenderer(timeline, size, title, tile_fetcher=tile_fetcher,
-                           max_tiles=max_tiles, camera=camera)
+                           max_tiles=max_tiles, camera=camera, brand_mark=brand_mark)
     return encode(frames, out_path, progress=progress, frame_range=frame_range, crf=crf, tune=tune)
+
+
+def _brand_mark(request: dict) -> bool:
+    """Whether the end card draws the mark: the API stores ``brand_mark``
+    only when it is false (#713), so anything else draws it."""
+    return request.get("brand_mark") is not False
 
 
 def _load_project(project_id: int, requester: int):
@@ -468,9 +475,11 @@ def render_video(job_id: int, user_info_id: int, project_id: int, request: dict,
     *request* is the job's ``request_json``: its :class:`VideoOptions`
     (``length_s``, ``pacing``, ``seconds_per_day``, ``days``,
     ``overview_framing``, ``overview_context``) plus
-    ``"width", "height", "camera"``. A row written before ``camera``
-    existed has no such key and renders in ``"variable"`` mode; one written
-    before ``pacing`` existed renders as fit pacing, the full trip. The
+    ``"width", "height", "camera"``, and ``"brand_mark": false`` when a
+    permitted account turned the end card's mark off (#713). A row written
+    before ``camera`` existed has no such key and renders in ``"variable"``
+    mode; one written before ``pacing`` existed renders as fit pacing, the
+    full trip; one without ``brand_mark`` draws the mark. The
     timeline is :func:`timeline_for_options`'s, the API's own (D10), and the
     tile budget its length's (D13). *geometry* the consent geometry of an
     encrypted trip (D2) and *trip_bounds* the box its whole-trip framing
@@ -490,7 +499,8 @@ def render_video(job_id: int, user_info_id: int, project_id: int, request: dict,
               camera)
     return render_timeline(timeline, size, out_path, title=project.name,
                            progress=progress, tile_fetcher=tile_fetcher,
-                           max_tiles=max_tiles_for(timeline.total_s), camera=camera)
+                           max_tiles=max_tiles_for(timeline.total_s), camera=camera,
+                           brand_mark=_brand_mark(request))
 
 
 # ── preview render (docs/plans/VIDEO_PREVIEW_PLAN.md D1, D4, Convention 3; U2) ────
@@ -567,7 +577,8 @@ def preview_frames(timeline: Timeline, shots: Sequence[Shot],
 
 
 def _preview_frame_renderer(timeline: Timeline, target_size: Size, camera: str, title: str,
-                            tile_fetcher: Optional[TileFetcher] = None) -> FrameRenderer:
+                            tile_fetcher: Optional[TileFetcher] = None, *,
+                            brand_mark: bool = True) -> FrameRenderer:
     """The :class:`FrameRenderer` that draws every preview frame, at
     :func:`preview_size`, through the video's own camera path and states
     (:func:`preview_frames`) — the same basemap and overlay machinery a full
@@ -584,7 +595,8 @@ def _preview_frame_renderer(timeline: Timeline, target_size: Size, camera: str, 
     frames = FrameRenderer(timeline, preview_size(target_size), title,
                            tile_fetcher=tile_fetcher,
                            max_tiles=max_tiles_for(len(p_shots) / PREVIEW_FPS),
-                           camera=camera, shots=p_shots, states=p_states)
+                           camera=camera, shots=p_shots, states=p_states,
+                           brand_mark=brand_mark)
     frames.setup_seconds += paths  # the video's camera path is this preview's (#539)
     return frames
 
@@ -663,5 +675,6 @@ def render_preview(job_id: int, user_info_id: int, project_id: int, request: dic
     _log.info("Video preview job %s: %d frames at %dx%d framed as %dx%d, %d clips, %s camera",
               job_id, preview_frame_count(timeline), p_size[0], p_size[1],
               target_size[0], target_size[1], len(timeline.clips), camera)
-    frames = _preview_frame_renderer(timeline, target_size, camera, project.name, tile_fetcher)
+    frames = _preview_frame_renderer(timeline, target_size, camera, project.name, tile_fetcher,
+                                     brand_mark=_brand_mark(request))
     return _write_preview_webp(frames, out_path, progress=progress)

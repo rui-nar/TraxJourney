@@ -11,6 +11,14 @@ APP_NAME = "TraxJourney"
 
 REPO_URL = "https://github.com/rui-nar/TraxJourney"
 
+# The product's home, not the server's FRONTEND_ORIGIN: a self-hosted server's
+# exports that keep the mark still point at the project (#713).
+SITE_HOST = "traxjourney.com"
+
+# Printed on posters, video end cards and share images unless a paid account
+# turns it off (#713). Never written as a literal anywhere else.
+BRAND_MARK = f"Made with {APP_NAME} · {SITE_HOST}"
+
 # How the server identifies itself to third-party APIs (Overpass, Transitous,
 # Nominatim). Their usage policies ask for a User-Agent naming the application
 # and its version with a way to reach the operator; Overpass bans unverifiable

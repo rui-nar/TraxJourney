@@ -19,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
 import models.db as db_module
-from src.brand import APP_NAME
+from src.brand import APP_NAME, BRAND_MARK, SITE_HOST
 from src.email.templates import (
     render_invite_email,
     render_poster_failed_email,
@@ -45,6 +45,11 @@ def _trip_id(name: str, owner: int | None = None) -> str:
 def test_app_name_is_traxjourney():
     """The one literal pin. Renaming the product changes this line on purpose."""
     assert APP_NAME == "TraxJourney"
+
+
+def test_brand_mark_names_the_product_and_its_address():
+    assert APP_NAME in BRAND_MARK
+    assert SITE_HOST in BRAND_MARK
 
 
 # ── Emails ────────────────────────────────────────────────────────────────────

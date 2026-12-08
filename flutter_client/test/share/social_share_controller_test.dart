@@ -18,17 +18,22 @@ class _FakeAssets implements ShareAssetSource {
   int mapCalls = 0;
   bool? lastDayFocus;
   String? lastDate;
+  bool? lastShowBrandMark;
   List<String>? lastUuids;
   final Uint8List? mapBytes;
 
   _FakeAssets({this.mapBytes});
 
   @override
-  Future<Uint8List?> renderMapImage(
-      {required bool dayFocus, String? date}) async {
+  Future<Uint8List?> renderMapImage({
+    required bool dayFocus,
+    String? date,
+    required bool showBrandMark,
+  }) async {
     mapCalls++;
     lastDayFocus = dayFocus;
     lastDate = date;
+    lastShowBrandMark = showBrandMark;
     return mapBytes;
   }
 
@@ -175,6 +180,48 @@ void main() {
       expect(transport.sharedFiles, hasLength(3));
       expect(transport.sharedFilesText, contains('Trip!'));
       expect(transport.sharedFilesText, contains('https://x/l'));
+    });
+
+    test('the map image carries the mark unless told otherwise', () async {
+      Future<bool?> render({bool? showBrandMark}) async {
+        final assets = _FakeAssets(mapBytes: Uint8List.fromList([1]));
+        final c = _make(
+          assets: assets,
+          links: _FakeLinks(null),
+          transport: _FakeTransport(),
+          canShareFiles: true,
+        );
+        final run = showBrandMark == null
+            ? c.share(
+                target: ShareTarget.system,
+                memoryId: 1,
+                memoryPublicId: 'p',
+                memoryDate: null,
+                customText: 'x',
+                includeLink: false,
+                includeMap: true,
+                dayFocus: false,
+                selectedPhotoUuids: const [],
+              )
+            : c.share(
+                target: ShareTarget.system,
+                memoryId: 1,
+                memoryPublicId: 'p',
+                memoryDate: null,
+                customText: 'x',
+                includeLink: false,
+                includeMap: true,
+                dayFocus: false,
+                selectedPhotoUuids: const [],
+                showBrandMark: showBrandMark,
+              );
+        await run;
+        return assets.lastShowBrandMark;
+      }
+
+      expect(await render(), isTrue);
+      expect(await render(showBrandMark: true), isTrue);
+      expect(await render(showBrandMark: false), isFalse);
     });
 
     test('includeMap=false skips map render', () async {

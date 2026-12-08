@@ -32,6 +32,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/video_api.dart';
 import '../billing/upgrade_sheet.dart';
+import '../core/brand.dart';
 import '../core/design_tokens.dart' show kWarning, kWarningDark;
 import '../core/project_ref.dart';
 import 'video_consent_dialog.dart';
@@ -416,6 +417,14 @@ class _VideoConfigDialogState extends State<VideoConfigDialog> {
             onChanged: locked ? null : _n.setFixedZoomOut,
           ),
         if (_n.canOverviewOptions) _overviewOptions(context),
+        if (_n.canChooseBrandMark)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('Show the $kAppName mark',
+                style: theme.textTheme.bodyMedium),
+            value: _n.brandMark,
+            onChanged: _busy ? null : _n.setBrandMark,
+          ),
         const SizedBox(height: 8),
         _preview(context),
         const SizedBox(height: 16),

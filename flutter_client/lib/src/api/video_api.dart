@@ -209,6 +209,10 @@ class VideoPlan {
   /// would ignore the field and make (and charge) a Wide video.
   final List<String> formats;
 
+  /// This account may turn the TraxJourney mark off (BRAND_MARK_PLAN D6).
+  /// False when the plan has no `brand_mark_removable`: an older server.
+  final bool brandMarkRemovable;
+
   final VideoQuota quota;
 
   /// Heights the requester's plan allows, ascending.
@@ -223,6 +227,7 @@ class VideoPlan {
     this.lengthOptions = true,
     this.overviewOptions = true,
     this.formats = const ['wide', 'mobile'],
+    this.brandMarkRemovable = false,
     required this.quota,
     required this.resolutions,
   });
@@ -244,6 +249,7 @@ class VideoPlan {
         formats: json['formats'] is List
             ? [for (final f in json['formats'] as List) f.toString()]
             : const [kVideoFormatDefault],
+        brandMarkRemovable: json['brand_mark_removable'] == true,
         quota: VideoQuota.fromJson(
             ((json['quota'] as Map?) ?? const {}).cast<String, dynamic>()),
         resolutions: [
@@ -487,6 +493,8 @@ Future<VideoPlan> fetchVideoPlan({
 /// real-time and the server computes its length ([lengthS] is then
 /// ignored); with [days] it shows those days only. [height] is the
 /// resolution tier, the frame's short side; [format] as for [fetchVideoPlan].
+/// [brandMark] false sends `brand_mark: false`; true sends nothing (the
+/// server's default), here and in [createVideoPreview].
 Future<int> createVideoJob({
   required ProjectRef ref,
   required int lengthS,
@@ -498,6 +506,7 @@ Future<int> createVideoJob({
   String? overviewContext,
   TripBounds? tripBounds,
   String? format,
+  bool brandMark = true,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -508,6 +517,7 @@ Future<int> createVideoJob({
       'height': height,
       'camera': camera,
       'format': ?format,
+      if (!brandMark) 'brand_mark': false,
       ..._optionsJson(secondsPerDay, days,
           overviewFraming: overviewFraming,
           overviewContext: overviewContext,
@@ -534,6 +544,7 @@ Future<int> createVideoPreview({
   String? overviewContext,
   TripBounds? tripBounds,
   String? format,
+  bool brandMark = true,
   Map<int, String>? geometry,
   ApiClient? client,
 }) async {
@@ -544,6 +555,7 @@ Future<int> createVideoPreview({
       'height': height,
       'camera': camera,
       'format': ?format,
+      if (!brandMark) 'brand_mark': false,
       ..._optionsJson(secondsPerDay, days,
           overviewFraming: overviewFraming,
           overviewContext: overviewContext,

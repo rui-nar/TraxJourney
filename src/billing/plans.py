@@ -170,6 +170,9 @@ _EXTRA_FEATURES = {
         "Memories, encounters, journal",
         "Share links",
     ],
+    TIER_1: ["Exports without the TraxJourney mark"],
+    TIER_2: ["Exports without the TraxJourney mark"],
+    TIER_3: ["Exports without the TraxJourney mark"],
 }
 
 #: Advertised lines with no code behind them, which the owner has approved as
