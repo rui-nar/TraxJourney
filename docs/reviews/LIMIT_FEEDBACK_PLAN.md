@@ -121,3 +121,73 @@ Envelope questions, answered by the orchestrator:
 - Guard: —
 - Override: —
 - Outcome: journal fetches removed from the plan's scope (Decision 3)
+
+## Round 2 — 2026-12-08, reviewed at d043ae71 (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+
+Envelope questions, answered by the orchestrator:
+
+- *Is a banner that never goes away intended for a Free user who never
+  upgrades, and for viewers?* No. A left-out record expires after thirty
+  days, and the banner is shown only to those who may edit the trip.
+  Orchestrator default, owner to confirm.
+- *Is a large import whose fetches are still queued after five minutes
+  inside the envelope?* Yes. A `queued` row counts as pending for an hour;
+  the import screen stops waiting after five minutes and says so; the trip
+  screen reports what was left out afterwards.
+
+### R2-1 — The summary's `quota` and the door check both test one byte, so neither fires when storage runs out during an import
+- Trigger: a Free user imports a trip whose photos fill storage → each dropped photo leaves usage just under the limit, the one-byte check passes, `quota` is absent and the screen has no refusal to open the sheet with
+- Scores: trigger=concrete, impact=wrong-visible, detect=silent, later=expensive, fix=M/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: the row records the size of the photo it could not store; `quota` is checked for the largest recorded size; Decision 5 withdrawn)
+
+### R2-2 — A completion that is refused or interrupted erases the left-out record; photos refused at the door never get one
+- Trigger: a user over plan taps "Complete the import" without buying → the re-sync deletes the rows, is refused, and nothing re-records the photos; the banner and the action are gone
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=inferred
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: rows are keyed by memory and URL and replaced only by a new post of the same URL; a re-sync deletes nothing; a refusal at the door is recorded; U2 acceptance tests the refused and the interrupted completion
+- Override: —
+- Outcome: guard added (plan: Decision 3, U2 Do 2–4 and Acceptance)
+
+### R2-3 — Left-out rows outlive memories deleted by a trip Replace import, and SQLite can reuse the memory id
+- Trigger: a user with photos left out re-imports the trip from a file with Replace → rows for deleted memories keep the banner up, or attach to a new memory with the reused id
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a user reports a banner for photos that cannot be completed, or `repo_transfer.replace_project` is next changed
+- Guard: —
+- Override: —
+- Outcome: deferred; bounded by the thirty-day expiry of left-out rows
+
+### R2-4 — A trip already longer than the plan covers refuses every step with `trip_days`, which the stop rule treats as per-step
+- Trigger: a user whose trial ended with a 120-day trip on a 100-day plan imports more steps → every step is posted and refused, and reported as outside the covered days
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: U5 is delivered — the two refusals can be told apart (`needed == used`); or a user reports it
+- Guard: —
+- Override: —
+- Outcome: deferred
+
+### R2-5 — "Complete the import" cannot map a left-out memory to its step
+- Trigger: a user taps "Complete the import" straight after the run → the steps just imported hold no `memory_id` and every re-sync answers "no memory to re-sync"
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 7 and U5 — completion reloads the steps listing first; the later-visit offer waits for the Polarsteps trip to be chosen)
+
+### R2-6 — The plan does not say where `quota_body` lives
+- Trigger: the U1 implementer puts it beside `_quota_handler` in `api/router.py` → U2's import from `src/` makes a cycle
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: U1 Do 2 — `src/billing/entitlements.py`)

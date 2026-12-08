@@ -94,18 +94,27 @@ moment to explain what a paid plan adds.
 
 3. **Background photo fetches are recorded, in a table of their own.**
    `photo_fetch` (`id`, `project_id`, `memory_id`, `account_id` — whose
-   storage —, `status`, `created_at`). The from-url route inserts a row
-   `queued` and passes its id to the background task. The task, at its end:
-   stored or duplicate or failed for any other reason → deletes its row;
-   refused for storage → sets `left_out`. So the table holds only what is
-   still running and what a plan left out. A `queued` row older than five
-   minutes is a task that died with the process; readers ignore it and the
-   daily sweep removes it.
-   - A re-sync of a memory (`…/photos/resync`, both modes) deletes that
-     memory's rows first: the client then re-posts every photo, and the
-     outcome of this round replaces the last. An old task that finishes
-     afterwards finds no row and records nothing, so nothing is counted
-     twice (R1-8).
+   storage —, `url_hash`, `status`, `bytes`, `created_at`), unique on
+   (`memory_id`, `url_hash`). The from-url route writes the row for that
+   memory and URL as `queued` — replacing whatever row that URL had — and
+   passes its id to the background task. The task, at its end: stored or
+   duplicate or failed for any other reason → deletes its row; refused for
+   storage → sets `left_out` and records the size of the photo it could
+   not store in `bytes`. A fetch the route itself refuses with a plan
+   refusal (the account or the trip is over its plan) is recorded too, as
+   `left_out` with no size, in a transaction of its own so that the 402
+   does not undo it. So the table holds only what is still running and
+   what a plan left out.
+   - Posting the same URL for the same memory again replaces its row, so a
+     re-sync never counts a photo twice (R1-8) and never needs to clear
+     anything first: a completion that is refused again, or interrupted
+     before it re-posts a photo, leaves that photo's record in place
+     (R2-2). An old task that finishes after its row was replaced
+     recognises that the row is no longer its own (the row id it was given
+     is gone) and records nothing.
+   - A `queued` row older than one hour is a task that died with the
+     process; readers ignore it. A `left_out` row expires thirty days after
+     it was written. The daily sweep removes both.
    - Deleting a memory or a trip, and deleting an account, delete the rows.
    *Rules out* a counter inside `photo_order_json`: every existing writer of
    that record rebuilds it from four literal keys and would erase it (R1-2),
@@ -116,18 +125,21 @@ moment to explain what a paid plan adds.
 4. **One read tells the app where an import stands.**
    `GET /api/projects/{trip_id}/photo-fetches` (any member of the trip):
    `pending` and `left_out` for the trip, the same two per memory, and —
-   when `left_out > 0` and the storage account still has no room — `quota`,
-   an object with the fields of a 402 body (`resource: "storage"`, `plan`,
-   `limit`, `used`, `needed`, `subscribed`, `account_id`, `detail`), built by
-   the same code that builds the refusal. Not cached. This gives the app the
-   "have the fetches finished" signal it never had, and a `QuotaError` for a
-   limit that was met in the background (R1-1, R1-3).
+   when `left_out > 0` — `quota`, an object with the fields of a 402 body
+   (`resource`, `plan`, `limit`, `used`, `needed`, `subscribed`,
+   `account_id`, `detail`), built by the same code that builds the
+   refusal: the over-plan check for the trip, then the storage check for
+   the largest size recorded on the trip's left-out rows (one byte when
+   none has a size). `quota` is absent only when both pass — the account
+   now has room for what was left out. Not cached. This gives the app the
+   "have the fetches finished" signal it never had, and a `QuotaError` for
+   a limit that was met in the background (R1-1, R1-3, R2-1).
 
-5. **A fetch is refused at the door when there is plainly no room.** The
-   from-url route also runs the storage check for one byte before answering:
-   an account already at or over its storage limit gets a synchronous 402
-   instead of a 202 that is certain to be dropped. The few photos that tip
-   an account over while in flight are what Decision 3 records.
+5. *(Withdrawn in round 2.)* A one-byte check at the door would refuse only
+   an account whose storage is full to the byte: an account over its
+   storage is already refused by the over-plan check, and one just under it
+   passes. Decision 3 records both the refusal at the door and the one in
+   the background instead.
 
 6. **A Polarsteps import stops at an account-level refusal, and groups the
    rest.** A `quota_exceeded` with `resource` `projects` or `storage` — on a
@@ -147,17 +159,22 @@ moment to explain what a paid plan adds.
 
 7. **"Complete the import" is one action, offered where the user is.**
    - On the import screen: after a run that left something out, and on any
-     later visit while Decision 4's read reports `left_out > 0` for the
-     trip. It re-syncs (merge) every memory with photos left out, then
-     imports the steps not yet imported — both idempotent (step id for
+     later visit, once the user has chosen the Polarsteps trip again,
+     while Decision 4's read reports `left_out > 0` for the trip. It first
+     reloads the steps listing for the trip — that is what ties a step to
+     the memory it became (`memory_id`), which a run that has just finished
+     does not yet hold (R2-5) — then re-syncs (merge) every step whose
+     memory has photos left out, then imports the steps not yet imported — both idempotent (step id for
      memories, content hash for photos). It is offered after the sheet
      closes, whether or not a purchase was made; never started
      automatically.
    - On the trip screen: when a trip loads, and when its photo polling ends,
      the app reads Decision 4's endpoint; `left_out > 0` shows a banner —
      "N photos from your import were left out: photo storage is full." with
-     "Complete the import" (opens the import screen for the trip) and, for
-     the payer, "See plans". The same read ends the photo polling early when
+     "Complete the import" (opens the import screen for the trip, where the
+     user picks the Polarsteps trip) and, for the payer, "See plans". It is
+     shown only to those who may edit the trip, and goes away when the rows
+     do: fetched, or expired after thirty days. The same read ends the photo polling early when
      `pending` reaches 0.
    *Rules out* a persisted import job: the two idempotent calls and the
    fetch table make the screens themselves resumable.
@@ -197,6 +214,12 @@ REVIEW.md defaults apply, with these additions:
   screen; a re-sync can start while earlier fetches are still queued; the
   API process can restart with fetches queued. All three are inside the
   envelope (Decision 3).
+- A large import can leave fetches legitimately queued for many minutes.
+  They count as `pending` for up to an hour; the import screen stops
+  waiting after five minutes and says photos are still being fetched; the
+  trip screen's banner reports what is left out afterwards.
+- A left-out record is kept for thirty days. A viewer who cannot edit the
+  trip is not shown the banner.
 - Several fetches for one memory finish at once: each updates its own row.
 - Old clients ignore the new fields and never call the new endpoint; a new
   client against an older server gets 404 from it and behaves as today
@@ -220,9 +243,7 @@ REVIEW.md defaults apply, with these additions:
   `subscribed` on the `video_height` refusal; a new route,
   `GET /api/projects/{trip_id}/photo-fetches`; two keys in the catalogue's
   `limits`.
-- **Behaviour changes:** `…/photos/from-url` answers 402 instead of 202 when
-  the storage account has no room at all (an older client counts that photo
-  as missing, as it does any failed photo post); a Polarsteps import stops at
+- **Behaviour changes:** a Polarsteps import stops at
   an account-level refusal; the import screen waits for pending fetches.
 
 ## Conventions
@@ -265,8 +286,9 @@ REVIEW.md defaults apply, with these additions:
   1. `QuotaExceeded(..., account_id: int | None = None)`; every raiser in
      Scope passes the id it measured.
   2. `_quota_handler` adds `account_id` when set. Move the building of the
-     body's quota fields into one function (`quota_body(exc) -> dict`,
-     without `request_id`) that U2 reuses.
+     body's quota fields into one function, `quota_body(exc) -> dict`
+     (without `request_id`), in `src/billing/entitlements.py` — importable
+     from `src/` and `api/` alike — that U2 reuses (R2-6).
   3. `_ensure_height` passes `subscribed` and `account_id` (the requester).
   4. `Limits.as_dict` adds `max_videos_per_month`, `max_video_height`.
 - **Acceptance:** `tests/test_quota_account_id.py`: for each resource
@@ -285,8 +307,7 @@ REVIEW.md defaults apply, with these additions:
 #### U2 — Record background photo fetches and report them
 
 - **Goal:** The server knows which URL fetches are still running and which a
-  plan left out, says so in one read, and refuses a fetch at the door when
-  there is no room at all.
+  plan left out, and says so in one read.
 - **Scope:** `models/project_db.py` (the new model);
   `alembic/versions/<new>_add_photo_fetch.py`; `src/photos/photo_fetches.py`
   (new: create, finish, summary, sweep; or beside the existing photo
@@ -299,7 +320,7 @@ REVIEW.md defaults apply, with these additions:
   its own scheduling); `tests/test_photo_fetches.py` (new); existing tests
   only where the from-url route's new 402 or the owned-tables test require
   it.
-- **Context:** Decisions 3, 4, 5. `PlanGrant` and its migration
+- **Context:** Decisions 3, 4. `PlanGrant` and its migration
   `c8e1a4d7f2b6` (#718) are the example for a small table, its naming and
   its account-deletion entry (`tests/test_account_deletion_owned_tables.py`
   enforces it). `tests/test_over_plan.py`'s fixture (file-backed SQLite,
@@ -308,34 +329,45 @@ REVIEW.md defaults apply, with these additions:
   download. `quota_body` from U1 builds the `quota` object. The poster
   sweep (`tests/test_poster_sweep.py`) is the example for a sweep.
 - **Do:**
-  1. Model and migration (Decision 3). Indexes on `project_id` and
-     `memory_id`.
-  2. `queue_photo_from_url`: after access and `ensure_can_add`, run the
-     storage check for one byte against the account the photo is stored for
-     (Decision 5); insert the `queued` row; pass its id to the task.
-  3. `_download_photo_from_url`: on every exit path, finish the row —
-     delete it, or `left_out` on `QuotaExceeded`. A missing row (deleted by
-     a re-sync) is not an error. The function keeps working when called
-     without a row id.
-  4. `resync_photos`: delete the memory's rows before anything else, in
-     both modes. Memory delete, trip delete and account deletion remove the
-     rows.
+  1. Model and migration (Decision 3): the unique constraint on
+     (`memory_id`, `url_hash`), an index on `project_id`. `url_hash` is a
+     SHA-256 of the URL as posted.
+  2. `queue_photo_from_url`: after the access check, write the `queued` row
+     for (memory, URL), replacing an existing one; pass its id to the task.
+     When `ensure_can_add` refuses, write the row as `left_out` (no size)
+     in its own committed transaction, then let the 402 go out.
+  3. `_download_photo_from_url`: on every exit path, finish the row it was
+     given — delete it, or `left_out` with the photo's size on
+     `QuotaExceeded`. A row id that no longer exists (replaced by a later
+     post, or deleted) is not an error and nothing is recorded. The
+     function keeps working when called without a row id.
+  4. `resync_photos` leaves the rows alone. Memory delete, trip delete and
+     account deletion remove them.
   5. `summary(sess, project_id, now)` → the shape of Decision 4, ignoring
-     `queued` rows older than five minutes; `quota` built by running the
-     storage check for one byte for the recorded account and passing the
-     caught `QuotaExceeded` through `quota_body`; absent when it passes.
+     `queued` rows older than one hour and `left_out` rows older than
+     thirty days; `quota` from the first `QuotaExceeded` raised by
+     `ensure_can_add` for the trip, then by the storage check for the
+     largest recorded size (one byte when none), passed through
+     `quota_body`; absent when both pass.
   6. `GET /api/projects/{trip_id}/photo-fetches`: same access rule as
      reading the trip; `Cache-Control: no-store`.
-  7. Daily sweep: delete `queued` rows older than a day.
+  7. Daily sweep: delete `queued` rows older than a day and `left_out` rows
+     older than thirty days.
 - **Acceptance:** `tests/test_photo_fetches.py`: a queued fetch → `pending`
   1; stored → gone; duplicate → gone; download failure → gone; storage
-  refusal in the task → `left_out` 1 with a `quota` whose `account_id` is
-  the owner's, also when a companion asks; three concurrent refused fetches
-  for one memory → 3; a re-sync (merge, replace) → 0, and an old task
-  finishing afterwards changes nothing; an account with no room → the route
-  answers 402 and inserts nothing; `quota` absent once the account has room
-  while `left_out` stays; a stale `queued` row is not counted and the sweep
-  removes it; memory, trip and account deletion remove rows; a viewer can
+  refusal in the task (the account has room for one byte but not for the
+  photo) → `left_out` 1 with a `quota` for `storage` whose `needed` is the
+  photo's size and whose `account_id` is the owner's, also when a companion
+  asks; three concurrent refused fetches for one memory → 3; the same URL
+  posted and refused again → still 1; a re-sync whose `ensure_can_add` is
+  refused, and one after which no photo is re-posted, leave `left_out`
+  unchanged; a re-post that is stored removes its row; an old task whose
+  row was replaced changes nothing; an over-plan account → the route
+  answers 402 and the summary reports that photo `left_out` with a `quota`;
+  `quota` absent once the account has room for the largest left-out photo,
+  while `left_out` stays; a `queued` row older than an hour and a
+  `left_out` row older than thirty days are not counted and the sweep
+  removes them; memory, trip and account deletion remove rows; a viewer can
   read the summary, a stranger gets what reading the trip gives them;
   upgrade → downgrade → upgrade of the migration on a database with data.
   `pytest tests/test_photo_fetches.py tests/test_over_plan.py
@@ -343,8 +375,7 @@ REVIEW.md defaults apply, with these additions:
   tests/test_alembic_migrations.py tests/test_account_deletion_owned_tables.py -q`
   passes; `alembic heads` shows one head; `pytest --collect-only -q`
   collects.
-- **Escalate if:** an existing test encodes "a from-url post is accepted
-  with 202 when storage is full".
+
 - **Not in scope:** journal photo fetches; other failure reasons; the
   Immich paths.
 
@@ -451,7 +482,8 @@ REVIEW.md defaults apply, with these additions:
 - **Context:** Decisions 4, 6, 7. `_resumeAction` (notifier `:113,
   226–255`) is the example for an action offered after an interruption;
   `resyncStepPhotos` (merge) is the call "Complete the import" repeats per
-  memory; `TrialNotice` / `TrialNoticeSlot` (#718, `billing/trial_notice.dart`)
+  step, and it needs the step's `memory_id`, which only the steps listing
+  (`selectTrip`, `?for_trip=`) fills; `TrialNotice` / `TrialNoticeSlot` (#718, `billing/trial_notice.dart`)
   is the example for a quiet banner fed by one read, silent on failure;
   `polarsteps_import_batch_failure_test.dart` and
   `projects/polarsteps_resync_test.dart` are the test examples;
@@ -468,21 +500,24 @@ REVIEW.md defaults apply, with these additions:
      entry.
   2. After the run: poll the fetch summary (3 s, up to 5 min, cancellable)
      while `pending > 0`; expose progress; then `left_out` and its `quota`.
-     A 404 (older server) skips the wait.
+     A 404 (older server) skips the wait. Still `pending` after five
+     minutes → say that photos are still being fetched and stop waiting.
   3. Screen: progress while waiting, with "Close" (leaves fetches running);
      the result in words (Decision 6); then one sheet or owner dialog, from
      the recorded refusal or from the summary's `quota`; then "Complete the
      import" when steps were not imported or `left_out > 0` — also on
-     entering the screen when the summary says so. Completing: merge
-     re-syncs, sequentially, for the memories with photos left out; then
+     a later visit, once a Polarsteps trip is selected and the summary
+     says so. Completing: reload the steps listing; merge re-syncs,
+     sequentially, for the steps whose memory has photos left out; then
      the normal import of the steps not imported.
   4. `ProjectNotifier`: photo polling reads the summary each tick and stops
      when `pending` is 0 (keeps today's limit as the ceiling; a 404 keeps
      today's behaviour); the last summary is exposed.
   5. `PhotosLeftOutBanner` on the trip screens (Decision 7): read on trip
      load and when polling ends; silent on failure; payer → "See plans" and
-     "Complete the import"; anyone else → the owner line and "Complete the
-     import" hidden unless they may edit.
+     "Complete the import"; an editor who is not the payer → the
+     owner line and "Complete the import"; someone who cannot edit → no
+     banner.
   6. `sync_import_notifier.dart`: an account-level refusal on a memory or a
      photo upload stops the loop and maps to `quotaError`; uploads check
      their status; `sync_import_dialog.dart` opens the sheet.
@@ -492,7 +527,8 @@ REVIEW.md defaults apply, with these additions:
   sheet; storage running out during the photos (202s, then the summary
   reports `left_out` 4 with a `quota`) → the screen waits while `pending`,
   then says 4 photos were left out, one sheet, "Complete the import";
-  completing calls re-sync (merge) for exactly those memories and imports
+  completing, straight after the run, reloads the steps listing and then
+  calls re-sync (merge) for exactly the steps of those memories and imports
   the not-imported steps; a second summary with nothing left out removes
   the action and the banner; `trip_days` refusals → the run continues and
   the steps are grouped under one line; a companion → the owner dialog and
@@ -512,7 +548,7 @@ REVIEW.md defaults apply, with these additions:
 - **Scope:** `docs/BILLING.md`; `docs/LAUNCH_QA.md`.
 - **Context:** all Decisions; the "Over the plan" section of `BILLING.md`.
 - **Do:** `BILLING.md`: `account_id`; the fetch table, its summary route
-  and the door check; the import's stop, wait and complete behaviour; the
+  and what the from-url route records; the import's stop, wait and complete behaviour; the
   owner dialog; the video limits in the catalogue; the three out-of-scope
   items of Decision 11. `LAUNCH_QA.md`: checks for a Polarsteps import that
   fills storage (waits, result, sheet, upgrade, complete, no duplicates;
