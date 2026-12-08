@@ -14,8 +14,9 @@
     </p>
     {% if paused_reasons %}
     <p>
-      Adding is paused because this account holds more than
-      {{ current_plan_name }} covers:
+      {% if trip_length_only %}Adding to a trip longer than
+      {{ current_plan_name }} covers is paused.{% else %}Adding is paused
+      because this account holds more than {{ current_plan_name }} covers:{% endif %}
     </p>
     <ul>
       {% for reason in paused_reasons %}<li>{{ reason }}</li>

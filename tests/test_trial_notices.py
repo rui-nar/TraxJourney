@@ -138,6 +138,27 @@ class TestReminderWindow:
         assert sweep_trial_notices(now=_END - 1) == 1
         assert "ends on" in mailer.sent[0].subject
 
+    @pytest.mark.parametrize("days", [1, 3])
+    def test_a_trial_no_longer_than_the_window_gets_no_reminder(
+            self, engine, mailer, days):
+        uid = _account(engine, start=_END - days * _DAY)
+        assert sweep_trial_notices(now=_END - days * _DAY + 3600) == 0
+        assert mailer.sent == []
+        assert _grant(engine, uid).reminder_sent_at == _END - days * _DAY + 3600
+
+    def test_a_four_day_trial_is_reminded_one_day_in(self, engine, mailer):
+        uid = _account(engine, start=_END - 4 * _DAY)
+        assert sweep_trial_notices(now=_END - 3 * _DAY) == 1
+        assert "ends on" in mailer.sent[0].subject
+        assert _grant(engine, uid).reminder_sent_at == _END - 3 * _DAY
+
+    def test_a_one_day_trial_still_gets_the_ended_notice(self, engine, mailer):
+        uid = _account(engine, start=_END - _DAY)
+        assert sweep_trial_notices(now=_END - _DAY + 3600) == 0
+        assert sweep_trial_notices(now=_END) == 1
+        assert "has ended" in mailer.sent[0].subject
+        assert _grant(engine, uid).ended_notice_sent_at == _END
+
     def test_at_the_end_it_is_the_ended_notice(self, engine, mailer):
         uid = _account(engine)
         assert sweep_trial_notices(now=_END) == 1
@@ -261,6 +282,7 @@ class TestOff:
 # ── The "ended" text ─────────────────────────────────────────────────────────
 
 _PAUSE = "Adding is paused"
+_TRIP_PAUSE = "Adding to a trip longer than Free covers is paused."
 
 
 def _ended_text(engine, mailer):
@@ -293,10 +315,39 @@ class TestEndedText:
         uid = _account(engine)
         _trips(engine, uid, 1, first="2026-01-01", last="2026-03-01")  # 60 days
         text, html = _ended_text(engine, mailer)
-        assert f"{_PAUSE} because this account holds more than Free covers" in text
+        assert _TRIP_PAUSE in text and _TRIP_PAUSE in " ".join(html.split())
         assert "a trip longer than Free covers (60 days long; it covers 10 days)" in text
         assert "more trips" not in text and "photo storage" not in text
-        assert _PAUSE in html and "60 days long" in html
+        assert "60 days long" in html
+
+    def test_a_too_long_trip_alone_is_not_an_account_wide_pause(
+            self, engine, mailer, monkeypatch):
+        # Inside the trip count and the storage, with one too-long trip among two.
+        monkeypatch.setenv("BILLING_ENFORCE_QUOTAS", "1")
+        monkeypatch.setenv("FREE_MAX_PROJECTS", "2")
+        uid = _account(engine)
+        with Session(engine) as sess:
+            sess.add(DBProject(user_info_id=uid, name="Short"))
+            sess.add(DBProject(user_info_id=uid, name="Long",
+                               trip_start="2026-01-01", trip_end="2026-03-01"))  # 60 days
+            sess.commit()
+        text, html = _ended_text(engine, mailer)
+        assert _TRIP_PAUSE in text and _TRIP_PAUSE in " ".join(html.split())
+        assert _PAUSE not in text and _PAUSE not in " ".join(html.split())
+        assert "- a trip longer than Free covers (60 days long; it covers 10 days)" in text
+
+    def test_trips_or_storage_keep_the_account_wide_sentence(
+            self, engine, mailer, monkeypatch):
+        monkeypatch.setenv("BILLING_ENFORCE_QUOTAS", "1")
+        uid = _account(engine)
+        _trips(engine, uid, 3, first="2026-01-01", last="2026-03-01")
+        with Session(engine) as sess:
+            sess.add(UserUsage(user_info_id=uid, storage_bytes=600 * _MB))
+            sess.commit()
+        text, html = _ended_text(engine, mailer)
+        assert f"{_PAUSE} because this account holds more than Free covers" in text
+        assert _PAUSE in " ".join(html.split())
+        assert _TRIP_PAUSE not in text and _TRIP_PAUSE not in " ".join(html.split())
 
     def test_every_reason_is_named(self, engine, mailer, monkeypatch):
         monkeypatch.setenv("BILLING_ENFORCE_QUOTAS", "1")

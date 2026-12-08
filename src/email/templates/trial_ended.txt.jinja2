@@ -7,8 +7,9 @@ Your account is now on {{ current_plan_name }}.
 Everything you have stays available: you can still view, share and export
 every trip, memory and photo.
 {% if paused_reasons %}
-Adding is paused because this account holds more than {{ current_plan_name }} covers:
-{% for reason in paused_reasons %}- {{ reason }}
+{% if trip_length_only %}Adding to a trip longer than {{ current_plan_name }} covers is paused.
+{% else %}Adding is paused because this account holds more than {{ current_plan_name }} covers:
+{% endif %}{% for reason in paused_reasons %}- {{ reason }}
 {% endfor %}
 Choosing a plan that covers it, or removing what goes beyond it, lets you add again.
 {% endif %}

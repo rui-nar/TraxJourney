@@ -139,7 +139,8 @@ and trials are off, so switching them off is never silent.
 **The plan in force.** `plan_state` / `plan_for` in `src/billing/entitlements.py`
 decide, in this order: billing off gives the top plan; an admin override wins
 outright; otherwise the stronger of the plan the governing subscription grants
-and any grant with `starts_at <= now < ends_at`. A grant therefore never lowers
+and any grant with `starts_at <= now < ends_at`. On a tie the paid plan is the
+one in force (`trial_grants_plan` is false). A grant therefore never lowers
 a paid plan, and a plan bought during a stronger trial takes over when the
 trial ends. During a trial with no subscription `plan` is the trial's plan and
 `status` is `"none"`.
@@ -165,10 +166,16 @@ end is stamped and not mailed, so a server that was down does not send stale
 news. The messages are English, say nothing is charged, and link to
 `/settings/plan`. The "ended" message says adding is paused only when quotas
 are enforced and the account is over the plan in force after the trial, and
-names the reasons.
+names the reasons. When the only reason is trip length, it says that adding to
+a trip longer than the plan covers is paused, not that adding to the account
+is. A trial whose whole length (`ends_at - starts_at`) is not longer than the
+reminder window (3 days, so `TRIAL_DAYS` of 3 or less) gets no reminder, which
+would arrive at sign-up: the reminder is stamped and not mailed. The "ended"
+message is unaffected.
 
 **Admin view.** The user list and the statistics resolve the plan through the
-same rule as `plan_for`, and report `trial_ends_at` (`0` unless the trial is
+same combining rule as `plan_for` (`resolve_plan`) on what the account's
+records hold, without the billing-off shortcut, and report `trial_ends_at` (`0` unless the trial is
 what grants the plan). The chip reads "Tier 2 · Trial until <date>".
 
 **Quotas not enforced.** With `BILLING_ENFORCE_QUOTAS` unset a trial is granted
@@ -198,8 +205,11 @@ A value exactly on a limit is inside the plan. `ensure_can_add` raises the 402
 sheet recommends the plan that covers what the account already holds. Each
 reason has its own wording (trips, photo storage, the length of this trip), and
 none tells the user to remove trips when trips are not the reason. `/me`
-(`over_plan_reasons`) and the "ended" e-mail call the same function, so the
-three cannot disagree. Without a trip, only the account-level reasons apply: a
+(`over_plan_reasons`) and the "ended" e-mail share one rule,
+`over_plan.reasons`, and differ in two ways: the routes pause only the
+too-long trip for `trip_days` (the e-mail then says so, in a trip-scoped
+sentence), and creating a trip goes through the trip-count, trip-length and
+incoming-bytes checks rather than this rule (see below). Without a trip, only the account-level reasons apply: a
 person is not refused because some other trip is long.
 
 **Routes it covers** (the ones that create trip or account data, checked
@@ -212,8 +222,18 @@ trip's owner, so a companion adding to an over-plan owner's trip is refused):
 - transport segments: create;
 - people: create and avatar upload (account level);
 - encounters: create;
-- the JSON trip import and the ZIP import when they create a new trip. A new
-  trip is also refused by the trip-count limit.
+
+**Creating a trip is not on that list.** A new trip (`POST /api/projects/`, a
+trip-file import, a ZIP import as a new trip) is governed by the trip-count
+check (`ensure_project_quota`), by the trip-length check on the incoming trip
+(`_trip_days_check`) and, for a ZIP, by the storage check on the incoming
+bytes. `ensure_can_add` is not asked. So an account over on storage only can
+still create an empty trip, or import a photo-less trip file as a new trip;
+adding into that trip is then refused, because storage pauses every add.
+
+**How far a reason reaches.** `projects` and `storage` pause every add on the
+account. `trip_days` pauses adding to the too-long trip only: the account's
+other trips still accept data.
 
 **What stays allowed.** Reading; every edit and delete (deleting is how an
 account gets back inside its plan); sharing, invites, comments, likes, groups,
@@ -223,6 +243,8 @@ import in replace mode onto an existing trip is exempt from this check, so an
 account over its plan can still restore a trip from its own backup. It stays
 under the checks that were already there (storage for the incoming bytes, and
 the trip-length check that stops a replacement from making the trip longer).
+This is an honour rule: a replace is not checked for adding nothing, only for
+not making the trip longer and for the incoming bytes.
 
 Deleting down to the plan's limits, or buying a plan that covers what the
 account holds, lifts the refusal at once: nothing is flagged or stored.
