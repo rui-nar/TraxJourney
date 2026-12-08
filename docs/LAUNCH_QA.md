@@ -101,6 +101,19 @@ The mark (`Made with TraxJourney · traxjourney.com`) is on by default and a pai
 | X8 | Share image, paid account: the switch is there and on; with it off only `© Esri` is printed. With the elevation chart included, the strip sits above the chart and does not cover its axis | | | | |
 | X9 | Free account on val: the paid plan cards list "Exports without the TraxJourney mark". On a self-hosted server with billing off the switch is offered to everyone | | | | |
 
+## Home page
+
+Run on the deployed production web client. Web only: the home page is a server-rendered page, so the app platforms are not part of this table.
+
+| Id | Check | Web Chrome | Web Safari/Firefox | Android | iOS |
+|---|---|---|---|---|---|
+| H1 | Signed out: `/` shows the home page, with the Start free and Log in buttons working | | | n/a | n/a |
+| H2 | Signed in: opening `/` lands in the app, on the trip last opened (a stale or expired session ends at the login screen) | | | n/a | n/a |
+| H3 | On a phone (browser, narrow window): no sideways scroll, text readable, buttons reachable | | | n/a | n/a |
+| H4 | Dark mode (system setting): the page follows it and stays readable | | | n/a | n/a |
+| H5 | JavaScript disabled: the page is complete (title, text, links); no request leaves traxjourney.com and no cookie is set | | | n/a | n/a |
+| H6 | `curl -sI` on `/` has no `X-Robots-Tag`; on `/login` it says `noindex, nofollow` (see [DEPLOYMENT_VPS.md](DEPLOYMENT_VPS.md)) | | n/a | n/a | n/a |
+
 ## Notes
 
 <!-- One line per note: `A4 (iOS): ...` -->

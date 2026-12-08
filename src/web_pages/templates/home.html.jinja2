@@ -1,0 +1,221 @@
+{% extends "site_base.html.jinja2" %}
+{% block title %}{{ app_name }} — your whole trip on one map{% endblock %}
+{% block description %}Keep every trip on one map: routes, trains and ferries, photos and notes. Import from Polarsteps and Strava. Make a poster or a video of the journey.{% endblock %}
+{% block head_extra %}
+<script>{{ redirect_script | safe }}</script>
+{#- No "offers": the catalogue has display labels, not amounts (plan R1-3). -#}
+<script type="application/ld+json">{{ {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": app_name,
+  "applicationCategory": "TravelApplication",
+  "operatingSystem": "Web, Android, iOS",
+  "url": origin ~ "/",
+} | tojson }}</script>
+{% endblock %}
+{% block style %}{{ super() }}
+  h1, h2, h3 { line-height: 1.2; margin: 0; }
+  h2 { font-size: 1.75rem; }
+  h3 { font-size: 1.1rem; }
+  section { padding: 3.5rem 0 0; }
+  .lead { font-size: 1.15rem; color: var(--fg2); max-width: 36rem; }
+  .section-lead { color: var(--fg2); margin: .5rem 0 0; max-width: 40rem; }
+
+  .hero .wrap { display: grid; gap: 2.5rem; align-items: center; }
+  .hero h1 { font-size: 2.4rem; letter-spacing: -.01em; }
+  .hero .lead { margin: 1.1rem 0 1.75rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+  .trial { margin: 1rem 0 0; color: var(--fg2); font-size: .95rem; max-width: 34rem; }
+  .route-art { border-radius: 16px; overflow: hidden;
+               box-shadow: 0 12px 32px rgba(15, 34, 54, .18); }
+  .route-art svg { width: 100%; height: auto; }
+
+  .grid { list-style: none; margin: 1.75rem 0 0; padding: 0; display: grid; gap: 1rem; }
+  .card { background: var(--card); border: 1px solid var(--rule); border-radius: 12px;
+          padding: 1.25rem 1.25rem 1.1rem; }
+  .card p { margin: .5rem 0 0; color: var(--fg2); }
+  .feature { border-top: 4px solid var(--tint); }
+
+  .yours { background: var(--card); border: 1px solid var(--rule); border-radius: 16px;
+           padding: 1.75rem 1.5rem; }
+  .yours p { margin: .75rem 0 0; max-width: 46rem; }
+
+  .plan { display: flex; flex-direction: column; }
+  .plan .price { font-size: 1.35rem; font-weight: 700; margin: .35rem 0 0; color: var(--fg); }
+  .plan .badge { margin: .35rem 0 0; color: var(--accent-text); font-weight: 700; font-size: .9rem; }
+  .plan ul { margin: .9rem 0 1.25rem; padding-left: 1.1rem; color: var(--fg2); }
+  .plan li { margin: .2rem 0; }
+  .plan .button { margin-top: auto; align-self: flex-start; }
+  .note { color: var(--fg2); font-size: .9rem; margin: 1rem 0 0; }
+
+  .switch { display: grid; gap: 1.25rem; align-items: center; }
+  .switch p { margin: .6rem 0 0; color: var(--fg2); max-width: 40rem; }
+
+  @media (min-width: 720px) {
+    .hero .wrap { grid-template-columns: 1.1fr 1fr; padding-top: 1rem; }
+    .hero h1 { font-size: 3rem; }
+    .grid { grid-template-columns: repeat(2, 1fr); }
+    .switch { grid-template-columns: 1fr auto; }
+  }
+  @media (min-width: 960px) {
+    .grid { grid-template-columns: repeat(3, 1fr); }
+    .grid.plans { grid-template-columns: repeat(4, 1fr); }
+  }
+{% endblock %}
+{% block content %}
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <h1>Your whole trip, on one map.</h1>
+      <p class="lead">{{ app_name }} joins everything a journey is made of — the walks
+      and rides, the trains, ferries and flights between them, the photos and the
+      notes — into one line you can follow from the first day to the last.</p>
+      <div class="actions">
+        <a class="button primary" href="/register">Start free</a>
+        <a class="button secondary" href="/login">Sign in</a>
+      </div>
+      {% if trial %}
+      <p class="trial">Every new account gets {{ trial.plan_name }} for {{ trial.days }}
+      days. No card needed, and nothing is charged when it ends.</p>
+      {% endif %}
+    </div>
+    {#- Decorative: a route in the activity and transport colours of
+        design_tokens.dart (hike, train, ride, boat, flight). -#}
+    <div class="route-art">
+    <svg viewBox="0 0 480 340" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="art_sky" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#0D6EFD"/><stop offset="1" stop-color="#1E40AF"/>
+        </linearGradient>
+        <filter id="art_glow" x="-80%" y="-80%" width="260%" height="260%">
+          <feGaussianBlur stdDeviation="5" result="b"/>
+          <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+        </filter>
+      </defs>
+      <rect width="480" height="340" fill="url(#art_sky)"/>
+      <path d="M0,250 C60,230 90,190 150,200 C210,210 240,250 290,236 C330,224 320,180 300,150 C280,118 300,86 340,70 C380,54 430,64 480,40 L480,340 L0,340 Z" fill="#FFFFFF" fill-opacity=".10"/>
+      <path d="M0,110 C40,96 70,60 120,64 C160,68 170,104 210,104 C240,104 250,80 240,0 L0,0 Z" fill="#FFFFFF" fill-opacity=".07"/>
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <g stroke="#FFFFFF" stroke-opacity=".85" stroke-width="10">
+          <path d="M46,300 C64,286 70,270 92,272 C112,274 118,256 136,248"/>
+          <path d="M136,248 C170,236 200,232 232,214"/>
+          <path d="M232,214 C246,198 262,206 276,190 C288,176 296,180 306,166"/>
+          <path d="M306,166 C326,150 344,150 362,134"/>
+          <path d="M362,134 C380,90 404,70 432,58"/>
+        </g>
+        <path d="M46,300 C64,286 70,270 92,272 C112,274 118,256 136,248" stroke="#66BB6A" stroke-width="5"/>
+        <path d="M136,248 C170,236 200,232 232,214" stroke="#8D6E63" stroke-width="5" stroke-dasharray="10 7"/>
+        <path d="M232,214 C246,198 262,206 276,190 C288,176 296,180 306,166" stroke="#4FC3F7" stroke-width="5"/>
+        <path d="M306,166 C326,150 344,150 362,134" stroke="#26C6DA" stroke-width="5" stroke-dasharray="10 7"/>
+        <path d="M362,134 C380,90 404,70 432,58" stroke="#42A5F5" stroke-width="5" stroke-dasharray="3 8"/>
+      </g>
+      <g stroke="#FFFFFF" stroke-width="3">
+        <circle cx="46" cy="300" r="8" fill="#66BB6A"/>
+        <circle cx="136" cy="248" r="8" fill="#8D6E63"/>
+        <circle cx="232" cy="214" r="8" fill="#4FC3F7"/>
+        <circle cx="306" cy="166" r="8" fill="#26C6DA"/>
+        <circle cx="362" cy="134" r="8" fill="#42A5F5"/>
+      </g>
+      <g fill="#FFFFFF">
+        <rect x="80" y="226" width="26" height="22" rx="4"/>
+        <rect x="258" y="152" width="26" height="22" rx="4"/>
+      </g>
+      <g fill="#1E40AF">
+        <path d="M84,244 L91,234 L96,240 L99,236 L103,244 Z"/>
+        <path d="M262,170 L269,160 L274,166 L277,162 L281,170 Z"/>
+      </g>
+      <circle cx="432" cy="58" r="12" fill="#EF4444" stroke="#FFFFFF" stroke-width="3" filter="url(#art_glow)"/>
+    </svg>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="what">
+  <div class="wrap">
+    <h2 id="what">What you can do</h2>
+    <ul class="grid">
+      <li class="card feature" style="--tint: #66BB6A">
+        <h3>Bring your past trips</h3>
+        <p>Start from what you already recorded: import from Polarsteps and Strava,
+        or add GPX files.</p>
+      </li>
+      <li class="card feature" style="--tint: #8D6E63">
+        <h3>The whole route, not just the active parts</h3>
+        <p>Trains, ferries, buses and flights are drawn between your activities, so the
+        line follows the way you actually travelled.</p>
+      </li>
+      <li class="card feature" style="--tint: #AB47BC">
+        <h3>Photos, notes and the people you met</h3>
+        <p>Memories, a journal and the people you met along the way, placed on the map
+        and on the trip's timeline.</p>
+      </li>
+      <li class="card feature" style="--tint: #FFA726">
+        <h3>A poster for the wall</h3>
+        <p>Turn a trip into a print-ready map of the whole journey.</p>
+      </li>
+      <li class="card feature" style="--tint: #4FC3F7">
+        <h3>A video of the journey</h3>
+        <p>Watch the route draw itself day by day, then share the video.</p>
+      </li>
+      <li class="card feature" style="--tint: #DC2626">
+        <h3>Travel together</h3>
+        <p>Invite the people you travel with, and they can add to the same trip.</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<section aria-labelledby="yours">
+  <div class="wrap">
+    <div class="yours">
+      <h2 id="yours">Your trips stay yours</h2>
+      <p>{{ app_name }} is open source (AGPL). No advertising and no tracking cookies.
+      Optional end-to-end encryption for your memories. You can export your trips, and
+      you can run the whole thing on your own server.</p>
+      <p><a href="{{ repo_url }}">Read the source code</a> ·
+      <a href="/privacy">Read the privacy policy</a></p>
+    </div>
+  </div>
+</section>
+
+{% if plans %}
+<section aria-labelledby="plans">
+  <div class="wrap">
+    <h2 id="plans">Plans</h2>
+    <ul class="grid plans">
+      {% for plan in plans %}
+      <li class="card plan">
+        <h3>{{ plan.name }}</h3>
+        {% if plan.price_label != plan.name %}<p class="price">{{ plan.price_label }}</p>{% endif %}
+        {% if trial and trial.plan_name == plan.name %}<p class="badge">Free for your first {{ trial.days }} days</p>{% endif %}
+        <ul>
+          {% for feature in plan.features %}<li>{{ feature }}</li>
+          {% endfor %}
+        </ul>
+        {#- No buy button: plans are chosen in the app, after signing up. -#}
+        {% if plan.id == "free" %}<a class="button primary" href="/register">Start free</a>
+        {% else %}<a class="button secondary" href="/register">Create an account</a>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="note">Prices include VAT where applicable.</p>
+  </div>
+</section>
+{% endif %}
+
+<section aria-labelledby="polarsteps">
+  <div class="wrap switch">
+    <div>
+      <h2 id="polarsteps">Coming from Polarsteps?</h2>
+      <p>Connect your Polarsteps account and import a trip's steps and photos as
+      memories on its map. Then add the rest of the journey around them: your Strava
+      activities, the trains and ferries between stops, and your journal.</p>
+    </div>
+    <a class="button primary" href="/register">Start free</a>
+  </div>
+</section>
+
+<!-- SCREENSHOTS: product screenshots go here (plan Decision 12, open decision O3).
+     Ship the image files with the server, reference them by a same-origin path
+     (the page's CSP allows img-src 'self' only) and give each a real alt text. -->
+{% endblock %}
