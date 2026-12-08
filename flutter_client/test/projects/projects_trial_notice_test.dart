@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/auth/auth_notifier.dart';
 import 'package:traxjourney_client/src/auth/auth_service.dart';
+import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/projects_notifier.dart';
 import 'package:traxjourney_client/src/projects/projects_screen.dart';
 import 'package:traxjourney_client/src/projects/projects_service.dart';
@@ -20,12 +21,35 @@ class _EmptyProjects extends ProjectsService {
   Future<List<Map<String, dynamic>>> list() async => [];
 }
 
-Future<void> _pump(WidgetTester tester, Map<String, dynamic> me) async {
+/// One own trip, which [delete] removes.
+class _OneTrip extends ProjectsService {
+  @override
+  Future<List<Map<String, dynamic>>> list() async => [
+        {'trip_id': 't1', 'name': 'Trip', 'role': 'owner'},
+      ];
+
+  @override
+  Future<void> delete(String tripId) async {}
+}
+
+/// How many times the screen asked `/me`; [me] is what it answers next.
+int _meCalls = 0;
+Map<String, dynamic> _me = {};
+
+Future<ProjectsNotifier> _pump(WidgetTester tester, Map<String, dynamic> me,
+    {ProjectsService? projects}) async {
+  _meCalls = 0;
+  _me = me;
   api = ApiClient(
       baseUrl: '',
-      httpClient: MockClient((req) async => http.Response(jsonEncode(me), 200,
-          headers: {'content-type': 'application/json'})));
+      httpClient: MockClient((req) async {
+        if (req.url.path == '/api/billing/me') _meCalls++;
+        return http.Response(jsonEncode(_me), 200,
+            headers: {'content-type': 'application/json'});
+      }));
   addTearDown(() => api = ApiClient());
+  final notifier = ProjectsNotifier(projects ?? _EmptyProjects());
+  await notifier.load();
   final auth = AuthNotifier(AuthService());
   auth.updateUser({
     'id': 'user-1',
@@ -35,17 +59,20 @@ Future<void> _pump(WidgetTester tester, Map<String, dynamic> me) async {
   });
   final router = GoRouter(routes: [
     GoRoute(path: '/', builder: (_, _) => const ProjectsScreen()),
-    GoRoute(path: '/settings/plan', builder: (_, _) => const Text('plan page')),
+    GoRoute(
+        path: '/settings/plan',
+        builder: (ctx, _) => TextButton(
+            onPressed: () => ctx.pop(), child: const Text('plan page'))),
   ]);
   await tester.pumpWidget(MultiProvider(
     providers: [
       ChangeNotifierProvider<AuthNotifier>.value(value: auth),
-      ChangeNotifierProvider<ProjectsNotifier>.value(
-          value: ProjectsNotifier(_EmptyProjects())),
+      ChangeNotifierProvider<ProjectsNotifier>.value(value: notifier),
     ],
     child: MaterialApp.router(routerConfig: router),
   ));
   await tester.pumpAndSettle();
+  return notifier;
 }
 
 void main() {
@@ -78,6 +105,50 @@ void main() {
     });
     expect(find.textContaining('Adding is paused'), findsOneWidget);
     expect(find.text('• more trips than the plan includes'), findsOneWidget);
+  });
+
+  final over = {
+    'billing_enabled': true,
+    'plan': 'free',
+    'status': 'none',
+    'over_plan': true,
+    'over_plan_reasons': ['projects'],
+  };
+  final inside = {'billing_enabled': true, 'plan': 'free', 'status': 'none'};
+
+  testWidgets('the notice goes once a delete brings the account inside',
+      (tester) async {
+    final notifier = await _pump(tester, over, projects: _OneTrip());
+    expect(_meCalls, 1, reason: 'one read at start, however the list arrives');
+    expect(find.textContaining('Adding is paused'), findsOneWidget);
+
+    _me = inside;
+    await notifier.delete(const ProjectRef(id: 't1', name: 'Trip'));
+    await tester.pumpAndSettle();
+    expect(_meCalls, 2);
+    expect(find.textContaining('Adding is paused'), findsNothing);
+  });
+
+  testWidgets('a delete that fails does not read again', (tester) async {
+    final notifier = await _pump(tester, over, projects: _OneTrip());
+    await notifier.delete(const ProjectRef(id: 'nope', name: 'x'));
+    await tester.pumpAndSettle();
+    expect(_meCalls, 1);
+  });
+
+  testWidgets('See plans, then back: the status is read again',
+      (tester) async {
+    await _pump(tester, over);
+    expect(find.textContaining('Adding is paused'), findsOneWidget);
+    await tester.tap(find.text('See plans'));
+    await tester.pumpAndSettle();
+    expect(_meCalls, 1);
+
+    _me = inside; // bought a plan while away
+    await tester.tap(find.text('plan page'));
+    await tester.pumpAndSettle();
+    expect(_meCalls, 2);
+    expect(find.textContaining('Adding is paused'), findsNothing);
   });
 
   testWidgets('shows nothing on a self-hosted server', (tester) async {
