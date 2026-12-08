@@ -6,8 +6,9 @@ paywall — so with no provider configured, ``billing_enabled()`` is False,
 everyone is on the strongest plan, and no limit is ever checked.
 
 Layering:
-  * :func:`plan_from_subscription` and :func:`plans.over_quota` are pure — the
-    interesting rules are testable without a database.
+  * :func:`plan_from_subscription`, :func:`resolve_plan` and
+    :func:`plans.over_quota` are pure — the interesting rules are testable
+    without a database.
   * :func:`plan_for` and the ``ensure_*`` helpers do the DB reads and raise
     :class:`~src.exceptions.errors.QuotaExceeded`, which the app maps to 402.
 """
@@ -15,12 +16,14 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlmodel import and_, func, or_, select
 
 from models.billing import StoreSubscription, Subscription, UserUsage
 from models.project_db import DBProject, DBVideoJob
+from src.billing.grants import TRIAL, live_grants, stronger
 from src.billing.plans import (
     FREE,
     PLAN_ORDER,
@@ -171,22 +174,72 @@ def store_rows(sess, user_info_id: int) -> list[StoreSubscription]:
     ).all())
 
 
+@dataclass(frozen=True)
+class PlanState:
+    """What decides an account's plan right now (#718, Decision 5)."""
+
+    #: The plan in force.
+    plan: str
+    #: True only when no override applies and a trial grant outranks the plan
+    #: the account pays for: the plan in force comes from the trial.
+    from_trial: bool
+    #: What the governing store row grants now; ``free`` when none does.
+    subscribed_plan: str
+    #: A store row with a live status exists (:func:`subscription_is_live`):
+    #: buying again would start a second subscription.
+    subscribed: bool
+
+
+def plan_state(sess, user_info_id: int, now: float | None = None) -> PlanState:
+    """The plan in force and where it comes from.
+
+    Billing off ⇒ the top plan, read from nothing. Otherwise an admin override
+    wins outright; failing that, the stronger of the governing subscription's
+    plan and any grant in force. A grant therefore never lowers a paid plan,
+    and a plan bought during a stronger trial takes over when the trial ends.
+    """
+    if not billing_enabled():
+        return PlanState(plan=TOP_PLAN, from_trial=False,
+                         subscribed_plan=FREE, subscribed=False)
+    ts = time.time() if now is None else now
+    rows = store_rows(sess, user_info_id)
+    governing = governing_row(rows, ts)
+    subscribed_plan = FREE if governing is None else plan_from_subscription(
+        governing.plan, governing.status, governing.current_period_end, ts)
+    subscribed = any(subscription_is_live(r.status or "") for r in rows)
+    row = _subscription(sess, user_info_id)
+    override = row.admin_override_plan if row is not None else ""
+    grants = [] if override else live_grants(sess, user_info_id, ts)
+    plan, from_trial = resolve_plan(override, subscribed_plan, grants)
+    return PlanState(plan=plan, from_trial=from_trial,
+                     subscribed_plan=subscribed_plan, subscribed=subscribed)
+
+
+def resolve_plan(override_plan: str, subscribed_plan: str,
+                 grants) -> tuple[str, bool]:
+    """The plan in force and whether the trial grants it (Decision 5). Pure.
+
+    ``grants`` are the grants in force (``grants.live_grants``). An override
+    wins outright; otherwise a grant replaces the subscribed plan only when it
+    ranks strictly higher, so a tie keeps what the account pays for.
+    """
+    if override_plan:
+        return override_plan, False
+    plan, from_trial = subscribed_plan, False
+    for grant in grants:
+        if stronger(plan, grant.plan) != plan:
+            plan, from_trial = grant.plan, grant.source == TRIAL
+    return plan, from_trial
+
+
 def plan_for(sess, user_info_id: int, now: float | None = None) -> str:
-    """The plan in force for a user: override > governing subscription > free.
+    """The plan in force for a user: override > the stronger of the governing
+    subscription and any grant in force > free (:func:`plan_state`).
 
     Returns the top plan for everyone when billing is disabled — a self-hosted
     instance has no tiers, so nothing downstream needs a special case.
     """
-    if not billing_enabled():
-        return TOP_PLAN
-    row = _subscription(sess, user_info_id)
-    if row is not None and row.admin_override_plan:
-        return row.admin_override_plan
-    governing = governing_row(store_rows(sess, user_info_id), now)
-    if governing is None:
-        return FREE
-    return plan_from_subscription(governing.plan, governing.status,
-                                  governing.current_period_end, now)
+    return plan_state(sess, user_info_id, now).plan
 
 
 def limits_for_user(sess, user_info_id: int, now: float | None = None) -> Limits:
@@ -225,7 +278,8 @@ def ensure_project_quota(sess, user_info_id: int, now: float | None = None) -> N
     """Raise :class:`QuotaExceeded` if creating one more project is not allowed."""
     if not quotas_enforced():
         return
-    plan = plan_for(sess, user_info_id, now)
+    state = plan_state(sess, user_info_id, now)
+    plan = state.plan
     limit = limits_for(plan).max_projects
     used = project_count(sess, user_info_id)
     if over_quota(used, 1, limit):
@@ -233,7 +287,7 @@ def ensure_project_quota(sess, user_info_id: int, now: float | None = None) -> N
             f"Your plan includes {limit} trip{'s' if limit != 1 else ''}. "
             "Upgrade to create more.",
             plan=plan, limit=limit, used=used, needed=used + 1,
-            resource="projects",
+            resource="projects", subscribed=state.subscribed,
         )
 
 
@@ -243,7 +297,8 @@ def ensure_storage_quota(
     """Raise :class:`QuotaExceeded` if storing ``incoming_bytes`` would overflow."""
     if not quotas_enforced():
         return
-    plan = plan_for(sess, user_info_id, now)
+    state = plan_state(sess, user_info_id, now)
+    plan = state.plan
     limit = limits_for(plan).max_storage_bytes
     used = storage_used(sess, user_info_id)
     if over_quota(used, incoming_bytes, limit):
@@ -251,7 +306,7 @@ def ensure_storage_quota(
             "This upload would exceed your plan's storage. "
             "Upgrade for more space, or delete some photos.",
             plan=plan, limit=limit, used=used, needed=used + incoming_bytes,
-            resource="storage",
+            resource="storage", subscribed=state.subscribed,
         )
 
 
@@ -379,7 +434,8 @@ def ensure_video_quota(sess, user_info_id: int, now: float | None = None) -> Non
     """
     if not quotas_enforced():
         return
-    plan = plan_for(sess, user_info_id, now)
+    state = plan_state(sess, user_info_id, now)
+    plan = state.plan
     limit = limits_for(plan).max_videos_per_month
     used = videos_this_month(sess, user_info_id, now)
     if over_quota(used, 1, limit):
@@ -387,7 +443,7 @@ def ensure_video_quota(sess, user_info_id: int, now: float | None = None) -> Non
             f"Your plan includes {limit} video{'s' if limit != 1 else ''} per "
             "month. Upgrade to make more.",
             plan=plan, limit=limit, used=used, needed=used + 1,
-            resource="videos",
+            resource="videos", subscribed=state.subscribed,
         )
 
 
@@ -438,7 +494,8 @@ def ensure_trip_span_quota(
     """
     if not quotas_enforced():
         return
-    plan = plan_for(sess, owner_id, now)
+    state = plan_state(sess, owner_id, now)
+    plan = state.plan
     limit = limits_for(plan).max_trip_days
     if limit is None:
         return
@@ -451,7 +508,7 @@ def ensure_trip_span_quota(
             f"That would make this trip {prospective} days long, and your plan "
             f"covers {limit}. Upgrade for longer trips.",
             plan=plan, limit=limit, used=used, needed=prospective,
-            resource="trip_days",
+            resource="trip_days", subscribed=state.subscribed,
         )
 
 

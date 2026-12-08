@@ -32,6 +32,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api/client.dart';
 import '../core/design_tokens.dart' show kShadow2;
 import '../core/project_ref.dart';
+import '../core/store_review.dart';
 import 'poster_job_notifier.dart';
 
 /// What the status card should currently render. `hidden` means nothing to
@@ -212,6 +213,7 @@ class PosterStatusNotifier extends ChangeNotifier {
   /// Clears the persisted entry and hides the card. The only way a
   /// terminal-state card goes away — no auto-hide timer (rule 2).
   Future<void> dismiss() async {
+    final wasDone = state == PosterCardState.done;
     _timer?.cancel();
     _timer = null;
     _ref = null;
@@ -219,6 +221,8 @@ class PosterStatusNotifier extends ChangeNotifier {
     stage = null;
     state = PosterCardState.hidden;
     notifyListeners();
+    // The user has finished with a poster that came out: a good moment.
+    if (wasDone) unawaited(storeReview.maybeAsk());
     await _clearPendingJob();
   }
 

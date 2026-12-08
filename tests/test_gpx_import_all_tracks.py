@@ -63,6 +63,9 @@ def env(monkeypatch, tmp_path):
     for var in ("BILLING_ENABLED", "BILLING_ENFORCE_QUOTAS", "STRIPE_SECRET_KEY",
                 "FREE_MAX_TRIP_DAYS", "FREE_MAX_PROJECTS"):
         monkeypatch.delenv(var, raising=False)
+    # The quota tests here are about trip length, not trip count: "Back",
+    # "Single" and the trip `exported` imports all fit.
+    monkeypatch.setenv("FREE_MAX_PROJECTS", "3")
     SQLModel.metadata.create_all(engine)
     with Session(engine) as sess:
         sess.add(UserInfo(id=1, display_name="A", email="a@e.com"))

@@ -44,15 +44,22 @@ class QuotaExceeded(TraxJourneyException):
     """
 
     def __init__(self, message: str, *, plan: str, limit: int | None,
-                 used: int, resource: str, needed: int | None = None):
+                 used: int, resource: str, needed: int | None = None,
+                 subscribed: bool | None = None):
         super().__init__(message)
         self.plan = plan
         self.limit = limit
         self.used = used
-        self.resource = resource  # "projects" | "storage" | "trip_days"
+        # "projects" | "storage" | "trip_days" | "videos" | "video_height"
+        self.resource = resource
         # What the refused action would have needed. Lets the client recommend
         # the cheapest plan that actually covers it, rather than the priciest.
         self.needed = needed if needed is not None else used
+        # Whether the account has a live subscription in any store (#718), so
+        # the client knows to offer a plan change rather than a checkout:
+        # during a trial ``plan`` is not what the account pays for. None when
+        # the raiser does not say; the 402 then leaves the field out.
+        self.subscribed = subscribed
 
 
 class AccountDeletionRefused(TraxJourneyException):

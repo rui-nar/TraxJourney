@@ -238,6 +238,113 @@ void main() {
     });
   });
 
+  group('BillingStatus trial fields (#718)', () {
+    const trial = {'plan': 'tier_2', 'plan_name': 'Tier 2', 'ends_at': 1893456000};
+
+    test('reads the trial, the pause and the subscribed plan', () {
+      final s = BillingStatus.fromJson({
+        'plan': 'tier_2',
+        'status': 'none',
+        'trial': trial,
+        'trial_grants_plan': true,
+        'trial_ended_at': 0,
+        'over_plan': true,
+        'over_plan_reasons': ['projects', 'storage'],
+        'subscribed_plan': 'free',
+      });
+      expect(s.trial!.plan, 'tier_2');
+      expect(s.trial!.label, 'Tier 2');
+      expect(s.trial!.endsAt, 1893456000);
+      expect(s.trialGrantsPlan, isTrue);
+      expect(s.overPlan, isTrue);
+      expect(s.overPlanReasons, ['projects', 'storage']);
+      expect(s.subscribedPlan, 'free');
+    });
+
+    test('an ended trial is remembered by its date', () {
+      final s = BillingStatus.fromJson(
+          {'plan': 'free', 'trial': null, 'trial_ended_at': 1700000000.5});
+      expect(s.trial, isNull);
+      expect(s.trialEndedAt, 1700000000.5);
+    });
+
+    test('an older server that sends none of it reads as before', () {
+      final s = BillingStatus.fromJson({'plan': 'tier_1', 'status': 'active'});
+      expect(s.trial, isNull);
+      expect(s.trialGrantsPlan, isFalse);
+      expect(s.trialEndedAt, 0);
+      expect(s.overPlan, isFalse);
+      expect(s.overPlanReasons, isEmpty);
+      expect(s.subscribedPlan, 'tier_1');
+      expect(s.currentForPurchase, 'tier_1');
+    });
+
+    test('isPaid in the four combinations of trial and subscription', () {
+      bool paid(bool trialGrants, String status, String plan) =>
+          BillingStatus.fromJson({
+            'plan': plan,
+            'status': status,
+            'trial_grants_plan': trialGrants,
+          }).isPaid;
+      // No trial, no subscription.
+      expect(paid(false, 'none', 'free'), isFalse);
+      // No trial, subscribed.
+      expect(paid(false, 'active', 'tier_1'), isTrue);
+      // Trial only: the plan is not paid for.
+      expect(paid(true, 'none', 'tier_2'), isFalse);
+      // Trial and a subscription weaker than it.
+      expect(paid(true, 'active', 'tier_2'), isTrue);
+    });
+
+    test('an admin grant is still paid-for and current', () {
+      final s = BillingStatus.fromJson(
+          {'plan': 'tier_3', 'status': 'none', 'admin_override': true});
+      expect(s.isPaid, isTrue);
+      expect(s.currentForPurchase, 'tier_3');
+    });
+
+    test('during a trial the current plan for purchase is the subscribed one',
+        () {
+      expect(
+          BillingStatus.fromJson({
+            'plan': 'tier_2',
+            'trial_grants_plan': true,
+            'subscribed_plan': 'free',
+          }).currentForPurchase,
+          '');
+      expect(
+          BillingStatus.fromJson({
+            'plan': 'tier_2',
+            'status': 'active',
+            'trial_grants_plan': true,
+            'subscribed_plan': 'tier_1',
+          }).currentForPurchase,
+          'tier_1');
+    });
+  });
+
+  group('QuotaError subscribed (#718)', () {
+    QuotaError? parse(Map<String, dynamic> extra) =>
+        QuotaError.fromApiException(ApiException(
+            402,
+            jsonEncode({
+              'detail': 'x',
+              'code': 'quota_exceeded',
+              'resource': 'projects',
+              'plan': 'tier_2',
+              ...extra,
+            })));
+
+    test('is read when the server sends it', () {
+      expect(parse({'subscribed': true})!.subscribed, isTrue);
+      expect(parse({'subscribed': false})!.subscribed, isFalse);
+    });
+
+    test('is null when it is absent', () {
+      expect(parse({})!.subscribed, isNull);
+    });
+  });
+
   group('QuotaError.fromApiException', () {
     test('parses a 402 quota refusal', () {
       final quota = QuotaError.fromApiException(ApiException(402, jsonEncode({
