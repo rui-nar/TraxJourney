@@ -29,12 +29,10 @@ GUIDE = "/import-from-polarsteps"
 PAGES = [COMPARISON, GUIDE]
 
 _ROOT = Path(__file__).resolve().parents[1]
-_DART = [
-    _ROOT / "flutter_client/lib/src/settings/settings_screen.dart",
-    _ROOT / "flutter_client/lib/src/projects/polarsteps_import_screen.dart",
-    _ROOT / "flutter_client/lib/src/projects/app_screen.dart",
-    _ROOT / "flutter_client/lib/src/projects/projects_screen.dart",
-]
+_SETTINGS = _ROOT / "flutter_client/lib/src/settings/settings_screen.dart"
+_IMPORT = _ROOT / "flutter_client/lib/src/projects/polarsteps_import_screen.dart"
+_TRIP = _ROOT / "flutter_client/lib/src/projects/app_screen.dart"
+_PROJECTS = _ROOT / "flutter_client/lib/src/projects/projects_screen.dart"
 _TEMPLATES = _ROOT / "src/web_pages/templates"
 #: Before the autouse fixture points it at a temporary directory.
 _REAL_MEDIA_DIR = site.MEDIA_DIR
@@ -278,8 +276,30 @@ _TEMPLATED_QUOTES = {
 }
 
 
-def _dart_source() -> str:
-    return "\n".join(p.read_text(encoding="utf-8") for p in _DART)
+#: Each quoted name, and the one Dart file whose screen the guide describes
+#: where it quotes it. A twin of the same literal inside that file is not told apart.
+_QUOTE_SCREENS = {
+    "New Project": _PROJECTS,
+    "Create": _PROJECTS,
+    "Settings": _SETTINGS,
+    "Polarsteps": _SETTINGS,
+    "remember_token": _SETTINGS,
+    "Connect Polarsteps": _SETTINGS,
+    "Connected": _SETTINGS,
+    "Disconnect": _SETTINGS,
+    "Import steps from Polarsteps": _TRIP,
+    "More options": _TRIP,
+    "Change trip": _IMPORT,
+    "Select all": _IMPORT,
+    "Clear": _IMPORT,
+    "Import N steps": _IMPORT,
+    "Close": _IMPORT,
+    "Details": _IMPORT,
+    "Already imported": _IMPORT,
+    "Your Polarsteps session expired": _IMPORT,
+    "Reconnect & resume": _IMPORT,
+    "Complete the import": _IMPORT,
+}
 
 
 def _quotes(html: str) -> list[str]:
@@ -290,7 +310,6 @@ def _quotes(html: str) -> list[str]:
 def test_every_quoted_name_is_the_apps_own_string(plain_client, monkeypatch):
     _enforcing(monkeypatch)
     quotes = _quotes(_page(plain_client, GUIDE))
-    source = _dart_source()
     # Not vacuous: the names the steps rely on are all quoted.
     for name in ("New Project", "Create", "Settings", "Polarsteps", "remember_token",
                  "Connect Polarsteps", "Disconnect", "Import steps from Polarsteps",
@@ -298,8 +317,9 @@ def test_every_quoted_name_is_the_apps_own_string(plain_client, monkeypatch):
                  "Complete the import", "Already imported"):
         assert name in quotes, name
     for quote in quotes:
+        assert quote in _QUOTE_SCREENS, f"quoted but not pinned to a screen: {quote}"
         literal = _TEMPLATED_QUOTES.get(quote, f"'{quote}'")
-        assert literal in source, quote
+        assert literal in _QUOTE_SCREENS[quote].read_text(encoding="utf-8"), quote
 
 
 def test_creation_card_strings_are_on_the_projects_screen():
@@ -310,7 +330,7 @@ def test_creation_card_strings_are_on_the_projects_screen():
 
 
 def test_settings_hint_names_the_cookie_path_the_guide_describes():
-    settings = _DART[0].read_text(encoding="utf-8")
+    settings = _SETTINGS.read_text(encoding="utf-8")
     assert "DevTools → Application → Cookies → polarsteps.com → copy the remember_token value." in settings
 
 
@@ -330,7 +350,8 @@ def test_enforcing_shows_the_free_limits_and_the_trial(plain_client, monkeypatch
     assert re.search(r"A new account starts with Tier 2 for 14 days", html)
     assert "This server sets no limits" not in html
     assert "outside the days your plan covers" in html
-    assert "stops there and says so" in html
+    assert re.search(r"goes on importing the steps,\s+but a photo that does not fit is not "
+                     r"kept\. The photos it could not keep are\s+counted as left out\.", html)
     assert "checked when you create the trip, not during the" in html
 
 
