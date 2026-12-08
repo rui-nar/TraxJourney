@@ -117,6 +117,14 @@ paths.
    truth that upgrading, deleting and the nightly reconcile would all have to
    clear). **(scope beyond ex-trial accounts: orchestrator default, owner to
    confirm)**
+   *Restoring is not adding (added during delivery, U3):* an import in
+   replace mode onto an existing trip — the JSON trip import and the ZIP
+   import — is exempt from this check. It stays under the checks that were
+   already there (storage for the incoming bytes; the trip-length check that
+   stops a replacement making the trip longer). An import that creates a new
+   trip is refused like any other add. Without the exemption an over-plan
+   account could not restore a trip from its own backup. **(orchestrator
+   default, owner to confirm)**
 
 7. **What the API says.** `GET /api/billing/me` gains, additively:
    - `trial`: `null`, or `{plan, plan_name, ends_at}` while a trial grant is
