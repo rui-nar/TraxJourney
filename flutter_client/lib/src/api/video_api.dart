@@ -26,6 +26,13 @@
 /// The format, Wide or Mobile (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4),
 /// goes with the plan, create and preview, and only to a server whose plan
 /// lists it in [VideoPlan.formats] (D1).
+///
+/// One plan answers both scopes (docs/plans/VIDEO_PLAN_ONCE_PLAN.md, D1): it
+/// is sent the selection as `selection_days` and returns the full trip's
+/// [VideoScopeFigures] and the selection's, so the dialog switches between
+/// them without asking again. The overview options and `trip_bounds` go only
+/// with create and preview, never with the plan (D2), and the plan never
+/// answers 409 (D3).
 library;
 
 import 'dart:convert';
@@ -97,11 +104,11 @@ class VideoQuota {
       );
 }
 
-/// `VideoPlanOut`: what a video of the trip would be, for the dialog.
-class VideoPlan {
-  /// False when the server has no broker, no `video` worker or no ffmpeg to
-  /// render with.
-  final bool available;
+/// What a video of one scope, the full trip or the selection, would be
+/// (VIDEO_PLAN_ONCE_PLAN D1): the plan's top-level figures, or those of its
+/// `selection`. A scope still waiting for an encrypted trip's consent is
+/// "pending" (D4): no leg, zero clip counts, but its [days] are known.
+class VideoScopeFigures {
   final int legs;
 
   /// Clip count per offered length, keyed by seconds.
@@ -116,6 +123,74 @@ class VideoPlan {
   /// [realTimeKey]; null over [kVideoMaxLengthS] (D6). Computed by the
   /// server: the client never works a length out itself.
   final Map<String, double?> realTimeLengths;
+
+  /// Trip items that can't be animated (no line, no date…).
+  final int skipped;
+
+  const VideoScopeFigures({
+    this.legs = 0,
+    this.clipCounts = const {},
+    this.days = 0,
+    this.realTimeLengths = const {},
+    this.skipped = 0,
+  });
+
+  factory VideoScopeFigures.fromJson(Map<String, dynamic> json) =>
+      VideoScopeFigures(
+        legs: (json['legs'] as num?)?.toInt() ?? 0,
+        clipCounts: {
+          for (final e in ((json['clip_counts'] as Map?) ?? const {}).entries)
+            if (int.tryParse(e.key.toString()) != null)
+              int.parse(e.key.toString()): (e.value as num).toInt(),
+        },
+        days: (json['days'] as num?)?.toInt() ?? 0,
+        realTimeLengths: {
+          for (final e
+              in ((json['real_time_lengths'] as Map?) ?? const {}).entries)
+            e.key.toString(): (e.value as num?)?.toDouble(),
+        },
+        skipped: (json['skipped'] as List?)?.length ?? 0,
+      );
+}
+
+/// Why the selection can't be made (VIDEO_PLAN_ONCE_PLAN D5): `selection.error`,
+/// `days_outside_trip` or `nothing_to_animate`, with the server's message.
+class VideoScopeError {
+  final String code;
+  final String message;
+
+  const VideoScopeError({required this.code, required this.message});
+
+  /// Null unless [json] is an error with a code.
+  static VideoScopeError? fromJson(Object? json) {
+    if (json is! Map || json['code'] is! String) return null;
+    return VideoScopeError(
+        code: json['code'] as String,
+        message: json['message'] as String? ?? '');
+  }
+}
+
+/// `VideoPlanOut`: what a video of the trip would be, for the dialog.
+class VideoPlan {
+  /// False when the server has no broker, no `video` worker or no ffmpeg to
+  /// render with.
+  final bool available;
+
+  /// The full trip's figures: the plan's top level.
+  final VideoScopeFigures fullTrip;
+
+  /// The selection's figures, when the plan was sent `selection_days` and
+  /// the server answers both scopes; null otherwise.
+  final VideoScopeFigures? selection;
+
+  /// Why the selection can't be made; null when it can (D5).
+  final VideoScopeError? selectionError;
+
+  /// The server answers both scopes in one plan (VIDEO_PLAN_ONCE_PLAN D8).
+  /// False when its plan has no `both_scopes: true`: an older server, which
+  /// would answer for the full trip whatever the selection, so "Selection
+  /// only" is off.
+  final bool bothScopes;
 
   /// The server takes 10 s, real-time and "Selection only"
   /// (VIDEO_LENGTH_OPTIONS_PLAN). False when its plan has neither `days` nor
@@ -134,8 +209,6 @@ class VideoPlan {
   /// would ignore the field and make (and charge) a Wide video.
   final List<String> formats;
 
-  /// Trip items that can't be animated (no line, no date…).
-  final int skipped;
   final VideoQuota quota;
 
   /// Heights the requester's plan allows, ascending.
@@ -143,46 +216,41 @@ class VideoPlan {
 
   const VideoPlan({
     required this.available,
-    required this.legs,
-    required this.clipCounts,
-    this.days = 0,
-    this.realTimeLengths = const {},
+    required this.fullTrip,
+    this.selection,
+    this.selectionError,
+    this.bothScopes = true,
     this.lengthOptions = true,
     this.overviewOptions = true,
     this.formats = const ['wide', 'mobile'],
-    required this.skipped,
     required this.quota,
     required this.resolutions,
   });
 
-  factory VideoPlan.fromJson(Map<String, dynamic> json) => VideoPlan(
+  factory VideoPlan.fromJson(Map<String, dynamic> json) {
+    final selection = json['selection'];
+    return VideoPlan(
         available: json['available'] == true,
-        legs: (json['legs'] as num?)?.toInt() ?? 0,
-        clipCounts: {
-          for (final e in ((json['clip_counts'] as Map?) ?? const {}).entries)
-            if (int.tryParse(e.key.toString()) != null)
-              int.parse(e.key.toString()): (e.value as num).toInt(),
-        },
-        days: (json['days'] as num?)?.toInt() ?? 0,
-        realTimeLengths: {
-          for (final e
-              in ((json['real_time_lengths'] as Map?) ?? const {}).entries)
-            e.key.toString(): (e.value as num?)?.toDouble(),
-        },
+        fullTrip: VideoScopeFigures.fromJson(json),
+        selection: selection is Map
+            ? VideoScopeFigures.fromJson(selection.cast<String, dynamic>())
+            : null,
+        selectionError:
+            selection is Map ? VideoScopeError.fromJson(selection['error']) : null,
+        bothScopes: json['both_scopes'] == true,
         lengthOptions:
             json.containsKey('days') && json.containsKey('real_time_lengths'),
         overviewOptions: json['overview_options'] == true,
         formats: json['formats'] is List
             ? [for (final f in json['formats'] as List) f.toString()]
             : const [kVideoFormatDefault],
-        skipped: (json['skipped'] as List?)?.length ?? 0,
         quota: VideoQuota.fromJson(
             ((json['quota'] as Map?) ?? const {}).cast<String, dynamic>()),
         resolutions: [
           for (final h in (json['resolutions'] as List?) ?? const [])
             (h as num).toInt(),
-        ],
-      );
+        ]);
+  }
 
   /// The lengths this server takes: [kVideoLengths], without 10 s on an
   /// older server.
@@ -357,11 +425,11 @@ TripBounds? tripBoundsOf(List<String> polylines) {
 Map<String, String> _geometryJson(Map<int, String> geometry) =>
     {for (final e in geometry.entries) e.key.toString(): e.value};
 
-/// The pacing and scope fields of a plan, create or preview body
+/// The pacing and scope fields of a create or preview body
 /// (VIDEO_LENGTH_OPTIONS_PLAN D3, D7), sent only when chosen: real-time
 /// pacing when [secondsPerDay] is set, a selection when [days] is; and a
 /// selection's overview options (VIDEO_OVERVIEW_FRAMING_PLAN D1, D5), each
-/// only when set and not the default.
+/// only when set and not the default. A plan body takes only the pacing.
 Map<String, Object> _optionsJson(
   double? secondsPerDay,
   List<String>? days, {
@@ -383,21 +451,19 @@ Map<String, Object> _optionsJson(
     };
 
 /// Plans a video of [lengthS] seconds with the [camera] mode. [geometry] is
-/// the consent geometry, sent only once the user agreed to it. With [days]
-/// (YYYY-MM-DD) the plan is for those days only. [secondsPerDay] asks for
-/// real-time pacing; the plan answers for both pacings either way.
-/// [overviewFraming] (`trip`), [overviewContext] (`faded`) and [tripBounds]
-/// are a selection's overview options, sent only when set. [format] is sent
-/// only when set: to a server that lists it (MOBILE_VIDEO_FORMAT_PLAN D1).
+/// the consent geometry, sent only once the user agreed to it. With
+/// [selectionDays] (YYYY-MM-DD) the plan answers for those days too, as
+/// [VideoPlan.selection] (VIDEO_PLAN_ONCE_PLAN D1); a plan never sends
+/// `days`. [secondsPerDay] asks for real-time pacing; the plan answers for
+/// both pacings either way. No overview option or trip box is sent: the
+/// plan doesn't depend on them (D2). [format] is sent only when set: to a
+/// server that lists it (MOBILE_VIDEO_FORMAT_PLAN D1).
 Future<VideoPlan> fetchVideoPlan({
   required ProjectRef ref,
   int lengthS = 60,
   String camera = kVideoCameraDefault,
   double? secondsPerDay,
-  List<String>? days,
-  String? overviewFraming,
-  String? overviewContext,
-  TripBounds? tripBounds,
+  List<String>? selectionDays,
   String? format,
   Map<int, String>? geometry,
   ApiClient? client,
@@ -408,10 +474,8 @@ Future<VideoPlan> fetchVideoPlan({
       'length_s': lengthS,
       'camera': camera,
       'format': ?format,
-      ..._optionsJson(secondsPerDay, days,
-          overviewFraming: overviewFraming,
-          overviewContext: overviewContext,
-          tripBounds: tripBounds),
+      ..._optionsJson(secondsPerDay, null),
+      'selection_days': ?selectionDays,
       if (geometry != null) 'decrypted_geometry': _geometryJson(geometry),
     },
     timeout: _kPlanTimeout,

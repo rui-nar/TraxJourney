@@ -7,10 +7,14 @@
 // puts back (F-a) and the plan it reloads with the geometry (F2-1); and the
 // length options (docs/plans/VIDEO_LENGTH_OPTIONS_PLAN.md, U6): 10 s, real-time,
 // selection only, consent geometry kept to the request's scope (D9), a
-// declined scope switch's consent, a declined full trip that still offers the
-// selection (review I1-1), and an older server without them; and the format
+// declined full trip that still offers the selection (review I1-1), and an
+// older server without them; and the format
 // (docs/plans/MOBILE_VIDEO_FORMAT_PLAN.md, U4): Wide by default, Mobile when
-// chosen, the preview out of date on a change, none to an older server.
+// chosen, the preview out of date on a change, none to an older server; and
+// the plan loaded once (docs/plans/VIDEO_PLAN_ONCE_PLAN.md, U2): both scopes in
+// one plan sent `selection_days`, toggles that send nothing, consent only at
+// Preview and Create, declining Create's back to the options, a selection
+// that can't be made, and a server without `both_scopes`.
 
 import 'dart:async';
 import 'dart:convert';
@@ -54,9 +58,10 @@ Map<String, double?> realTimeLengthsFor(int days) => {
         (k / 2).toStringAsFixed(1): realTimeLength(days, k / 2),
     };
 
-/// A current server's plan of a 3-day trip. [olderServer]: a server older
-/// than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days` or
-/// `real_time_lengths`.
+/// A current server's plan of a 3-day trip, which answers both scopes
+/// (docs/plans/VIDEO_PLAN_ONCE_PLAN.md, D1, D8). [olderServer]: a server
+/// older than VIDEO_LENGTH_OPTIONS_PLAN, without 10 s, `days`,
+/// `real_time_lengths` or `both_scopes`.
 Map<String, dynamic> planJson(
         {bool available = true,
         Map<String, dynamic> quota = quotaOne,
@@ -70,12 +75,31 @@ Map<String, dynamic> planJson(
       if (!olderServer) ...{
         'days': 3,
         'real_time_lengths': realTimeLengthsFor(3),
+        'both_scopes': true,
+        'selection': null,
       },
       'skipped': [],
       'consent_required': [],
       'quota': quota,
       'resolutions': [720],
     };
+
+/// A pending scope (D4): an encrypted trip planned without its geometry,
+/// whose [days] are known from dates alone.
+Map<String, dynamic> pendingScope(int days) => {
+      'legs': 0,
+      'clip_counts': {'10': 0, '30': 0, '60': 0, '90': 0},
+      'days': days,
+      'real_time_lengths': realTimeLengthsFor(days),
+      'skipped': [],
+      'error': null,
+    };
+
+/// What a current server answers for an encrypted trip without geometry
+/// (D3, D4): 200, the full trip pending with its days known.
+Map<String, dynamic> pendingPlanJson(
+        {Map<String, dynamic> quota = quotaOne}) =>
+    {...planJson(quota: quota), ...pendingScope(3)};
 
 /// What the server answers for an encrypted trip it won't ask consent for
 /// (no video left, or unavailable): 200 with an empty plan.
@@ -276,7 +300,7 @@ void main() {
       await n.loadPlan();
       expect(n.phase, VideoRequestPhase.ready);
       expect(n.height, 720);
-      expect(n.plan!.clipCounts, {10: 1, 30: 2, 60: 3, 90: 3});
+      expect(n.plan!.fullTrip.clipCounts, {10: 1, 30: 2, 60: 3, 90: 3});
       expect(n.plan!.quota.remaining, 1);
       expect(sent.single.url.path, '/api/projects/Trip/video/plan');
       expect(body(sent.single).containsKey('decrypted_geometry'), isFalse);
@@ -289,46 +313,90 @@ void main() {
       expect(n.canSubmit, isFalse);
     });
 
-    test('409 asks for consent and sends nothing until accepted', () async {
-      final n = notifier((req) async =>
-          body(req).containsKey('decrypted_geometry')
-              ? _json(200, planJson())
-              : _json(409, consent409));
+    /// An encrypted trip on a current server (VIDEO_PLAN_ONCE_PLAN D3): the
+    /// plan is pending and never 409; a create or preview without geometry
+    /// is.
+    Future<http.Response> encryptedTrip(http.Request req) async {
+      if (req.url.path.endsWith('/plan')) {
+        return _json(
+            200,
+            body(req).containsKey('decrypted_geometry')
+                ? planJson()
+                : pendingPlanJson());
+      }
+      return body(req).containsKey('decrypted_geometry')
+          ? _json(201, {'job_id': 5})
+          : _json(409, consent409);
+    }
+
+    test('an encrypted trip: no consent at open; the 409 of Create asks and '
+        'sends nothing until accepted, then creates', () async {
+      final n = notifier(encryptedTrip);
       await n.loadPlan();
+      expect(n.phase, VideoRequestPhase.ready);
+      expect(n.legs, 0, reason: 'pending (D4)');
+      expect(n.days, 3, reason: 'known from dates alone (D4)');
+      expect(n.canRealTime, isTrue);
+      expect(n.canSubmit, isTrue);
+
+      await n.submit();
       expect(n.phase, VideoRequestPhase.consentNeeded);
       expect(n.consentIds, [7, 8]);
-      expect(sent, hasLength(1));
-      expect(body(sent.single).containsKey('decrypted_geometry'), isFalse);
+      expect(sent, hasLength(2));
+      expect(sent.where((r) => body(r).containsKey('decrypted_geometry')),
+          isEmpty);
 
       await n.acceptConsent();
-      expect(n.phase, VideoRequestPhase.ready);
-      expect(sent, hasLength(2));
+      expect(n.phase, VideoRequestPhase.started);
+      expect(n.jobId, 5);
+      expect(sent, hasLength(3), reason: 'nothing planned after Create (D6)');
+      expect(sent.last.url.path, '/api/projects/Trip/video');
       final geometry = body(sent.last)['decrypted_geometry'] as Map;
       expect(geometry.keys, unorderedEquals(['7', '8']));
       expect(geometry['7'], track7);
-      expect(n.consentedCount, 2);
-
-      // The job carries the same geometry.
-      await n.submit();
-      expect((body(sent.last)['decrypted_geometry'] as Map).keys,
-          unorderedEquals(['7', '8']));
     });
 
-    test('declining sends nothing more', () async {
-      final n = notifier((_) async => _json(409, consent409));
+    test("declining Create's consent returns to ready with the settings "
+        'intact, and sends nothing more (D7)', () async {
+      final n = notifier(encryptedTrip);
       await n.loadPlan();
+      n.setLength(30);
+      n.setCamera('overview');
+      n.setRealTime(true);
+      await n.submit();
+      expect(n.phase, VideoRequestPhase.consentNeeded);
       n.declineConsent();
-      expect(n.phase, VideoRequestPhase.declined);
-      expect(sent, hasLength(1));
-      expect(body(sent.single).containsKey('decrypted_geometry'), isFalse);
+      expect(n.phase, VideoRequestPhase.ready);
+      expect((n.lengthS, n.camera, n.realTime), (30, 'overview', true));
+      expect(n.canSubmit, isTrue);
+      expect(sent, hasLength(2));
+      expect(sent.where((r) => body(r).containsKey('decrypted_geometry')),
+          isEmpty);
+
+      // Asking again asks again.
+      await n.submit();
+      expect(n.phase, VideoRequestPhase.consentNeeded);
     });
 
     test('accept with an undecryptable activity sends nothing', () async {
-      final n = notifier((_) async => _json(409, consent409),
+      final n = notifier(encryptedTrip,
           reveal: (v) async => v); // locked: reveal is the identity
       await n.loadPlan();
+      await n.submit();
       await n.acceptConsent();
       expect(n.phase, VideoRequestPhase.error);
+      expect(sent, hasLength(2));
+      expect(sent.where((r) => body(r).containsKey('decrypted_geometry')),
+          isEmpty);
+    });
+
+    test("a plan's 409, from an older server, is a plan error: no consent "
+        'is asked (D8)', () async {
+      final n = notifier((_) async => _json(409, consent409));
+      await n.loadPlan();
+      expect(n.phase, VideoRequestPhase.error);
+      expect(n.errorMessage, 'Could not plan the video. Please try again.');
+      expect(n.consentIds, isEmpty);
       expect(sent, hasLength(1));
     });
 
@@ -414,9 +482,7 @@ void main() {
             'map': {'summary_polyline': 'v1.track.enc'},
           });
         }
-        return body(req).containsKey('decrypted_geometry')
-            ? _json(200, planJson())
-            : _json(409, consent409);
+        return encryptedTrip(req);
       }))
         ..setToken('jwt');
       final n = VideoRequestNotifier(
@@ -426,23 +492,25 @@ void main() {
         reveal: fakeReveal,
       );
       await n.loadPlan();
+      await n.submit();
       await n.acceptConsent();
-      expect(n.phase, VideoRequestPhase.ready);
-      expect(sent[1].method, 'GET');
-      expect(sent[1].url.path, '/api/projects/Trip/activities/8/track');
+      expect(n.phase, VideoRequestPhase.started);
+      expect(sent[2].method, 'GET');
+      expect(sent[2].url.path, '/api/projects/Trip/activities/8/track');
       final geometry = body(sent.last)['decrypted_geometry'] as Map;
       expect(geometry['8'], track7);
     });
 
     test('a failed track fetch sends nothing and says so', () async {
-      final n = notifier((_) async => _json(409, consent409),
+      final n = notifier(encryptedTrip,
           fetchTrack: (_) async => throw Exception('offline'));
       await n.loadPlan();
+      await n.submit();
       await n.acceptConsent();
       expect(n.phase, VideoRequestPhase.error);
       expect(n.errorMessage, contains("Couldn't load this trip's encrypted"));
       expect(n.consentProgress, isNull);
-      expect(sent, hasLength(1));
+      expect(sent, hasLength(2));
     });
 
     test('disposed while fetching tracks: the create is never sent', () async {
@@ -492,22 +560,27 @@ void main() {
         expect(fetched, isEmpty);
       });
 
-      test('a 409 whose quota is used up does not ask for consent', () async {
-        final n = refusing(
-            (_) async => _json(409, consent409With(quota: quotaNone)));
+      test("a create's 409 whose quota is used up does not ask for consent",
+          () async {
+        final n = refusing((req) async => req.url.path.endsWith('/plan')
+            ? _json(200, pendingPlanJson())
+            : _json(409, consent409With(quota: quotaNone)));
         await n.loadPlan();
+        await n.submit();
         expect(n.phase, VideoRequestPhase.noneLeft);
-        expect(n.quota!.remaining, 0);
-        expect(n.consentIds, isEmpty);
         expect(n.canSubmit, isFalse);
+        expect(n.consentIds, isEmpty);
         expect(fetched, isEmpty);
-        expect(sent, hasLength(1));
+        expect(sent, hasLength(2));
       });
 
-      test('a 409 that says unavailable does not ask for consent', () async {
-        final n = refusing(
-            (_) async => _json(409, consent409With(available: false)));
+      test("a create's 409 that says unavailable does not ask for consent",
+          () async {
+        final n = refusing((req) async => req.url.path.endsWith('/plan')
+            ? _json(200, pendingPlanJson())
+            : _json(409, consent409With(available: false)));
         await n.loadPlan();
+        await n.submit();
         expect(n.phase, VideoRequestPhase.unavailable);
         expect(n.consentIds, isEmpty);
         expect(n.canSubmit, isFalse);
@@ -525,22 +598,22 @@ void main() {
       });
     });
 
-    test('unlimited quota: consent, plan and create as before', () async {
+    test('unlimited quota: plan, consent and create as before', () async {
       final n = notifier((req) async {
-        if (!body(req).containsKey('decrypted_geometry')) {
-          return _json(409, consent409With(quota: quotaUnlimited));
+        if (req.url.path.endsWith('/plan')) {
+          return _json(200, pendingPlanJson(quota: quotaUnlimited));
         }
-        return req.url.path.endsWith('/plan')
-            ? _json(200, planJson(quota: quotaUnlimited))
-            : _json(201, {'job_id': 9});
+        return body(req).containsKey('decrypted_geometry')
+            ? _json(201, {'job_id': 9})
+            : _json(409, consent409With(quota: quotaUnlimited));
       });
       await n.loadPlan();
-      expect(n.phase, VideoRequestPhase.consentNeeded);
-      await n.acceptConsent();
       expect(n.phase, VideoRequestPhase.ready);
       expect(n.quota!.unlimited, isTrue);
       expect(n.canSubmit, isTrue);
       await n.submit();
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      await n.acceptConsent();
       expect(n.phase, VideoRequestPhase.started);
       expect(n.jobId, 9);
     });
@@ -596,26 +669,32 @@ void main() {
         expect(n.camera, 'variable');
       });
 
-      test('the choice survives the consent round-trip on plan and create',
-          () async {
+      test("the choice survives a preview's consent round-trip on plan, "
+          'preview and create', () async {
         final n = notifier((req) async {
-          if (!body(req).containsKey('decrypted_geometry')) {
-            return _json(409, consent409);
+          final path = req.url.path;
+          if (path.endsWith('/plan')) return _json(200, planJson());
+          if (path.endsWith('/video/preview')) {
+            // Refused once consented, so nothing is polled.
+            return body(req).containsKey('decrypted_geometry')
+                ? _json(422, {'detail': 'No preview'})
+                : _json(409, consent409);
           }
-          return req.url.path.endsWith('/plan')
-              ? _json(200, planJson())
-              : _json(201, {'job_id': 4});
+          return _json(201, {'job_id': 4});
         });
         n.setCamera('fixed');
         n.setFixedZoomOut(false);
         await n.loadPlan();
+        await n.preview();
         expect(n.phase, VideoRequestPhase.consentNeeded);
         await n.acceptConsent();
         expect(n.phase, VideoRequestPhase.ready);
         await n.submit();
         expect(n.phase, VideoRequestPhase.started);
-        expect(sent, hasLength(3));
-        for (final r in sent) {
+        final posts = sent.where((r) => r.method == 'POST').toList();
+        expect(posts.map((r) => r.url.path.split('/').last),
+            ['plan', 'preview', 'plan', 'preview', 'video']);
+        for (final r in posts) {
           expect(body(r)['camera'], 'fixed_strict');
         }
       });
@@ -672,9 +751,10 @@ void main() {
       );
     }
 
-    /// Serves the plan (asking consent without geometry when [encrypted]),
-    /// preview 9 whose status is [status] at the fake clock's time, its
-    /// bytes, and video 40.
+    /// Serves the plan, preview 9 whose status is [status] at the fake
+    /// clock's time, its bytes, and video 40. When [encrypted], a preview or
+    /// video without geometry asks consent; the plan never does
+    /// (VIDEO_PLAN_ONCE_PLAN D3).
     Future<http.Response> Function(http.Request) server(
       String Function(DateTime at) status, {
       bool encrypted = false,
@@ -684,6 +764,7 @@ void main() {
           final path = req.url.path;
           if (req.method == 'POST' &&
               encrypted &&
+              !path.endsWith('/plan') &&
               !body(req).containsKey('decrypted_geometry')) {
             return _json(409, consent409);
           }
@@ -722,8 +803,6 @@ void main() {
           ref: const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 5, role: 'editor'));
       start = t;
       await n.loadPlan();
-      expect(n.phase, VideoRequestPhase.consentNeeded);
-      await n.acceptConsent();
       expect(n.phase, VideoRequestPhase.ready);
       n.setLength(30);
       n.setCamera('fixed');
@@ -731,8 +810,11 @@ void main() {
       n.setHeight(720);
 
       await n.preview();
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      await n.acceptConsent();
+      expect(n.phase, VideoRequestPhase.ready);
 
-      final create = sent.singleWhere(isPreviewCreate);
+      final create = sent.lastWhere(isPreviewCreate);
       expect(create.url.queryParameters.containsKey('owner'), isFalse);
       expect(body(create)['length_s'], 30);
       expect(body(create)['camera'], 'fixed_strict');
@@ -1054,8 +1136,8 @@ void main() {
           await n.preview();
           expect(n.phase, VideoRequestPhase.consentNeeded);
           await n.acceptConsent();
-          expect(n.plan!.legs, 5);
-          expect(n.plan!.clipCounts, {30: 4, 60: 5, 90: 5});
+          expect(n.plan!.fullTrip.legs, 5);
+          expect(n.plan!.fullTrip.clipCounts, {30: 4, 60: 5, 90: 5});
           expect(n.phase, phase);
           expect(n.canSubmit, isFalse);
           expect(n.previewPhase, VideoPreviewPhase.done);
@@ -1193,9 +1275,15 @@ void main() {
     /// Activity 7 is on 2026-07-01, 8 on 2026-07-03; both encrypted.
     const selection = (days: {'2026-07-01'}, activityIds: {7});
 
-    /// A plan for [days] days whose real-time lengths are [lengths].
+    /// A plan of both scopes (VIDEO_PLAN_ONCE_PLAN D1): the full trip has
+    /// [days] days whose real-time lengths are [lengths]; the selection has
+    /// [selectionDays] days, one clip per length and 2 skipped items, or
+    /// [selectionError].
     Map<String, dynamic> planWith(
-            {int days = 3, Map<String, double?> lengths = const {}}) =>
+            {int days = 3,
+            Map<String, double?> lengths = const {},
+            int selectionDays = 1,
+            Map<String, dynamic>? selectionError}) =>
         {
           ...planJson(),
           'clip_counts': {'10': 1, '30': 2, '60': 3, '90': 3},
@@ -1206,16 +1294,35 @@ void main() {
             '1.0': 10.0 + 3 * 1.0,
             ...lengths,
           },
+          'selection': selectionError != null
+              ? {...pendingScope(0), 'error': selectionError}
+              : {
+                  'legs': 1,
+                  'clip_counts': {'10': 1, '30': 1, '60': 1, '90': 1},
+                  'days': selectionDays,
+                  'real_time_lengths': realTimeLengthsFor(selectionDays),
+                  'skipped': [{}, {}],
+                  'error': null,
+                },
         };
 
-    /// Serves [plan]; previews done at once. When [encrypted], a POST
-    /// without geometry for every encrypted activity in its scope (7 for a
-    /// selection of 2026-07-01, else 7 and 8) is a 409 listing the missing
-    /// ones, as the server's `_consent` does (D9).
+    /// Serves [plan], with its `selection` only for a plan sent
+    /// `selection_days`; previews done at once. When [encrypted], a create
+    /// or preview without geometry for every encrypted activity in its scope
+    /// (7 for a selection of 2026-07-01, else 7 and 8) is a 409 listing the
+    /// missing ones, as the server's `_consent` does (D9); the plan never is
+    /// (VIDEO_PLAN_ONCE_PLAN D3).
     Future<http.Response> Function(http.Request) server(
             {Map<String, dynamic>? plan, bool encrypted = false}) =>
         (req) async {
           final path = req.url.path;
+          if (isPlan(req)) {
+            final p = plan ?? planWith();
+            return _json(200, {
+              ...p,
+              if (!body(req).containsKey('selection_days')) 'selection': null,
+            });
+          }
           if (req.method == 'POST' && encrypted) {
             final b = body(req);
             final scope = b['days'] == null ? ['7', '8'] : ['7'];
@@ -1233,7 +1340,6 @@ void main() {
               });
             }
           }
-          if (isPlan(req)) return _json(200, plan ?? planWith());
           if (path.endsWith('/video/preview')) return _json(201, {'job_id': 9});
           if (path.endsWith('/video/preview/9/bytes')) {
             return http.Response.bytes([1, 2, 3], 200,
@@ -1245,16 +1351,21 @@ void main() {
           return _json(201, {'job_id': 40});
         };
 
+    /// Every phase the notifier goes through.
+    late List<VideoRequestPhase> phases;
+
     VideoRequestNotifier notifier(
         Future<http.Response> Function(http.Request) handler,
         {VideoSelection? selection, TrackFetcher? fetchTrack}) {
       sent = [];
+      phases = [];
       final client = ApiClient(httpClient: MockClient((req) async {
         sent.add(req);
         return handler(req);
       }))
         ..setToken('jwt');
-      return VideoRequestNotifier(
+      late final VideoRequestNotifier n;
+      n = VideoRequestNotifier(
         ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
         activities: activities,
         client: client,
@@ -1262,13 +1373,16 @@ void main() {
         fetchTrack: fetchTrack ?? fakeFetch([]),
         selection: selection,
         wait: (_) async {},
-      );
+      )..addListener(() {
+          if (phases.isEmpty || phases.last != n.phase) phases.add(n.phase);
+        });
+      return n;
     }
 
     const optionKeys = ['pacing', 'seconds_per_day', 'days'];
 
-    test('by default no request carries pacing, seconds_per_day or days',
-        () async {
+    test('by default no request carries pacing, seconds_per_day or days; '
+        "the plan carries the selection's days", () async {
       final n = notifier(server(), selection: selection);
       await n.loadPlan();
       await n.preview();
@@ -1282,13 +1396,23 @@ void main() {
           expect(body(r).containsKey(k), isFalse, reason: '${r.url} $k');
         }
       }
+      expect(body(sent.firstWhere(isPlan))['selection_days'], ['2026-07-01']);
+      expect(body(sent.firstWhere(isCreate)).containsKey('selection_days'),
+          isFalse);
+    });
+
+    test('without a selection the plan carries no selection_days', () async {
+      final n = notifier(server());
+      await n.loadPlan();
+      expect(body(sent.single).containsKey('selection_days'), isFalse);
+      expect(n.plan!.selection, isNull);
     });
 
     test('10 s is offered and sent', () async {
       final n = notifier(server());
       await n.loadPlan();
       expect(kVideoLengths, [10, 30, 60, 90]);
-      expect(n.plan!.clipCounts[10], 1);
+      expect(n.plan!.fullTrip.clipCounts[10], 1);
       n.setLength(10);
       await n.submit();
       expect(body(sent.firstWhere(isCreate))['length_s'], 10);
@@ -1323,15 +1447,17 @@ void main() {
       expect(n.secondsPerDay, 10.0);
     });
 
-    test('selection only re-plans with the sorted days and sends them',
-        () async {
+    test('selection only sends no plan: the first one had the sorted days as '
+        'selection_days, never days; preview and create send days', () async {
       final n = notifier(server(),
           selection: (days: {'2026-07-03', '2026-07-01'}, activityIds: {7, 8}));
       await n.loadPlan();
       expect(n.canSelectOnly, isTrue);
-      await n.setSelectionOnly(true);
-      expect(sent.where(isPlan), hasLength(2));
-      expect(body(sent.last)['days'], ['2026-07-01', '2026-07-03']);
+      final plan = body(sent.single);
+      expect(plan['selection_days'], ['2026-07-01', '2026-07-03']);
+      expect(plan.containsKey('days'), isFalse);
+      n.setSelectionOnly(true);
+      expect(sent.where(isPlan), hasLength(1));
       await n.preview();
       await n.submit();
       expect(body(sent.firstWhere(isPreviewCreate))['days'],
@@ -1345,26 +1471,112 @@ void main() {
       final n = notifier(server());
       await n.loadPlan();
       expect(n.canSelectOnly, isFalse);
-      await n.setSelectionOnly(true);
+      n.setSelectionOnly(true);
       expect(n.selectionOnly, isFalse);
       expect(sent.where(isPlan), hasLength(1));
     });
 
     test('real-time is unavailable on an undated trip, and turned off when '
         'a scope has no day axis', () async {
-      var days = 3;
-      final n = notifier((req) async => _json(200, planWith(days: days)),
+      final n = notifier(server(plan: planWith(selectionDays: 0)),
           selection: selection);
       await n.loadPlan();
       n.setRealTime(true);
       expect(n.realTime, isTrue);
 
-      days = 0;
-      await n.setSelectionOnly(true);
+      n.setSelectionOnly(true);
       expect(n.canRealTime, isFalse);
       expect(n.realTime, isFalse);
       n.setRealTime(true);
       expect(n.realTime, isFalse);
+      expect(sent, hasLength(1));
+    });
+
+    test('a current server: switching scope, frame and faded sends nothing '
+        'and never loads (VIDEO_PLAN_ONCE_PLAN D1, D2)', () async {
+      final n = notifier(server(plan: {...planWith(), 'overview_options': true}),
+          selection: selection);
+      await n.loadPlan();
+      expect(sent, hasLength(1));
+      expect(phases.last, VideoRequestPhase.ready);
+      final seen = phases.length;
+
+      n.setCamera('overview');
+      n.setSelectionOnly(true);
+      expect(n.canOverviewOptions, isTrue);
+      n.setOverviewFramingTrip(true);
+      n.setOverviewFaded(true);
+      n.setOverviewFaded(false);
+      n.setOverviewFramingTrip(false);
+      n.setSelectionOnly(false);
+      n.setSelectionOnly(true);
+
+      expect(sent, hasLength(1), reason: 'no request at all');
+      expect(phases.skip(seen), isEmpty,
+          reason: 'the phase never changed: no loading');
+      expect(n.phase, VideoRequestPhase.ready);
+    });
+
+    test("the scope's figures switch with the toggle: clip counts, "
+        'real-time length and skipped', () async {
+      final n = notifier(server(plan: planWith(lengths: {'2.0': 30.0})),
+          selection: selection);
+      await n.loadPlan();
+      n.setSecondsPerDay(2.0);
+      n.setRealTime(true);
+
+      expect(n.legs, 3);
+      expect(n.clipCounts, {10: 1, 30: 2, 60: 3, 90: 3});
+      expect(n.days, 3);
+      expect(n.videoLengthS, 30.0);
+      expect(n.skipped, 0);
+
+      n.setSelectionOnly(true);
+      expect(n.legs, 1);
+      expect(n.clipCounts, {10: 1, 30: 1, 60: 1, 90: 1});
+      expect(n.days, 1);
+      expect(n.videoLengthS, realTimeLength(1, 2.0));
+      expect(n.skipped, 2);
+
+      n.setSelectionOnly(false);
+      expect(n.clipCounts[30], 2);
+      expect(n.videoLengthS, 30.0);
+      expect(n.skipped, 0);
+      expect(sent, hasLength(1));
+    });
+
+    test('a selection with an error: Create and Preview are off while it is '
+        'chosen, and the full trip is still made (D5)', () async {
+      final n = notifier(
+          server(
+              plan: planWith(selectionError: {
+            'code': 'nothing_to_animate',
+            'message': 'Nothing in the selected days can be animated',
+          })),
+          selection: selection);
+      await n.loadPlan();
+      expect(n.selectionError, isNull, reason: 'the full trip is chosen');
+      expect(n.canSubmit, isTrue);
+
+      n.setRealTime(true);
+      n.setSelectionOnly(true);
+      expect(n.selectionError!.code, 'nothing_to_animate');
+      expect(n.selectionError!.message,
+          'Nothing in the selected days can be animated');
+      expect(n.realTime, isFalse, reason: 'the selection has no day');
+      expect(n.canSubmit, isFalse);
+      expect(n.canPreview, isFalse);
+      await n.submit();
+      await n.preview();
+      expect(sent, hasLength(1), reason: 'nothing sent');
+
+      n.setSelectionOnly(false);
+      expect(n.selectionError, isNull);
+      expect(n.canSubmit, isTrue);
+      expect(n.canPreview, isTrue);
+      await n.submit();
+      expect(n.phase, VideoRequestPhase.started);
+      expect(body(sent.last).containsKey('days'), isFalse);
     });
 
     test('a real-time length over the maximum makes nothing', () async {
@@ -1431,48 +1643,79 @@ void main() {
       n.setSecondsPerDay(2.0);
       expect(n.previewOutOfDate, isFalse);
 
-      await n.setSelectionOnly(true);
+      n.setSelectionOnly(true);
       expect(n.previewOutOfDate, isTrue);
-      await n.setSelectionOnly(false);
+      n.setSelectionOnly(false);
       expect(n.previewOutOfDate, isFalse);
     });
 
-    test('switching to the full trip after consenting to a selection asks '
-        'only for the new ids', () async {
+    test('switching to the full trip after consenting to a selection asks, '
+        'at Create, only for the new ids', () async {
       final m = notifier(server(encrypted: true), selection: selection);
-      await m.setSelectionOnly(true);
+      await m.loadPlan();
+      expect(m.phase, VideoRequestPhase.ready, reason: 'no consent at open');
+      m.setSelectionOnly(true);
+      await m.preview();
       expect(m.phase, VideoRequestPhase.consentNeeded);
       expect(m.consentIds, [7]);
       await m.acceptConsent();
       expect(m.phase, VideoRequestPhase.ready);
-      expect((body(sent.last)['decrypted_geometry'] as Map).keys, ['7']);
+      expect(
+          (body(sent.lastWhere(isPreviewCreate))['decrypted_geometry'] as Map)
+              .keys,
+          ['7']);
 
-      await m.setSelectionOnly(false);
+      final before = sent.length;
+      m.setSelectionOnly(false);
+      expect(sent, hasLength(before), reason: 'no plan, no consent asked');
+      expect(m.phase, VideoRequestPhase.ready);
+      await m.submit();
       expect(m.phase, VideoRequestPhase.consentNeeded);
       expect(m.consentIds, [8], reason: '7 is already decrypted');
       await m.acceptConsent();
-      expect(m.phase, VideoRequestPhase.ready);
-      await m.submit();
+      expect(m.phase, VideoRequestPhase.started);
       expect(
-          (body(sent.firstWhere(isCreate))['decrypted_geometry'] as Map).keys,
+          (body(sent.lastWhere(isCreate))['decrypted_geometry'] as Map).keys,
           unorderedEquals(['7', '8']));
+    });
+
+    test("Preview's 409 asks, and the plan is fetched again with the "
+        "consented geometry and the selection's days (D6)", () async {
+      final n = notifier(server(encrypted: true),
+          selection: (days: {'2026-07-03', '2026-07-01'}, activityIds: {7, 8}));
+      await n.loadPlan();
+      n.setSelectionOnly(true);
+      await n.preview();
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      expect(sent.where(isPlan), hasLength(1));
+      await n.acceptConsent();
+      final plans = sent.where(isPlan).toList();
+      expect(plans, hasLength(2));
+      final refetch = body(plans.last);
+      // The selection's scope asked for 7 alone, as this server's rule does.
+      expect((refetch['decrypted_geometry'] as Map).keys, ['7']);
+      expect(refetch['selection_days'], ['2026-07-01', '2026-07-03']);
+      expect(refetch.containsKey('days'), isFalse);
+      expect(sent.indexOf(plans.last),
+          lessThan(sent.indexOf(sent.lastWhere(isPreviewCreate))));
+      expect(n.previewPhase, VideoPreviewPhase.done);
     });
 
     test('a selection request carries no geometry for activities outside '
         'the selected days (review R1-1)', () async {
       final n = notifier(server(encrypted: true), selection: selection);
       await n.loadPlan();
+      await n.preview();
       await n.acceptConsent();
       expect(n.consentedCount, 2);
 
-      await n.setSelectionOnly(true);
+      n.setSelectionOnly(true);
       expect(n.phase, VideoRequestPhase.ready);
       expect(n.consentedCount, 1);
       await n.preview();
       await n.submit();
       for (final r in [
-        sent.lastWhere(isPlan),
-        sent.firstWhere(isPreviewCreate),
+        sent.lastWhere(isPreviewCreate),
         sent.firstWhere(isCreate),
       ]) {
         expect((body(r)['decrypted_geometry'] as Map).keys, ['7'],
@@ -1480,66 +1723,61 @@ void main() {
       }
     });
 
-    test('declining the consent a switch to the full trip asks for goes back '
-        'to the selection, keeping its geometry and preview (review U6R1-2)',
-        () async {
+    test("declining Create's consent for the full trip keeps the scope, the "
+        "selection's geometry and its preview (D7, review U6R1-2)", () async {
       final n = notifier(server(encrypted: true), selection: selection);
-      await n.setSelectionOnly(true);
-      await n.acceptConsent();
+      await n.loadPlan();
+      n.setSelectionOnly(true);
       await n.preview();
+      await n.acceptConsent();
       expect(n.previewBytes, isNotNull);
       final plan = n.plan;
 
-      await n.setSelectionOnly(false);
+      n.setSelectionOnly(false);
+      await n.submit();
       expect(n.phase, VideoRequestPhase.consentNeeded);
       expect(n.consentIds, [8]);
       n.declineConsent();
       expect(n.phase, VideoRequestPhase.ready);
-      expect(n.selectionOnly, isTrue);
+      expect(n.selectionOnly, isFalse, reason: 'the settings are intact');
       expect(n.plan, same(plan));
-      expect(n.consentedCount, 1);
       expect(n.previewBytes, isNotNull);
-      expect(n.previewOutOfDate, isFalse);
+      expect(n.previewOutOfDate, isTrue, reason: 'it was of the selection');
+      expect(sent.where(isCreate), hasLength(1));
 
       // The selection's geometry is still there for the video.
+      n.setSelectionOnly(true);
+      expect(n.consentedCount, 1);
       await n.submit();
-      final create = body(sent.firstWhere(isCreate));
+      final create = body(sent.lastWhere(isCreate));
       expect((create['decrypted_geometry'] as Map).keys, ['7']);
       expect(create['days'], ['2026-07-01']);
+      expect(n.phase, VideoRequestPhase.started);
     });
 
-    test("declining the full trip's consent offers the selection, whose "
-        'consent asks only for its days (review I1-1)', () async {
+    test("declining the full trip's consent, the selection then asks only "
+        'for its days (review I1-1)', () async {
       final n = notifier(server(encrypted: true), selection: selection);
       await n.loadPlan();
+      await n.submit();
       expect(n.consentIds, [7, 8]);
       n.declineConsent();
-      expect(n.phase, VideoRequestPhase.fullTripDeclined);
-      expect(sent, hasLength(1));
+      expect(n.phase, VideoRequestPhase.ready);
 
-      await n.setSelectionOnly(true);
+      n.setSelectionOnly(true);
+      await n.submit();
       expect(n.phase, VideoRequestPhase.consentNeeded);
       expect(n.consentIds, [7]);
       expect(body(sent.last)['days'], ['2026-07-01']);
-      // Declining that too goes back to the scope choice (review U6R1-2).
-      n.declineConsent();
-      expect(n.phase, VideoRequestPhase.fullTripDeclined);
-      expect(n.selectionOnly, isFalse);
-
-      await n.setSelectionOnly(true);
       await n.acceptConsent();
-      expect(n.phase, VideoRequestPhase.ready);
-      await n.submit();
-      final create = body(sent.firstWhere(isCreate));
+      expect(n.phase, VideoRequestPhase.started);
+      final create = body(sent.last);
       expect((create['decrypted_geometry'] as Map).keys, ['7']);
       expect(create['days'], ['2026-07-01']);
-      expect(sent.where((r) => r.method == 'POST' && body(r)['days'] == null),
-          hasLength(1),
-          reason: 'only the first plan was for the full trip');
     });
 
-    test("declining the selection's consent after a full trip this device "
-        "can't decrypt goes back to that error (review I1-1)", () async {
+    test("a full trip this device can't decrypt still lets the selection be "
+        'made (review I1-1)', () async {
       final n = notifier(server(encrypted: true),
           selection: selection,
           fetchTrack: fakeFetch([], {
@@ -1549,27 +1787,65 @@ void main() {
             },
           }));
       await n.loadPlan();
+      await n.submit();
       await n.acceptConsent();
       expect(n.phase, VideoRequestPhase.error);
-      final message = n.errorMessage;
-
-      await n.setSelectionOnly(true);
-      expect(n.consentIds, [7]);
-      n.declineConsent();
-      expect(n.phase, VideoRequestPhase.error);
-      expect(n.errorMessage, message);
-      expect(n.selectionOnly, isFalse);
       expect(sent.where((r) => body(r).containsKey('decrypted_geometry')),
           isEmpty);
+
+      n.setSelectionOnly(true);
+      await n.loadPlan();
+      expect(n.selectionOnly, isTrue);
+      await n.submit();
+      expect(n.consentIds, [7]);
+      await n.acceptConsent();
+      expect(n.phase, VideoRequestPhase.started);
+      expect((body(sent.last)['decrypted_geometry'] as Map).keys, ['7']);
     });
 
-    test("without a selection, declining the full trip's consent still ends "
-        'the request (review I1-1)', () async {
-      final n = notifier(server(encrypted: true));
+    test('faded turned on after a selection-only consent: Create asks only '
+        'for the remaining tracks', () async {
+      // The overview group's server knows faded; here the scope rule is
+      // enough: faded makes the create's scope the whole trip.
+      final n = notifier((req) async {
+        if (req.method == 'POST' &&
+            !isPlan(req) &&
+            body(req)['overview_context'] == 'faded') {
+          final have =
+              ((body(req)['decrypted_geometry'] as Map?) ?? const {}).keys;
+          if (!have.contains('8')) {
+            return _json(409, {
+              'detail': {
+                ...(consent409['detail'] as Map),
+                'consent_required': [
+                  for (final id in [7, 8])
+                    if (!have.contains('$id')) id,
+                ],
+              }
+            });
+          }
+        }
+        return server(
+            encrypted: true,
+            plan: {...planWith(), 'overview_options': true})(req);
+      }, selection: selection);
       await n.loadPlan();
-      n.declineConsent();
-      expect(n.phase, VideoRequestPhase.declined);
-      expect(sent, hasLength(1));
+      n.setCamera('overview');
+      n.setSelectionOnly(true);
+      await n.preview();
+      expect(n.consentIds, [7]);
+      await n.acceptConsent();
+
+      n.setOverviewFaded(true);
+      await n.submit();
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      expect(n.consentIds, [8]);
+      await n.acceptConsent();
+      expect(n.phase, VideoRequestPhase.started);
+      final create = body(sent.last);
+      expect(create['overview_context'], 'faded');
+      expect((create['decrypted_geometry'] as Map).keys,
+          unorderedEquals(['7', '8']));
     });
 
     group('an older server, whose plan has no days or real_time_lengths '
@@ -1587,7 +1863,7 @@ void main() {
         expect(n.lengthS, 60);
         n.setRealTime(true);
         expect(n.realTime, isFalse);
-        await n.setSelectionOnly(true);
+        n.setSelectionOnly(true);
         expect(n.selectionOnly, isFalse);
         expect(sent.where(isPlan), hasLength(1));
 
@@ -1610,7 +1886,7 @@ void main() {
         await n.loadPlan();
         n.setLength(10);
         n.setRealTime(true);
-        await n.setSelectionOnly(true);
+        n.setSelectionOnly(true);
         expect((n.lengthS, n.realTime, n.selectionOnly), (10, true, true));
 
         p = planJson(olderServer: true);
@@ -1618,6 +1894,45 @@ void main() {
         expect(n.lengthS, 30);
         expect(n.realTime, isFalse);
         expect(n.selectionOnly, isFalse);
+      });
+    });
+
+    group('a server without both_scopes (VIDEO_PLAN_ONCE_PLAN D8)', () {
+      /// A server with the length options that plans one scope only.
+      Map<String, dynamic> oneScope() =>
+          {...planWith()..remove('both_scopes'), 'selection': null};
+
+      test('offers no Selection only, and no request carries days', () async {
+        final n = notifier(server(plan: oneScope()), selection: selection);
+        await n.loadPlan();
+        expect(n.plan!.bothScopes, isFalse);
+        expect(n.plan!.lengthOptions, isTrue);
+        expect(n.canSelectOnly, isFalse);
+        n.setSelectionOnly(true);
+        expect(n.selectionOnly, isFalse);
+        expect(sent.where(isPlan), hasLength(1));
+        // Real-time and 10 s still work: only the scope is off.
+        expect(n.canRealTime, isTrue);
+
+        await n.preview();
+        await n.submit();
+        expect(n.phase, VideoRequestPhase.started);
+        for (final r in sent.where((r) => r.method == 'POST')) {
+          expect(body(r).containsKey('days'), isFalse, reason: '${r.url}');
+        }
+      });
+
+      test('a plan without it turns Selection only off', () async {
+        var p = planWith();
+        final n = notifier((req) async => _json(200, p), selection: selection);
+        await n.loadPlan();
+        n.setSelectionOnly(true);
+        expect(n.selectionOnly, isTrue);
+
+        p = oneScope();
+        await n.loadPlan();
+        expect(n.selectionOnly, isFalse);
+        expect(n.canSelectOnly, isFalse);
       });
     });
   });
@@ -1645,20 +1960,25 @@ void main() {
     const selection = (days: {'2026-07-01'}, activityIds: {7});
     const optionKeys = ['overview_framing', 'overview_context', 'trip_bounds'];
 
-    /// A current server's plan; [older] leaves out `overview_options`.
-    Map<String, dynamic> plan({bool older = false}) =>
-        {...planJson(), if (!older) 'overview_options': true};
+    /// A current server's plan, with the selection's figures; [older] leaves
+    /// out `overview_options`.
+    Map<String, dynamic> plan({bool older = false}) => {
+          ...planJson(),
+          'selection': {...planJson(), 'error': null},
+          if (!older) 'overview_options': true,
+        };
 
     /// Serves [plan]; previews done at once. When [encrypted], 7 and 8 are
-    /// encrypted and a POST is checked as the server's `_consent` does: the
-    /// scope is the whole trip without days or with the faded trip, else the
-    /// selection (7); the whole-trip framing, not faded, needs `trip_bounds`
-    /// for 8 (`bounds_required`).
+    /// encrypted and a create or preview is checked as the server's
+    /// `_consent` does: the scope is the whole trip without days or with the
+    /// faded trip, else the selection (7); the whole-trip framing, not
+    /// faded, needs `trip_bounds` for 8 (`bounds_required`). The plan never
+    /// asks (VIDEO_PLAN_ONCE_PLAN D3).
     Future<http.Response> Function(http.Request) server(
             {bool encrypted = false, bool older = false}) =>
         (req) async {
           final path = req.url.path;
-          if (req.method == 'POST' && encrypted) {
+          if (req.method == 'POST' && encrypted && !isPlan(req)) {
             final b = body(req);
             final faded = b['overview_context'] == 'faded';
             final scope = b['days'] == null || faded ? ['7', '8'] : ['7'];
@@ -1727,14 +2047,27 @@ void main() {
       return n;
     }
 
-    /// Overview on the selection, with its consent accepted if asked.
+    /// Overview on the selection, once the plan is loaded; nothing is asked
+    /// (VIDEO_PLAN_ONCE_PLAN D3).
     Future<VideoRequestNotifier> onSelection(
         Future<http.Response> Function(http.Request) handler) async {
       final n = notifier(handler);
+      await n.loadPlan();
       n.setCamera('overview');
-      await n.setSelectionOnly(true);
-      if (n.phase == VideoRequestPhase.consentNeeded) await n.acceptConsent();
+      n.setSelectionOnly(true);
       expect(n.phase, VideoRequestPhase.ready);
+      return n;
+    }
+
+    /// Overview on the selection, with the selection's track (7) consented
+    /// through a preview.
+    Future<VideoRequestNotifier> consentedSelection() async {
+      final n = await onSelection(server(encrypted: true));
+      await n.preview();
+      expect(n.consentIds, [7]);
+      await n.acceptConsent();
+      expect(n.phase, VideoRequestPhase.ready);
+      expect(prompts(), 1);
       return n;
     }
 
@@ -1742,10 +2075,10 @@ void main() {
         'server that takes them', () async {
       final n = await onSelection(server());
       expect(n.canOverviewOptions, isTrue);
-      await n.setOverviewFramingTrip(true);
-      await n.setOverviewFaded(true);
-      expect(body(sent.last)['overview_framing'], 'trip');
-      expect(body(sent.last)['overview_context'], 'faded');
+      final before = sent.length;
+      n.setOverviewFramingTrip(true);
+      n.setOverviewFaded(true);
+      expect(sent, hasLength(before), reason: 'local toggles (D2)');
       await n.preview();
       expect(body(sent.firstWhere(isPreviewCreate))['overview_framing'],
           'trip');
@@ -1764,11 +2097,10 @@ void main() {
 
       // The full trip: not sent either.
       final m = await onSelection(server());
-      await m.setOverviewFaded(true);
-      await m.setSelectionOnly(false);
+      m.setOverviewFaded(true);
+      m.setSelectionOnly(false);
       expect(m.canOverviewOptions, isFalse);
       expect(m.overviewFaded, isTrue);
-      expect(body(sent.last).containsKey('overview_context'), isFalse);
       await m.submit();
       for (final k in optionKeys) {
         expect(body(sent.firstWhere(isCreate)).containsKey(k), isFalse,
@@ -1792,8 +2124,8 @@ void main() {
       final n = await onSelection(server(older: true));
       expect(n.canOverviewOptions, isFalse);
       final plans = sent.where(isPlan).length;
-      await n.setOverviewFramingTrip(true);
-      await n.setOverviewFaded(true);
+      n.setOverviewFramingTrip(true);
+      n.setOverviewFaded(true);
       expect(sent.where(isPlan), hasLength(plans), reason: 'no new plan');
       await n.preview();
       await n.submit();
@@ -1808,19 +2140,22 @@ void main() {
         "selection's", () async {
       final n = notifier(server(encrypted: true));
       await n.loadPlan();
+      await n.preview();
       await n.acceptConsent();
-      expect(geometryOf(sent.last), {'7', '8'});
+      expect(geometryOf(sent.lastWhere(isPreviewCreate)), {'7', '8'});
       n.setCamera('overview');
-      await n.setSelectionOnly(true);
-      expect(geometryOf(sent.last), {'7'});
+      n.setSelectionOnly(true);
+      await n.preview();
+      expect(geometryOf(sent.lastWhere(isPreviewCreate)), {'7'});
 
-      await n.setOverviewFaded(true);
+      final before = sent.length;
+      n.setOverviewFaded(true);
+      expect(sent, hasLength(before));
       expect(n.phase, VideoRequestPhase.ready);
-      expect(geometryOf(sent.last), {'7', '8'});
       expect(n.consentedCount, 2);
       await n.preview();
       await n.submit();
-      expect(geometryOf(sent.firstWhere(isPreviewCreate)), {'7', '8'});
+      expect(geometryOf(sent.lastWhere(isPreviewCreate)), {'7', '8'});
       expect(geometryOf(sent.firstWhere(isCreate)), {'7', '8'});
       expect(prompts(), 1, reason: 'the full trip was consented already');
     });
@@ -1828,29 +2163,33 @@ void main() {
     test('a 409 with bounds_required asks one consent, then sends the box '
         'and no track outside the selection', () async {
       final n = await onSelection(server(encrypted: true));
-      expect(prompts(), 1, reason: "the selection's own track, 7");
-      expect(fetched, isEmpty);
+      expect(prompts(), 0, reason: 'nothing asked at open (D3)');
+      final before = sent.length;
+      n.setOverviewFramingTrip(true);
+      expect(sent, hasLength(before));
 
-      await n.setOverviewFramingTrip(true);
+      await n.preview();
       expect(n.phase, VideoRequestPhase.consentNeeded);
-      expect(n.consentIds, isEmpty);
+      expect(n.consentIds, [7]);
       expect(n.boundsIds, [8]);
       expect(n.boundsToAsk, [8]);
-      expect(n.consentDecryptCount, 1);
+      expect(n.consentDecryptCount, 2);
       await n.acceptConsent();
       expect(n.phase, VideoRequestPhase.ready);
-      expect(prompts(), 2);
+      expect(prompts(), 1);
       expect(fetched, [8], reason: '8 is decrypted, for the box');
       expect(n.sendsTripBounds, isTrue);
       expect(n.consentedCount, 1);
+      expect(body(sent.lastWhere(isPlan)).containsKey('trip_bounds'), isFalse,
+          reason: 'never sent to the plan (D2)');
+      expect(geometryOf(sent.lastWhere(isPlan)), {'7'},
+          reason: 'the box-only line never joins the tracks');
 
       final seen = phases.length;
-      await n.preview();
       await n.submit();
       expect(phases.skip(seen), isNot(contains(VideoRequestPhase.consentNeeded)));
       for (final r in [
-        sent.lastWhere(isPlan),
-        sent.firstWhere(isPreviewCreate),
+        sent.lastWhere(isPreviewCreate),
         sent.firstWhere(isCreate),
       ]) {
         expect(geometryOf(r), {'7'}, reason: '${r.url}');
@@ -1868,84 +2207,127 @@ void main() {
         () async {
       final n = notifier(server(encrypted: true));
       await n.loadPlan();
+      await n.preview();
       await n.acceptConsent();
       expect(fetched, [8]);
       n.setCamera('overview');
-      await n.setSelectionOnly(true);
+      n.setSelectionOnly(true);
+      n.setOverviewFramingTrip(true);
       expect(prompts(), 1);
 
-      // The 409 for the box is answered from the consented track: the step
-      // ends ready, so the dialog asks nothing.
-      await n.setOverviewFramingTrip(true);
-      expect(n.phase, VideoRequestPhase.ready);
+      // The 409 for the box is answered from the consented track: the
+      // create goes ahead, so the dialog asks nothing.
+      await n.submit();
+      expect(n.phase, VideoRequestPhase.started);
+      expect(prompts(), 2, reason: 'the 409 passed through consentNeeded');
       expect(fetched, [8], reason: 'nothing decrypted again');
-      final last = body(sent.last);
-      expect(last['trip_bounds'], isNotNull);
+      final create = body(sent.last);
+      expect(sent.last.url.path, '/api/projects/Trip/video');
+      expect(create['trip_bounds'], isNotNull);
       expect(geometryOf(sent.last), {'7'},
           reason: 'not faded: only the selection is sent as tracks');
-      await n.submit();
-      expect(body(sent.firstWhere(isCreate))['trip_bounds'], isNotNull);
-      expect(n.phase, VideoRequestPhase.started);
     });
 
     test('after a box-only consent, faded or the full trip sends no track '
         'outside the selection and asks consent for the tracks (review R1-1)',
         () async {
       final n = await onSelection(server(encrypted: true));
-      await n.setOverviewFramingTrip(true);
+      n.setOverviewFramingTrip(true);
+      await n.preview();
       await n.acceptConsent();
       expect(n.phase, VideoRequestPhase.ready);
 
-      await n.setOverviewFaded(true);
+      n.setOverviewFaded(true);
+      await n.submit();
       expect(geometryOf(sent.last), {'7'},
           reason: "8's line was decrypted for the box only");
       expect(n.phase, VideoRequestPhase.consentNeeded);
       expect(n.consentIds, [8]);
       expect(n.boundsToAsk, isEmpty);
       n.declineConsent();
-      expect(n.overviewFaded, isFalse);
+      expect(n.overviewFaded, isTrue, reason: 'the settings stay (D7)');
       expect(n.phase, VideoRequestPhase.ready);
 
-      await n.setSelectionOnly(false);
+      n.setSelectionOnly(false);
+      await n.submit();
       expect(geometryOf(sent.last), {'7'});
       expect(n.phase, VideoRequestPhase.consentNeeded);
       expect(n.consentIds, [8]);
       n.declineConsent();
-      expect(n.selectionOnly, isTrue);
+      expect(n.selectionOnly, isFalse);
+      expect(n.phase, VideoRequestPhase.ready);
 
       for (final r in sent.where((r) => r.method == 'POST')) {
         expect(geometryOf(r).contains('8'), isFalse, reason: '${r.url}');
       }
     });
 
-    test('declining the consent a change asks for puts the change back',
-        () async {
-      final n = await onSelection(server(encrypted: true));
+    test("declining Create's consent keeps the change, the plan and the "
+        'preview, and sends no box (D7)', () async {
+      final n = await consentedSelection();
       final before = n.plan;
-      await n.preview();
       expect(n.previewOutOfDate, isFalse);
 
-      await n.setOverviewFramingTrip(true);
+      n.setOverviewFramingTrip(true);
+      expect(n.previewOutOfDate, isTrue);
+      await n.submit();
       expect(n.phase, VideoRequestPhase.consentNeeded);
+      expect(n.boundsToAsk, [8]);
       n.declineConsent();
-      expect(n.overviewFramingTrip, isFalse);
+      expect(n.overviewFramingTrip, isTrue);
       expect(n.phase, VideoRequestPhase.ready);
       expect(n.plan, same(before));
-      expect(n.previewOutOfDate, isFalse);
+      expect(n.previewBytes, isNotNull);
+      expect(n.consentedCount, 1);
+      expect(
+          sent.where((r) =>
+              r.method == 'POST' && body(r).containsKey('trip_bounds')),
+          isEmpty);
+      expect(fetched, isEmpty);
+    });
 
-      await n.setOverviewFaded(true);
-      expect(n.phase, VideoRequestPhase.consentNeeded);
-      expect(n.consentIds, [8]);
-      n.declineConsent();
-      expect(n.overviewFaded, isFalse);
-      expect(n.phase, VideoRequestPhase.ready);
-
+    test('faded after a selection-only consent: Create asks only for the '
+        'remaining tracks', () async {
+      final n = await consentedSelection();
+      n.setOverviewFaded(true);
       await n.submit();
-      final create = body(sent.firstWhere(isCreate));
-      for (final k in optionKeys) {
-        expect(create.containsKey(k), isFalse, reason: k);
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      expect(n.consentIds, [8], reason: '7 is consented already');
+      await n.acceptConsent();
+      expect(n.phase, VideoRequestPhase.started);
+      expect(geometryOf(sent.last), {'7', '8'});
+      expect(body(sent.last)['overview_context'], 'faded');
+    });
+
+    test('no plan carries overview_framing, overview_context or trip_bounds, '
+        "before or after a preview's consent (D2)", () async {
+      final n = await onSelection(server(encrypted: true));
+      n.setOverviewFramingTrip(true);
+      n.setOverviewFaded(true);
+      await n.loadPlan();
+      await n.preview();
+      expect(n.phase, VideoRequestPhase.consentNeeded);
+      await n.acceptConsent();
+      // Not faded: the box goes with the preview, made from the consented
+      // track without asking, and still not with the plan.
+      n.setOverviewFaded(false);
+      await n.preview();
+      expect(n.phase, VideoRequestPhase.ready);
+      expect(n.sendsTripBounds, isTrue);
+      await n.loadPlan();
+
+      final plans = sent.where(isPlan).toList();
+      expect(plans.length, greaterThanOrEqualTo(4));
+      expect(plans.where((r) => body(r).containsKey('decrypted_geometry')),
+          isNotEmpty);
+      for (final r in plans) {
+        for (final k in optionKeys) {
+          expect(body(r).containsKey(k), isFalse, reason: k);
+        }
+        expect(body(r).containsKey('days'), isFalse);
+        expect(body(r)['selection_days'], ['2026-07-01']);
       }
-      expect(geometryOf(sent.firstWhere(isCreate)), {'7'});
+      expect(body(sent.lastWhere(isPreviewCreate))['trip_bounds'], isNotNull);
     });
 
     test('the preview goes out of date on each option', () async {
@@ -1953,16 +2335,16 @@ void main() {
       await n.preview();
       expect(n.previewOutOfDate, isFalse);
 
-      await n.setOverviewFramingTrip(true);
+      n.setOverviewFramingTrip(true);
       expect(n.previewOutOfDate, isTrue);
-      await n.setOverviewFramingTrip(false);
+      n.setOverviewFramingTrip(false);
       expect(n.previewOutOfDate, isFalse);
 
-      await n.setOverviewFaded(true);
+      n.setOverviewFaded(true);
       expect(n.previewOutOfDate, isTrue);
       await n.preview();
       expect(n.previewOutOfDate, isFalse);
-      await n.setOverviewFaded(false);
+      n.setOverviewFaded(false);
       expect(n.previewOutOfDate, isTrue);
     });
   });

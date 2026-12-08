@@ -361,14 +361,18 @@ def test_plan_reports_unavailable_without_ffmpeg(env, monkeypatch):
 # ── consent (D2) ─────────────────────────────────────────────────────────────
 
 def test_an_encrypted_only_trip_gets_409_consent_not_422(env):
-    for url in (f"/api/projects/{_trip_id('Secret')}/video", f"/api/projects/{_trip_id('Secret')}/video/plan"):
-        r = env.client.post(url, json={"length_s": 30})
+    for url in URLS[1:]:
+        r = env.client.post(url.format(_trip_id("Secret")), json={"length_s": 30})
         assert r.status_code == 409, r.text
         detail = r.json()["detail"]
         assert detail["code"] == "consent_required"
         # The trackless activity with encrypted endpoints is listed too (R3-2).
         assert detail["consent_required"] == [201, 202]
     assert _jobs(env) == []
+    # The plan never asks (VIDEO_PLAN_ONCE_PLAN D3): pending, not 409 nor 422.
+    r = env.client.post(f"/api/projects/{_trip_id('Secret')}/video/plan", json={"length_s": 30})
+    assert r.status_code == 200, r.text
+    assert r.json()["legs"] == 0 and r.json()["days"] == 1
 
 
 def test_consent_geometry_is_accepted_and_drawn(env, monkeypatch):
@@ -827,8 +831,9 @@ def test_no_video_left_is_402_before_any_consent_or_geometry(env, monkeypatch):
 
 def test_the_409_body_carries_quota_and_availability(env, monkeypatch):
     _free_plan_enforced(monkeypatch)
-    for url in (f"/api/projects/{_trip_id('Secret')}/video", f"/api/projects/{_trip_id('Secret')}/video/plan"):
-        r = env.client.post(url, json={"length_s": 30})
+    # The plan no longer answers 409 (VIDEO_PLAN_ONCE_PLAN D3); the preview does.
+    for url in URLS[1:]:
+        r = env.client.post(url.format(_trip_id("Secret")), json={"length_s": 30})
         assert r.status_code == 409, r.text
         detail = r.json()["detail"]
         assert detail["quota"] == {"limit": 1, "used": 0, "remaining": 1}
@@ -1117,7 +1122,8 @@ def _secret_week(env):
 
 def test_a_selection_asks_consent_only_for_its_encrypted_activities(env):
     _secret_week(env)
-    for url in URLS:
+    # The plan asks nothing (VIDEO_PLAN_ONCE_PLAN D3): see the plan tests below.
+    for url in URLS[1:]:
         r = env.client.post(url.format(_trip_id("SecretWeek")), json={"length_s": 30})
         assert r.status_code == 409, r.text
         assert r.json()["detail"]["consent_required"] == [501, 502]
@@ -1239,7 +1245,12 @@ def test_whole_trip_framing_of_an_encrypted_trip_asks_for_bounds_not_tracks(env,
     body = {**OVERVIEW, "days": ["2026-06-11", "2026-06-12"], "overview_framing": "trip"}
     track = {"decrypted_geometry": {"502": SECRET_TRACK}}
     with caplog.at_level(logging.DEBUG):
-        for url in URLS:
+        # The plan asks for neither (VIDEO_PLAN_ONCE_PLAN D3).
+        for extra in ({}, track, {"trip_bounds": BOUNDS}, {**track, "trip_bounds": BOUNDS}):
+            r = env.client.post(URLS[0].format(_trip_id("SecretWeek")), json={**body, **extra})
+            assert r.status_code == 200, r.text
+            assert not _bounds_leaks(r.text)
+        for url in URLS[1:]:
             r = env.client.post(url.format(_trip_id("SecretWeek")), json=body)
             assert r.status_code == 409, r.text
             detail = r.json()["detail"]
@@ -1302,7 +1313,8 @@ def test_the_faded_trip_asks_consent_for_the_whole_trip_and_keeps_its_lines(env)
     other lines are dropped (D9)."""
     _secret_week(env)
     body = {**OVERVIEW, "days": ["2026-06-12"], "overview_context": "faded"}
-    for url in URLS:
+    # The plan asks nothing (VIDEO_PLAN_ONCE_PLAN D3): see the plan tests.
+    for url in URLS[1:]:
         for framing in ("selection", "trip"):
             r = env.client.post(url.format(_trip_id("SecretWeek")),
                                 json={**body, "overview_framing": framing})
@@ -1399,3 +1411,226 @@ def test_the_worker_frames_and_fades_what_the_api_built(env, monkeypatch, extra,
     widened = worker_tl.frame_box[2] >= east and worker_tl.frame_box[3] >= south
     assert widened == expect_bounds
     assert bool(worker_tl.context) != expect_bounds                    # 501, faded
+
+
+# ── one plan for both scopes, no consent (docs/plans/VIDEO_PLAN_ONCE_PLAN.md) ──
+
+SCOPE_FIGURES = ("legs", "clip_counts", "days", "real_time_lengths", "skipped")
+
+
+def _plan(env, trip, **body):
+    r = env.client.post(URLS[0].format(_trip_id(trip)), json={"length_s": 30, **body})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _figures(plan):
+    return {k: plan[k] for k in SCOPE_FIGURES}
+
+
+def _top(plan):
+    return {k: v for k, v in plan.items() if k != "selection"}
+
+
+def _pending(days):
+    return {"legs": 0, "clip_counts": {"10": 0, "30": 0, "60": 0, "90": 0}, "days": days,
+            "real_time_lengths": video_api.real_time_lengths(days), "skipped": []}
+
+
+def test_a_plan_with_selection_days_answers_both_scopes(env):
+    """The top level is the full trip's plan, the selection today's plan
+    with days (D1)."""
+    _days_trip(env, "Week", [(401, "2026-06-10", False), (402, "2026-06-11", False),
+                             (403, "2026-06-14", False)])
+    full = _plan(env, "Week")
+    assert full["both_scopes"] is True and full["selection"] is None
+    both = _plan(env, "Week", selection_days=["2026-06-14", "2026-06-10", "2026-06-14"])
+    assert _top(both) == _top(full)
+    some = _plan(env, "Week", days=["2026-06-10", "2026-06-14"])
+    assert some["selection"] is None
+    assert both["selection"] == {**_figures(some), "error": None}
+    assert both["selection"]["legs"] == 2 and both["selection"]["days"] == 2
+
+
+def test_an_encrypted_trip_without_geometry_is_pending_never_409(env):
+    """Makeable, no geometry: 200 with a pending full trip and selection,
+    and a day count from plaintext dates (D3, D4)."""
+    _secret_week(env)
+    plan = _plan(env, "SecretWeek", selection_days=["2026-06-11"])
+    assert plan["available"] is True and plan["quota"]["remaining"] is None
+    assert _figures(plan) == _pending(3)                    # 10 … 12 June
+    assert plan["clips"] == [] and plan["consent_required"] == []
+    assert plan["selection"] == {**_pending(1), "error": None}
+    assert not (paths._DATA_DIR / "users").exists()
+
+
+@pytest.mark.parametrize("spec", [
+    # Encrypted activities on both sides of the plaintext ones: they widen the axis.
+    [(601, "2026-06-05", True), (602, "2026-06-10", False), (603, "2026-06-20", True)],
+    # Only encrypted activities.
+    [(601, "2026-06-05", True), (603, "2026-06-08", True)],
+    # A plaintext one alone in the middle, an encrypted one first.
+    [(601, "2026-06-01", True), (602, "2026-06-03", False)],
+])
+def test_the_pending_day_count_is_the_count_after_consent(env, spec):
+    _days_trip(env, "Mixed", spec)
+    secret = [aid for aid, _, encrypted in spec if encrypted]
+    lines = [SECRET_TRACK, SECRET_ENDPOINTS]
+    geometry = {str(aid): lines[n % 2] for n, aid in enumerate(secret)}
+
+    pending = _plan(env, "Mixed")
+    assert pending["legs"] == 0
+    full = _plan(env, "Mixed", decrypted_geometry=geometry)
+    assert full["legs"] == len(spec)
+    assert pending["days"] == full["days"] > 1
+    assert pending["real_time_lengths"] == full["real_time_lengths"]
+    # One line of two: still pending, still the same count.
+    partial = _plan(env, "Mixed", decrypted_geometry={str(secret[0]): SECRET_TRACK})
+    if len(secret) > 1:
+        assert partial["legs"] == 0 and partial["days"] == full["days"]
+
+
+def test_trip_day_count_counts_the_waiting_activities_by_their_dates(env):
+    """A waiting activity counts by its plaintext date, as its leg will once
+    it has a line (D4)."""
+    from src.video.options import trip_day_count
+    _days_trip(env, "Mixed", [(601, "2026-06-05", True), (602, "2026-06-09", False)])
+    project = _load_trip(env, "Mixed")
+    assert trip_day_count(project, {}, [601]) == 5
+    assert trip_day_count(project, {601: SECRET_TRACK}, []) == 5
+    assert trip_day_count(project, {}, []) == 1         # the plaintext one alone
+    assert trip_day_count(_load_trip(env, "Empty"), {}, []) == 0
+
+
+def test_geometry_for_the_selection_only_plans_it_and_leaves_the_trip_pending(env):
+    _secret_week(env)
+    body = {"decrypted_geometry": {"501": SECRET_TRACK}}
+    plan = _plan(env, "SecretWeek", selection_days=["2026-06-10", "2026-06-12"], **body)
+    assert _figures(plan) == _pending(3) and plan["clips"] == []
+    selection = plan["selection"]
+    assert selection["legs"] == 2 and selection["days"] == 2 and selection["error"] is None
+    assert selection["clip_counts"]["30"] >= 1
+    today = _plan(env, "SecretWeek", days=["2026-06-10", "2026-06-12"], **body)
+    assert selection == {**_figures(today), "error": None}
+
+
+def test_a_selection_that_cannot_be_made_is_an_error_beside_the_full_trip(env):
+    """Nothing to animate, or days outside the trip: the selection says
+    why, with today's messages, and the full trip's figures are intact (D5)."""
+    _days_trip(env, "Gap", [(401, "2026-06-10", False), (402, "2026-06-14", False)])
+    full = _plan(env, "Gap")
+    assert full["legs"] == 2
+
+    plan = _plan(env, "Gap", selection_days=["2026-06-12"])
+    assert _top(plan) == _top(full)
+    assert plan["selection"] == {**_pending(0), "error": {
+        "code": "nothing_to_animate",
+        "message": "Nothing in the selected days can be animated", "days": None}}
+
+    plan = _plan(env, "Gap", selection_days=["2026-06-15", "2026-06-08", "2026-06-10"])
+    assert _top(plan) == _top(full)
+    assert plan["selection"] == {**_pending(0), "error": {
+        "code": "days_outside_trip", "message": "Some selected days are not in this trip.",
+        "days": ["2026-06-08", "2026-06-15"]}}
+
+
+def test_a_pending_selection_outside_the_trip_is_reported_from_dates_alone(env):
+    _secret_week(env)
+    plan = _plan(env, "SecretWeek", selection_days=["2026-06-01", "2026-06-10"])
+    assert _figures(plan) == _pending(3)
+    assert plan["selection"]["error"]["code"] == "days_outside_trip"
+    assert plan["selection"]["error"]["days"] == ["2026-06-01"]
+    assert plan["selection"]["legs"] == 0 and plan["selection"]["days"] == 0
+
+
+def test_the_full_trips_errors_stay_422_with_selection_days(env):
+    r = env.client.post(URLS[0].format(_trip_id("Empty")),
+                        json={"length_s": 30, "selection_days": ["2026-06-10"]})
+    assert r.status_code == 422 and "Nothing in this trip can be animated" in r.text
+
+
+def test_selection_days_with_days_is_422_and_days_alone_is_todays_plan(env):
+    _days_trip(env, "Week", [(401, "2026-06-10", False), (402, "2026-06-11", False),
+                             (403, "2026-06-14", False)])
+    geometry = {"201": SECRET_TRACK, "202": SECRET_ENDPOINTS}
+    r = env.client.post(URLS[0].format(_trip_id("Week")), json={
+        "length_s": 30, "days": ["2026-06-10"], "selection_days": ["2026-06-11"]})
+    assert r.status_code == 422 and "selection_days" in r.text
+    r = env.client.post(URLS[0].format(_trip_id("Secret")), json={
+        "length_s": 30, "days": ["2026-06-10"], "selection_days": ["2026-06-10"],
+        "decrypted_geometry": geometry})
+    assert r.status_code == 422 and SECRET_TRACK not in r.text
+
+    # An older client's days: the top level is those days, as before.
+    plan = _plan(env, "Week", days=["2026-06-11"])
+    assert plan["legs"] == 1 and plan["days"] == 1 and plan["selection"] is None
+    assert [c["date"] for c in plan["clips"]] == ["2026-06-11"]
+
+
+@pytest.mark.parametrize("days", [[], _iso_days(1001), ["2026-6-10"], "2026-06-10"])
+def test_bad_selection_days_are_422(env, days):
+    r = env.client.post(URLS[0].format(_trip_id("Trip")),
+                        json={"length_s": 30, "selection_days": days})
+    assert r.status_code == 422, r.text
+
+
+def test_selection_days_geometry_is_still_checked_in_full(env):
+    """A line outside both scopes is checked as before (D3 asks nothing,
+    refuses the same)."""
+    _secret_week(env)
+    for geometry in ({"501": SECRET_TRACK, "502": "not a polyline"},
+                     {"501": SECRET_TRACK, "503": SECRET_TRACK}):
+        r = env.client.post(URLS[0].format(_trip_id("SecretWeek")), json={
+            "length_s": 30, "selection_days": ["2026-06-10"], "decrypted_geometry": geometry})
+        assert r.status_code == 422, r.text
+        assert SECRET_TRACK not in r.text
+    assert not (paths._DATA_DIR / "users").exists()
+
+
+@pytest.mark.parametrize("extra, legs", [
+    ({"overview_framing": "trip"}, 0),                                       # no track
+    ({"overview_framing": "trip", "decrypted_geometry": {"502": SECRET_TRACK}}, 2),  # no box
+    ({"overview_framing": "trip", "trip_bounds": BOUNDS}, 0),
+    ({"overview_context": "faded"}, 0),
+    ({"overview_context": "faded", "decrypted_geometry": {"502": SECRET_TRACK}}, 2),
+])
+def test_an_older_clients_overview_plan_is_200_never_409(env, extra, legs):
+    """Days and overview options, with missing bounds or tracks: the figures
+    of those days, pending while one of their tracks is missing (D2, D3)."""
+    _secret_week(env)
+    plan = _plan(env, "SecretWeek", **OVERVIEW, days=["2026-06-11", "2026-06-12"], **extra)
+    assert plan["legs"] == legs and plan["days"] == 2
+    assert plan["consent_required"] == [] and not _bounds_leaks(json.dumps(plan))
+
+
+@pytest.mark.parametrize("extra", [
+    {"overview_framing": "trip"}, {"overview_context": "faded"},
+    {"overview_framing": "trip", "overview_context": "faded"}])
+def test_overview_options_beside_selection_days_are_422(env, extra):
+    _secret_week(env)
+    r = env.client.post(URLS[0].format(_trip_id("SecretWeek")), json={
+        **OVERVIEW, "selection_days": ["2026-06-12"], **extra})
+    assert r.status_code == 422, r.text
+
+
+def test_create_and_preview_still_ask_consent_where_they_did(env):
+    """Every 409 of POST /video and POST /video/preview is unchanged (D3):
+    the whole trip, a selection, its whole-trip framing and the faded trip."""
+    _secret_week(env)
+    cases = [
+        ({"length_s": 30}, [501, 502], []),
+        ({"length_s": 30, "days": ["2026-06-11"]}, [502], []),
+        ({**OVERVIEW, "days": ["2026-06-11"], "overview_framing": "trip",
+          "decrypted_geometry": {"502": SECRET_TRACK}}, [], [501]),
+        ({**OVERVIEW, "days": ["2026-06-12"], "overview_context": "faded"}, [501, 502], []),
+    ]
+    for url in URLS[1:]:
+        for body, tracks, boxes in cases:
+            r = env.client.post(url.format(_trip_id("SecretWeek")), json=body)
+            assert r.status_code == 409, (url, body, r.text)
+            detail = r.json()["detail"]
+            assert detail["consent_required"] == tracks and detail["bounds_required"] == boxes
+            # The plan with the same body asks nothing.
+            assert env.client.post(URLS[0].format(_trip_id("SecretWeek")),
+                                   json=body).status_code == 200
+    assert _jobs(env) == [] and env.enqueued == []

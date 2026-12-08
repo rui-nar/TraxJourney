@@ -24,6 +24,7 @@ import '../api/client.dart';
 import '../api/video_api.dart';
 import '../core/design_tokens.dart' show kShadow2;
 import '../core/project_ref.dart';
+import '../core/store_review.dart';
 import 'download_stub.dart' if (dart.library.js_interop) 'download_web.dart';
 
 enum VideoCardState { hidden, rendering, done, failed, expired }
@@ -186,21 +187,25 @@ class VideoStatusNotifier extends ChangeNotifier {
     final ref = _ref;
     final jobId = _jobId;
     if (ref == null || jobId == null || state != VideoCardState.done) return;
+    var downloaded = false;
     downloading = true;
     downloadError = null;
     notifyListeners();
     try {
       final res = await downloadVideoJob(ref: ref, jobId: jobId, client: client);
       _save(res.bodyBytes, '${ref.name}.mp4');
+      downloaded = true;
     } catch (_) {
       downloadError = 'Download failed — use the link in your email.';
     } finally {
       downloading = false;
       notifyListeners();
     }
+    if (downloaded) unawaited(storeReview.maybeAsk());
   }
 
   Future<void> dismiss() async {
+    final wasDone = state == VideoCardState.done;
     _timer?.cancel();
     _timer = null;
     _ref = null;
@@ -210,6 +215,8 @@ class VideoStatusNotifier extends ChangeNotifier {
     downloadError = null;
     state = VideoCardState.hidden;
     notifyListeners();
+    // The user has finished with a video that came out: a good moment.
+    if (wasDone) unawaited(storeReview.maybeAsk());
     await _clearPendingJob();
   }
 

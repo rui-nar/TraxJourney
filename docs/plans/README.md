@@ -47,6 +47,7 @@ the plan.
 | [VIDEO_CAMERA_QUALITY_PLAN](VIDEO_CAMERA_QUALITY_PLAN.md) | #518 | PR #521 |
 | [VIDEO_LENGTH_OPTIONS_PLAN](VIDEO_LENGTH_OPTIONS_PLAN.md) | — (10 s, real-time pacing, selection only) | PR #671 |
 | [VIDEO_OVERVIEW_FRAMING_PLAN](VIDEO_OVERVIEW_FRAMING_PLAN.md) | — (whole-trip framing and faded trip for overview selections) | PR #682 |
+| [VIDEO_PLAN_ONCE_PLAN](VIDEO_PLAN_ONCE_PLAN.md) | — (video dialog plans once; consent at Preview and Create) | — |
 | [VIDEO_PREVIEW_PLAN](VIDEO_PREVIEW_PLAN.md) | #519 | PR #522 |
 | [VIDEO_RENDER_TIME_PLAN](VIDEO_RENDER_TIME_PLAN.md) | #517 | PR #537 |
 | [VIDEO_ROUTE_DRAWING_PLAN](VIDEO_ROUTE_DRAWING_PLAN.md) | #525 #523 | PR #537 |

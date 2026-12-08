@@ -62,7 +62,7 @@ stores is the one the worker renders (D10).
 
 **Plan, create and preview.** `POST …/video/plan` answers both pacings at
 once: `clip_counts` for 10/30/60/90 s, `days` (the axis length, 0 when no leg
-is dated) and `real_time_lengths` (`{"0.5": 12.0, …, "10.0": null}`, `null`
+is dated; a pending scope's is counted from dates, see below) and `real_time_lengths` (`{"0.5": 12.0, …, "10.0": null}`, `null`
 over 180 s). It never refuses a real-time choice. Create and preview return
 422 `video_too_long` over 180 s and 422 `no_dates` with no dated leg. Both
 checks run before any row is written or any quota is used. `request_json`
@@ -71,8 +71,49 @@ stores `length_s` (the computed total in real-time), `pacing`,
 `pacing` (written before these options existed) renders as fit pacing, the
 full trip.
 
-**Consent for a selection (D9).** On an encrypted trip, the 409 lists only
-the encrypted activities on the selected days. A decrypted line sent for any
+**One plan for both scopes** (docs/plans/VIDEO_PLAN_ONCE_PLAN.md D1, D2, D5,
+D8). The dialog asks for the plan once, when it opens. When the trip view has
+days selected, the request carries them as `selection_days` (ISO dates, at
+most 1,000, duplicates collapse). The top-level figures (`legs`,
+`clip_counts`, `days`, `real_time_lengths`, `skipped`, and `clips`) are then
+the full trip's, and `selection` holds the same five figures for those days,
+so switching between Full trip and Selection only sends nothing. `selection`
+is null without `selection_days`. A selection that can't be made is not a
+422: `selection.error` is `{code, message}`, `days_outside_trip` (with the
+outside `days`) or `nothing_to_animate`, its figures are a pending scope's
+with `days` 0, and the full trip's figures stay intact. The full trip's own
+errors are still a 422. The response has `both_scopes: true`; a client that
+doesn't see it offers no Selection only.
+
+- `selection_days` with `days` is a 422. An older client that sends `days`
+  still gets the top level for those days.
+- The plan doesn't depend on the overview options or `trip_bounds`, and the
+  client sends it none of them. The server still checks them as for
+  `POST …/video`: a non-default `overview_framing` or `overview_context`
+  needs the overview camera and `days`, so beside `selection_days` alone it
+  is a 422. A `trip_bounds` is validated, then ignored, whatever else is sent.
+
+**Consent at Preview and Create** (VIDEO_PLAN_ONCE_PLAN D3, D4, D6, D7). The
+plan never asks for consent: `POST …/video/plan` never answers 409, and its
+`consent_required` is always empty. On an encrypted trip, a scope whose
+encrypted activities don't all have a line in `decrypted_geometry` is
+**pending**: `legs` 0, every clip count 0, no clip, nothing skipped. Its
+`days` is still given, from plaintext dates alone, so real-time lengths are
+known before any consent: a selection's selected days; for the full trip,
+every calendar day from the first to the last date among the legs that can
+be built and the `item_days` of the encrypted activities still without a line
+(`trip_day_count`, `src/video/options.py`). It equals the rendered count
+unless an encrypted activity has no geometry at all, and consent then fails
+anyway. Lines sent to the plan are checked in full, and each scope uses only
+those in its own scope. `POST …/video` and `POST …/video/preview` answer the
+409 as before, for exactly the scope and options they will draw, so the
+dialog asks consent when Preview or Create is pressed. Declining either goes
+back to the options with nothing sent. After a preview's consent the client
+fetches the plan again with the consented lines, so its figures stop being
+pending; after Create's, the dialog closes.
+
+**Consent for a selection (VIDEO_LENGTH_OPTIONS_PLAN D9).** On an encrypted trip, the 409 of a create
+or a preview lists only the encrypted activities on the selected days. A decrypted line sent for any
 other activity of the trip is checked as usual. It is then dropped before
 `geometry.json` is written, so it is neither drawn nor stored.
 

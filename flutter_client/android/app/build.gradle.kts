@@ -84,6 +84,12 @@ kotlin {
     }
 }
 
+dependencies {
+    // The Play In-App Review API behind MainActivity's store_review channel
+    // (#714). Not the in_app_review plugin: it cannot build with built-in Kotlin.
+    implementation("com.google.android.play:review:2.0.2")
+}
+
 flutter {
     source = "../.."
 }
