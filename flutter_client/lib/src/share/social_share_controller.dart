@@ -34,6 +34,9 @@ class SocialShareController {
     required bool includeMap,
     required bool dayFocus,
     required List<String> selectedPhotoUuids,
+    // The app's mark on the map image. Not part of the post's text, so it
+    // goes to the renderer only, never through SocialPostComposer.
+    bool showBrandMark = true,
   }) async {
     // Copy link always needs the link, even when the user disabled it for posts.
     final wantLink = includeLink || target == ShareTarget.copyLink;
@@ -64,8 +67,11 @@ class SocialShareController {
     // Sheet paths: gather files (map first, then photos).
     final files = <XFile>[];
     if (post.includeMap) {
-      final png =
-          await assets.renderMapImage(dayFocus: dayFocus, date: memoryDate);
+      final png = await assets.renderMapImage(
+        dayFocus: dayFocus,
+        date: memoryDate,
+        showBrandMark: showBrandMark,
+      );
       if (png != null) {
         files.add(XFile.fromData(png, mimeType: 'image/png', name: 'trip.png'));
       }

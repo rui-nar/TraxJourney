@@ -202,6 +202,87 @@ Google OAuth console's authorized redirect URIs and Strava's app
 "Authorization Callback Domain". Login and Strava sync fail on a domain that
 is not registered there.
 
+### Marketing pages and search indexing (issue #710)
+
+Two switches in `.env`, both off by default (`.env.example` documents them).
+Accepted values for either: `1`, `true`, `yes` or `on`; anything else, or
+unset, is off.
+
+| Setting | Production | Validation | Self-hosted default |
+|---|---|---|---|
+| `MARKETING_SITE` | `1` | `1` | unset |
+| `SITE_INDEXABLE` | `1` | unset | unset |
+
+- `MARKETING_SITE=1` serves the HTML home page at `/`. Without it `/` is the
+  app, as it always was.
+- `SITE_INDEXABLE=1` lets search engines index the host. Only the home page
+  (with `MARKETING_SITE`), `/privacy`, `/terms` and the two images the home
+  page shows (`/favicon.png`, `/icons/Icon-512.png`) are indexable. Every other
+  response, the app included, carries `X-Robots-Tag: noindex, nofollow`: one
+  middleware sets it on everything outside that list.
+- `/sitemap.xml` exists only when both are set; otherwise it answers 404. Its
+  URLs are built from `FRONTEND_ORIGIN`, so that must be the public origin
+  (`https://traxjourney.com` on production).
+- `/robots.txt` forbids nothing on every server (`Disallow:` is empty) and
+  names the sitemap only when one is served. This is deliberate: a crawler
+  that is forbidden to fetch a URL never reads its `noindex`, so a linked
+  `/share/...` address could still reach results.
+- `SITE_INDEXABLE=1` without `MARKETING_SITE=1` logs a WARNING at startup
+  (`SITE_INDEXABLE is set without MARKETING_SITE: only the legal pages are
+  indexable and no sitemap is served`). On production that means a missing
+  line in `.env`; check `docker compose logs api | grep SITE_INDEXABLE`.
+- A signed-in visitor opening `/` is sent to `/start` by a small script and
+  from there into the app, on the trip they last opened. A signed-out visitor
+  and a browser without JavaScript see the page.
+
+A change to either value needs `docker compose up -d` to recreate the
+container; a plain `restart` does not apply `.env` changes.
+
+**Checking production** (expect no `X-Robots-Tag` on the first two, and the
+sitemap line in robots.txt):
+
+```bash
+curl -sI https://traxjourney.com/ | grep -i -e '^HTTP' -e x-robots-tag
+curl -sI https://traxjourney.com/privacy | grep -i x-robots-tag
+curl -s  https://traxjourney.com/ | grep -i -e '<title>' -e 'name="description"'
+curl -s  https://traxjourney.com/robots.txt
+curl -s  https://traxjourney.com/sitemap.xml
+curl -sI https://traxjourney.com/login | grep -i x-robots-tag   # noindex, nofollow
+```
+
+`/robots.txt` reads `User-agent: *`, `Disallow:` and
+`Sitemap: https://traxjourney.com/sitemap.xml`; the sitemap lists `/`,
+`/privacy` and `/terms`.
+
+**Checking validation** (the same page, but every response says noindex and
+there is no sitemap):
+
+```bash
+curl -sI https://val.traxjourney.com/ | grep -i x-robots-tag   # noindex, nofollow
+curl -sI https://val.traxjourney.com/privacy | grep -i x-robots-tag   # noindex, nofollow
+curl -s  https://val.traxjourney.com/robots.txt   # no Sitemap line
+curl -sI https://val.traxjourney.com/sitemap.xml | head -1   # 404
+```
+
+**A self-hosted server** sets neither: `/` is its own app, every response says
+noindex, `/robots.txt` forbids nothing and has no sitemap. Setting only
+`SITE_INDEXABLE=1` makes its `/privacy` and `/terms` indexable (with the
+startup WARNING above) and nothing else.
+
+**Owner steps after the first production deploy** (once, by hand):
+
+1. Verify `traxjourney.com` as a property in Google Search Console (and Bing
+   Webmaster Tools if wanted), then submit `https://traxjourney.com/sitemap.xml`.
+2. Use "URL inspection" on `/`: it should show the page as crawlable and
+   indexable.
+
+**Repeat a few weeks later** (guard against app URLs leaking into results):
+
+1. In the console's report of indexed pages, no `/share/`, `/join/` or other
+   app URL may appear; only `/`, `/privacy` and `/terms`. If one does, check
+   that URL with `curl -sI` for `X-Robots-Tag` before anything else.
+2. A search for `site:val.traxjourney.com` must return nothing.
+
 ### Background job worker (optional, issue #173)
 
 The API serves fine on its own: with `REDIS_URL` unset, every background job
@@ -356,6 +437,10 @@ If the `alloy` service (§7) is running, `.env` must also set
 push to the same NAS Loki/Prometheus, and this is the only thing that keeps
 their logs/metrics distinguishable there instead of colliding. Each
 dashboard's `env` variable filters on it.
+
+`.env` also sets `MARKETING_SITE=1` and leaves `SITE_INDEXABLE` unset, so val
+serves the home page but tells every search engine not to index it (see
+"Marketing pages and search indexing" in §3 for the checks).
 
 **Use Stripe test keys and val's own webhook secret.** This matters more than it
 looks once the section below is used: a database seeded from prod carries real

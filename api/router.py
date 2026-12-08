@@ -7,9 +7,10 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from scalar_fastapi import get_scalar_api_reference
 from starlette.convertors import PathConvertor, register_url_convertor
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.brand import APP_NAME
@@ -77,6 +78,7 @@ from alembic.config import Config as AlembicConfig
 from models.db import checkpoint_wal, engine
 from models.project_db import _check_schema_contract
 from src.admin.bootstrap import seed_admin
+from src.admin.funnel import freeze_job as freeze_funnel_weeks
 from src.auth.credentials_crypto import credentials_keyring
 from src.backup.backup_service import backup_db
 from src.billing.entitlements import quota_body
@@ -84,6 +86,8 @@ from src.billing.trial_notices import sweep_trial_notices
 from src.billing.usage import reconcile_all_usage
 from src.utils.photo_fetches import sweep as sweep_photo_fetches
 from src.utils.logging import configure_logging, env_level, get_logger, request_id_var
+from src.web_pages import site
+from src.web_pages.render import render_home
 from src.utils.metrics import (
     JOB_EVENT_MASK,
     STALE_WRITES,
@@ -137,6 +141,10 @@ async def lifespan(_app: FastAPI):
     # failure mode was silence (issue #156). Fail at boot rather than on the
     # first login, so a bad deploy is obvious immediately.
     jwt_secret()
+    if site.indexable() and not site.marketing_enabled():
+        _log.warning(
+            "SITE_INDEXABLE is set without MARKETING_SITE: only the legal pages "
+            "are indexable and no sitemap is served")
     # Same for the key the connected-service credentials are stored under:
     # without it no Strava, Polarsteps or Immich connection can be read or saved.
     credentials_keyring()
@@ -234,6 +242,11 @@ async def lifespan(_app: FastAPI):
     # complete. Hourly, on a minute no other job uses.
     _scheduler.add_job(sweep_poster_jobs, "cron", minute=50,
                        id="poster_sweep", replace_existing=True)
+    # The admin funnel (#715): freeze every closed sign-up week into
+    # funnel_cohort, so its numbers stop moving. Hourly, on a minute no other
+    # job uses.
+    _scheduler.add_job(freeze_funnel_weeks, "cron", minute=45,
+                       id="funnel_freeze", replace_existing=True)
     # Immich photo-upgrade scans (issue #33, D8/D9): fail scans and stop
     # applies whose job died unseen or never started, and delete scans after
     # 30 days. Hourly, on a minute no other job uses.
@@ -313,6 +326,40 @@ app.add_middleware(
 
 # request_id/user_id correlation + one access-log line per request (issue #205).
 install_middleware(app)
+
+
+# Decision 6 of docs/plans/CRAWLABLE_HOME_PLAN.md (issue #710): every response
+# says noindex, except the marketing and legal pages of a server that opted in.
+# The only place the header is set. robots.txt forbids nothing: a crawler kept
+# from fetching a URL never reads its noindex.
+#
+# A plain ASGI middleware, not ``@app.middleware("http")``: that wraps the rest
+# of the stack in call_next's child task, and registered after
+# install_middleware it would sit outside the access-log middleware, whose
+# request_id/user_id contextvars would then never reach the catch-all 500
+# handler (I1-1). It has no call_next, so its position cannot matter.
+class RobotsHeaderMiddleware:
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope["path"]
+
+        async def send_with_header(message):
+            if message["type"] == "http.response.start" and not (
+                site.indexable() and path in site.indexable_paths()
+            ):
+                headers = MutableHeaders(scope=message)
+                headers["X-Robots-Tag"] = "noindex, nofollow"
+            await send(message)
+
+        await self.app(scope, receive, send_with_header)
+
+
+app.add_middleware(RobotsHeaderMiddleware)
 
 app.include_router(activities_router)
 app.include_router(activity_fields_router)
@@ -687,6 +734,40 @@ class _SpaPathConvertor(PathConvertor):
 
 register_url_convertor("spa_path", _SpaPathConvertor())
 
+def _shell_response() -> FileResponse:
+    """The Flutter web shell, never cached."""
+    resp = FileResponse(os.path.join(_web_dir, "index.html"))
+    resp.headers["Cache-Control"] = _NO_CACHE
+    return resp
+
+
+# ── Crawler-facing site (issue #710), registered before the catch-all ─────────
+@app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
+async def robots_txt():
+    return PlainTextResponse(
+        site.robots_txt(), media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": _NO_CACHE})
+
+
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
+async def sitemap_xml():
+    if not site.sitemap_served():
+        raise StarletteHTTPException(status_code=404)
+    return Response(
+        site.sitemap_xml(), media_type="application/xml",
+        headers={"Cache-Control": _NO_CACHE})
+
+
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+async def home_page():
+    if site.marketing_enabled():
+        return HTMLResponse(render_home(), headers=site.page_headers())
+    # What a server that does not opt in has always answered.
+    if os.path.isdir(_web_dir):
+        return _shell_response()
+    raise StarletteHTTPException(status_code=404)
+
+
 if os.path.isdir(_web_dir):
     @app.get("/{full_path:spa_path}", include_in_schema=False)
     async def spa_fallback(full_path: str):
@@ -698,6 +779,4 @@ if os.path.isdir(_web_dir):
             # keeps main.dart.js's no-cache policy.
             resp.headers["Cache-Control"] = _cache_control_for(relative)
             return resp
-        resp = FileResponse(os.path.join(_web_dir, "index.html"))
-        resp.headers["Cache-Control"] = _NO_CACHE
-        return resp
+        return _shell_response()

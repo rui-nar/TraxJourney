@@ -36,6 +36,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from models.db import get_session
 from models.project_db import DBProject
+from src.brand import BRAND_MARK
 from src.poster.card_layout import (
     CARD_MAX_HEIGHT_MM,
     CardLayout,
@@ -54,6 +55,7 @@ from src.poster.theme import PosterTheme, get_theme
 from src.poster.tile_stitcher import (
     DEFAULT_MAX_ZOOM,
     DEFAULT_TILE_SIZE,
+    MAP_CREDIT,
     TileFetcher,
     crop_rect_for_bounds,
     lonlat_to_pixel,
@@ -720,6 +722,74 @@ def _draw_legend(
         y += line_h
 
 
+# ── Footer: the TraxJourney mark and the map credit (#713) ────────────────────
+# One line in the bottom-right corner, on the legend's surface so it reads over
+# any map. The map credit is always printed; the mark unless the request's
+# config turned it off (api/poster.py decides who may).
+
+def _footer_parts(mark: Optional[str], credit: str, scale: TypeScale) -> List[str]:
+    """The footer's texts in drawing order, stripped of glyphs the face lacks.
+
+    Set in the ``label`` style's face and colour but not its uppercase
+    transform: the mark names a web address and is defined once in
+    ``src/brand.py``, so it is printed as written.
+    """
+    font = scale.font("label")
+    return [strip_unsupported(t, font) for t in (mark, credit) if t]
+
+
+def _footer_rect(
+    mark: Optional[str], credit: str, scale: TypeScale, target_w: int, target_h: int,
+) -> Rect:
+    """The footer's box, anchored to the bottom-right page margin."""
+    dpi = scale.dpi
+    margin = mm_to_px(_PAGE_MARGIN_MM, dpi)
+    gap = mm_to_px(_LEGEND_GAP_MM, dpi)
+    font = scale.font("label")
+    parts = _footer_parts(mark, credit, scale)
+    text_w = sum(_MEASURE.textlength(p, font=font) for p in parts)
+    width = round(text_w) + 2 * gap * (len(parts) - 1) + 2 * gap
+    height = scale.line_height("label") + 2 * gap
+    right, bottom = target_w - margin, target_h - margin
+    return Rect(max(margin, right - width), max(margin, bottom - height), right, bottom)
+
+
+def _title_clear_of_footer(title: Rect, footer: Rect, dpi: float) -> Rect:
+    """Move the title card up off the footer when the two intersect.
+
+    Its bottom edge ends one gutter above the footer, but its top never goes
+    above the page margin: a title card too tall to clear the footer stays at
+    the margin and the footer is printed over its corner.
+    """
+    if not title.overlaps(footer):
+        return title
+    margin = mm_to_px(_PAGE_MARGIN_MM, dpi)
+    height = title.bottom - title.top
+    top = max(margin, footer.top - mm_to_px(_CARD_GUTTER_MM, dpi) - height)
+    return Rect(title.left, top, title.right, top + height)
+
+
+def _draw_footer_mark(
+    canvas: Image.Image,
+    rect: Rect,
+    mark: Optional[str],
+    credit: str,
+    scale: TypeScale,
+    theme: PosterTheme,
+) -> None:
+    """Draw the footer at *rect* (from ``_footer_rect`` with the same texts):
+    the mark when given, then the map credit."""
+    gap = mm_to_px(_LEGEND_GAP_MM, scale.dpi)
+    font = scale.font("label")
+    color = theme.text_color(scale.style("label"))
+    _draw_card_chrome(canvas, rect, scale.dpi, theme)
+    draw = ImageDraw.Draw(canvas)
+    x = rect.left + gap
+    for part in _footer_parts(mark, credit, scale):
+        draw.text((x, rect.top + gap), part, font=font, fill=color)
+        x += _MEASURE.textlength(part, font=font) + 2 * gap
+
+
 # ── Trip summary card ─────────────────────────────────────────────────────────
 # One card for the whole poster (not one per memory): what the trip *was* —
 # its title, the period it covered, and its totals.
@@ -851,7 +921,8 @@ def _compose_poster_image(
     progress: Optional[ProgressFn] = None,
 ) -> Tuple[Image.Image, Optional[str]]:
     """Build the composited poster: basemap, route, pins, content-sized
-    non-overlapping cards, a corner trip summary card, and an overflow legend.
+    non-overlapping cards, a corner trip summary card, an overflow legend, and
+    a footer with the map credit and the TraxJourney mark.
 
     ``dpi`` drives every physical dimension (type, card size, line widths), so
     the preview and the full render are the same design at two resolutions.
@@ -962,7 +1033,11 @@ def _compose_poster_image(
     # they already are around the route and each other (see place_cards'/
     # place_cards_perimeter's `obstacles`). It is drawn later, once placement
     # is done, using this same layout/rect/scale so measurement and drawing
-    # never disagree.
+    # never disagree. The footer is resolved first, the same way, and the title
+    # card is moved up off it here, so the rect cards avoid is the one drawn.
+    # A config without ``brand_mark`` (a request stored before #713) means on.
+    footer_mark = BRAND_MARK if config.get("brand_mark", True) else None
+    footer_rect = _footer_rect(footer_mark, MAP_CREDIT, scale, target_w, target_h)
     show_trip_summary = project is not None and config.get("trip_summary", True)
     title_layout: Optional[Any] = None
     title_rect: Optional[Rect] = None
@@ -973,8 +1048,10 @@ def _compose_poster_image(
             title_scale = TypeScale(dpi, overrides={"hero_title": title_factor})
         title_layout = _trip_summary_layout(
             project, span, title_scale, request.get("title_text"))
-        title_rect = _trip_summary_rect(
-            title_layout, target_w, target_h, dpi, request.get("title_position"))
+        title_rect = _title_clear_of_footer(
+            _trip_summary_rect(
+                title_layout, target_w, target_h, dpi, request.get("title_position")),
+            footer_rect, dpi)
 
     _notify(progress, "placing cards")
     # "perimeter" is an opt-in prototype (src/poster/perimeter_placement.py);
@@ -985,7 +1062,7 @@ def _compose_poster_image(
         pins, (target_w, target_h), route=route,
         margin=mm_to_px(_PAGE_MARGIN_MM, dpi),
         gutter=mm_to_px(_CARD_GUTTER_MM, dpi),
-        obstacles=[title_rect] if title_rect is not None else (),
+        obstacles=[r for r in (title_rect, footer_rect) if r is not None],
     )
 
     _notify(progress, "rendering cards")
@@ -1022,6 +1099,9 @@ def _compose_poster_image(
 
     if legend_entries:
         _draw_legend(canvas, legend_entries, pin_xy, scale, target_w, target_h, theme)
+
+    # Last, so nothing is drawn over the credit.
+    _draw_footer_mark(canvas, footer_rect, footer_mark, MAP_CREDIT, scale, theme)
 
     if budget_skipped:
         budget_note = (

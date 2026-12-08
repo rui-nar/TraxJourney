@@ -164,6 +164,11 @@ class BillingStatus {
   /// reads as [plan], which is what it meant before trials existed.
   final String subscribedPlan;
 
+  /// This account may turn the TraxJourney mark off exports (BRAND_MARK_PLAN
+  /// D2). Null when the server doesn't say (an older one): the choice is then
+  /// not offered.
+  final bool? brandMarkRemovable;
+
   const BillingStatus({
     required this.billingEnabled,
     required this.quotasEnforced,
@@ -193,6 +198,7 @@ class BillingStatus {
     this.overPlan = false,
     this.overPlanReasons = const [],
     String? subscribedPlan,
+    this.brandMarkRemovable,
   }) : subscribedPlan = subscribedPlan ?? plan;
 
   factory BillingStatus.fromJson(Map<String, dynamic> json) {
@@ -243,6 +249,7 @@ class BillingStatus {
               .toList() ??
           const [],
       subscribedPlan: json['subscribed_plan'] as String?,
+      brandMarkRemovable: json['brand_mark_removable'] as bool?,
     );
   }
 

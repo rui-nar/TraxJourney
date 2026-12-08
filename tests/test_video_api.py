@@ -1634,3 +1634,135 @@ def test_create_and_preview_still_ask_consent_where_they_did(env):
             assert env.client.post(URLS[0].format(_trip_id("SecretWeek")),
                                    json=body).status_code == 200
     assert _jobs(env) == [] and env.enqueued == []
+
+
+# ── the brand mark (docs/plans/BRAND_MARK_PLAN.md, #713, U3) ─────────────────
+
+def _paid(env):
+    """An administrator's override to a paid plan, the owner's own."""
+    from models.billing import Subscription
+    from src.billing.plans import TIER_1
+    with Session(env.engine) as sess:
+        sess.add(Subscription(user_info_id=env.owner, admin_override_plan=TIER_1))
+        sess.commit()
+
+
+def _worker_marks(monkeypatch):
+    """The ``brand_mark`` the real worker renders each job with: the video's
+    ``render_timeline`` and the preview's frame renderer, both replaced."""
+    from src.video import renderer
+    marks = []
+
+    def fake_render_timeline(timeline, size, out_path, **kw):
+        marks.append(("video", kw["brand_mark"]))
+        out_path.write_bytes(b"mp4")
+        return out_path
+
+    def fake_preview_frames(timeline, target_size, camera, title, tile_fetcher=None, *,
+                            brand_mark):
+        marks.append(("preview", brand_mark))
+        return None
+
+    def fake_write(frames, out_path, **kw):
+        out_path.write_bytes(b"webp")
+        return out_path
+
+    monkeypatch.setattr(renderer, "render_timeline", fake_render_timeline)
+    monkeypatch.setattr(renderer, "_preview_frame_renderer", fake_preview_frames)
+    monkeypatch.setattr(renderer, "_write_preview_webp", fake_write)
+    return marks
+
+
+_TODAY = {"length_s": 30, "pacing": "fit", "height": 720, "width": 1280, "camera": "variable"}
+
+
+def _post_both(env, body):
+    for url in URLS[1:]:
+        r = env.client.post(url.format(_trip_id("Trip")), json=body)
+        assert r.status_code == 201, (url, r.text)
+    jobs = _jobs(env)
+    assert [j.kind for j in jobs] == ["video", "preview"]
+    assert all(j.status == "done" for j in jobs), [j.error_message for j in jobs]
+    return [json.loads(j.request_json) for j in jobs]
+
+
+def test_a_free_accounts_opt_out_is_overridden_and_the_worker_draws_the_mark(
+        env, monkeypatch):
+    """Decision 5: not refused, but stored as today's request, and rendered
+    with the mark, on create and on preview."""
+    monkeypatch.setenv("BILLING_ENABLED", "1")
+    marks = _worker_marks(monkeypatch)
+    _run_inline(env, monkeypatch)
+    assert _post_both(env, {"length_s": 30, "brand_mark": False}) == [_TODAY, _TODAY]
+    assert marks == [("video", True), ("preview", True)]
+
+
+def test_a_trial_alone_cannot_remove_the_mark(env, monkeypatch):
+    from models.billing import PlanGrant
+    from src.billing.grants import TRIAL
+    from src.billing.plans import TIER_2
+    monkeypatch.setenv("BILLING_ENABLED", "1")
+    now = time.time()
+    with Session(env.engine) as sess:
+        sess.add(PlanGrant(user_info_id=env.owner, plan=TIER_2, source=TRIAL,
+                           starts_at=now - 86_400, ends_at=now + 86_400))
+        sess.commit()
+    marks = _worker_marks(monkeypatch)
+    _run_inline(env, monkeypatch)
+    assert _post_both(env, {"length_s": 30, "brand_mark": False}) == [_TODAY, _TODAY]
+    assert marks == [("video", True), ("preview", True)]
+
+
+@pytest.mark.parametrize("billing", ["paid", "off"])
+def test_a_permitted_opt_out_is_stored_and_the_worker_leaves_the_mark_out(
+        env, monkeypatch, billing):
+    if billing == "paid":
+        monkeypatch.setenv("BILLING_ENABLED", "1")
+        _paid(env)
+    marks = _worker_marks(monkeypatch)
+    _run_inline(env, monkeypatch)
+    expected = {**_TODAY, "brand_mark": False}
+    assert _post_both(env, {"length_s": 30, "brand_mark": False}) == [expected, expected]
+    assert marks == [("video", False), ("preview", False)]
+
+
+@pytest.mark.parametrize("billing", ["free", "paid", "off"])
+@pytest.mark.parametrize("sent", [{}, {"brand_mark": True}])
+def test_a_request_with_the_mark_stores_todays_request(env, monkeypatch, billing, sent):
+    if billing != "off":
+        monkeypatch.setenv("BILLING_ENABLED", "1")
+    if billing == "paid":
+        _paid(env)
+    marks = _worker_marks(monkeypatch)
+    _run_inline(env, monkeypatch)
+    assert _post_both(env, {"length_s": 30, **sent}) == [_TODAY, _TODAY]
+    assert marks == [("video", True), ("preview", True)]
+
+
+@pytest.mark.parametrize("value", ["", "maybe", None, [], {}])
+def test_a_brand_mark_that_is_not_a_boolean_is_422(env, value):
+    for url in URLS[1:]:
+        r = env.client.post(url.format(_trip_id("Trip")),
+                            json={"length_s": 30, "brand_mark": value})
+        assert r.status_code == 422, (url, r.text)
+    assert _jobs(env) == []
+
+
+@pytest.mark.parametrize("billing, expected", [
+    ("free", False), ("paid", True), ("off", True)])
+def test_the_plan_says_whether_the_mark_may_be_removed(env, monkeypatch, billing, expected):
+    if billing != "off":
+        monkeypatch.setenv("BILLING_ENABLED", "1")
+    if billing == "paid":
+        _paid(env)
+    plan = env.client.post(URLS[0].format(_trip_id("Trip")), json={"length_s": 30})
+    assert plan.status_code == 200, plan.text
+    assert plan.json()["brand_mark_removable"] is expected
+
+
+def test_a_stored_request_without_the_key_draws_the_mark():
+    """Jobs queued before the upgrade, and every job with the mark."""
+    from src.video import renderer
+    assert renderer._brand_mark(dict(_TODAY)) is True
+    assert renderer._brand_mark({**_TODAY, "brand_mark": True}) is True
+    assert renderer._brand_mark({**_TODAY, "brand_mark": False}) is False

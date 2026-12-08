@@ -91,6 +91,35 @@ For E2, record which pair of platforms was used in the notes.
 | C9 | "Open in TraxJourney" for a `.gpx` from Mail and Files (declared in `Info.plist` and `AndroidManifest.xml`, never verified; moved from #559) | n/a | n/a | | |
 | C10 | "Update required" opens the store: on val, set `MIN_CLIENT_VERSION` above the build, reopen the app, tap "Get the update"; Play opens on the app's listing, the App Store on the app's page (not a search: `kAppStoreId` is set). Set it back to `0.0.0` (#634) | n/a | n/a | | |
 
+## Exports and the TraxJourney mark
+
+The mark (`Made with TraxJourney · traxjourney.com`) is on by default and a paid account can turn it off per export (#713). A Free account is never offered the switch, and a trial counts as Free here. The map credit is always printed and has no switch. Use a Free account and a paid one (a subscriber, not a trial) on a server with `BILLING_ENABLED` on. The share image is drawn in the client, so the Free rows there check what the client offers.
+
+| Id | Check | Web Chrome | Web Safari/Firefox | Android | iOS |
+|---|---|---|---|---|---|
+| X1 | Poster, Free account: the dialog has no "Show the TraxJourney mark" switch; the poster has the mark and `© Mapbox © OpenStreetMap` at the bottom right | | | | |
+| X2 | Poster, paid account: the switch is there and on; with it on the mark and the credit are printed; with it off only the credit is | | | | |
+| X3 | Poster, light and dark theme, with a title card dragged into the bottom-right corner: the footer is legible on both, and the title card is moved clear of it | | | | |
+| X4 | Video, Free account: no switch; the end card has the mark above the credit | | | | |
+| X5 | Video, paid account: the switch is there and on; with it off the end card has the credit only. Turning it on or off marks an existing preview out of date | | | | |
+| X6 | Video in the mobile (portrait) format: both footer lines fit inside the end card and are legible | | | | |
+| X7 | Share image (PNG export and social share), Free account: no switch; the image has the mark at the left and `© Esri` at the right, along the bottom of the map | | | | |
+| X8 | Share image, paid account: the switch is there and on; with it off only `© Esri` is printed. With the elevation chart included, the strip sits above the chart and does not cover its axis | | | | |
+| X9 | Free account on val: the paid plan cards list "Exports without the TraxJourney mark". On a self-hosted server with billing off the switch is offered to everyone | | | | |
+
+## Home page
+
+Run on the deployed production web client. Web only: the home page is a server-rendered page, so the app platforms are not part of this table.
+
+| Id | Check | Web Chrome | Web Safari/Firefox | Android | iOS |
+|---|---|---|---|---|---|
+| H1 | Signed out: `/` shows the home page, with the Start free and Log in buttons working | | | n/a | n/a |
+| H2 | Signed in: opening `/` lands in the app, on the trip last opened (a stale or expired session ends at the login screen) | | | n/a | n/a |
+| H3 | On a phone (browser, narrow window): no sideways scroll, text readable, buttons reachable | | | n/a | n/a |
+| H4 | Dark mode (system setting): the page follows it and stays readable | | | n/a | n/a |
+| H5 | JavaScript disabled: the page is complete (title, text, links); no request leaves traxjourney.com and no cookie is set | | | n/a | n/a |
+| H6 | `curl -sI` on `/` has no `X-Robots-Tag`; on `/login` it says `noindex, nofollow` (see [DEPLOYMENT_VPS.md](DEPLOYMENT_VPS.md)) | | n/a | n/a | n/a |
+
 ## Notes
 
 <!-- One line per note: `A4 (iOS): ...` -->

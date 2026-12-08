@@ -133,7 +133,7 @@ def _trips(engine, n, first=None, last=None, uid=1):
 def test_no_trial_leaves_the_new_fields_at_their_defaults(engine):
     me = _me()
 
-    assert set(me) == _EXISTING_KEYS | set(_DEFAULTS)
+    assert set(me) == _EXISTING_KEYS | set(_DEFAULTS) | {"brand_mark_removable"}
     assert {k: me[k] for k in _DEFAULTS} == _DEFAULTS
     assert (me["plan"], me["status"], me["store"]) == (FREE, "none", "")
 

@@ -142,7 +142,10 @@ async def access_log_middleware(
     onto ``ServerErrorMiddleware``, which sits *outside* this middleware —
     resetting in a ``finally`` here would clear request_id before that
     handler ever runs, breaking correlation for exactly the case it matters
-    most for. Each request already gets its own asyncio Task upstream (one
+    most for. For the same reason this must stay the outermost
+    ``BaseHTTPMiddleware``: one registered outside it runs this in a child
+    task whose contextvars never reach that handler (I1-1), so anything added
+    later must be plain ASGI, as api.router's RobotsHeaderMiddleware is. Each request already gets its own asyncio Task upstream (one
     per ASGI call), so the bound values simply go out of scope with it —
     nothing to leak into the next request.
     """

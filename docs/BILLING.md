@@ -29,8 +29,9 @@ The pricing bullets shown in the app are **generated from these limits**, not
 written alongside them: when both were maintained by hand they drifted apart
 within a day.
 
-Nothing else is gated. Strava/Polarsteps sync, posters, sharing, companions and
-encounters are on every plan. The video limits count renders started in the
+Nothing else is gated, apart from the export mark described below.
+Strava/Polarsteps sync, posters, sharing, companions and encounters are on
+every plan. The video limits count renders started in the
 current UTC calendar month (failed ones don't count); 1080p is the renderer's own
 maximum, so a deployment without billing renders at it too.
 
@@ -85,6 +86,67 @@ Videos are the exception: on a shared trip the **requester** renders and is
 charged — a companion's render counts against the companion's own monthly quota
 and resolution limit (`ensure_video_quota` in `src/billing/entitlements.py`).
 Rendered videos are not counted as photo storage.
+
+### The TraxJourney mark on exports
+
+A poster, a trip video's end card and a share image carry the line
+`Made with TraxJourney · traxjourney.com` (#713). The text is defined once per
+language, `BRAND_MARK` in `src/brand.py` and `kBrandMark` in
+`flutter_client/lib/src/core/brand.dart`. The address is the product's home,
+not the server's `FRONTEND_ORIGIN`, so a self-hosted server that keeps the mark
+still points at the project.
+
+**Who may remove it.** `brand_mark_removable()` in `src/billing/entitlements.py`
+is the one rule, and `GET /api/billing/me` and the video plan response report it
+as `brand_mark_removable`:
+
+* Billing off: yes, like every other limit.
+* Billing on: only an account with a paid plan **of its own**. That is a
+  subscription, or an administrator's override to a paid plan. An override to
+  Free does not count, even over a live subscription.
+* **A trial does not remove the mark.** Every new account starts in a trial, and
+  that is when first exports are made, so counting it would switch the feature
+  off for the exports it exists for. A subscriber whose trial outranks the plan
+  they bought can remove it: the subscription is theirs.
+* The rule does not look at `BILLING_ENFORCE_QUOTAS`. The mark is a plan
+  feature, not a quota, so it applies as soon as `BILLING_ENABLED` is on.
+
+**What the client sends.** The mark is shown by default, for everyone, and
+nothing remembers the choice between exports. The poster and video dialogs offer
+"Show the TraxJourney mark" only when `brand_mark_removable` is true. An older
+server that does not send the field gets no switch, and the client sends
+nothing.
+
+**Poster and video: enforced on the server.** A request that says
+`brand_mark: false` from an account that may not remove the mark is not refused
+(no 402): the server renders with the mark and stores `true`. The requester is
+the person asking for the export, so on a shared trip a companion's own plan
+decides, as it does for video height. A request without the field, from an older
+client, gets the mark.
+
+**What is stored.** A poster's `request_json.config.brand_mark` is always
+stored. A video's `request_json` has `brand_mark` only when it is `false`, so
+existing rows and requests stay as they were. There is no migration. Jobs queued
+before an upgrade carry no `brand_mark` and render with the mark.
+
+**Share image: enforced in the client only.** The image is drawn on the device
+and never reaches the server, so a modified client can drop the mark. That is
+accepted: the client is AGPL and the image is the user's own map screenshot.
+When the billing status has no `brand_mark_removable`, or it is false, the
+client draws the mark.
+
+**The map credit is not a plan feature.** Posters and videos print
+`© Mapbox © OpenStreetMap` and share images `© Esri` on every plan, with the mark
+on or off, and there is no option for it. On a video it is on the end card only.
+On a poster the mark and the credit share one line at the bottom right, and a
+title card dragged into that corner is moved up to clear it. On a share image
+they sit in a strip along the bottom of the map area, above the elevation chart
+if one is included.
+
+The paid plan cards list "Exports without the TraxJourney mark".
+`tests/test_plan_features_backed.py` only checks that the routes behind that
+line exist, so the poster and video API tests also prove the gate (Free cannot
+remove the mark, paid can).
 
 ## Turning it on
 

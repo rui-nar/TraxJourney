@@ -98,6 +98,11 @@ const kViewBasemapUrl =
 const kViewLabelsUrl =
     'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
 
+/// The map credit printed on every share image, which is drawn on the Esri
+/// tiles above whatever the provider flag says (BRAND_MARK_PLAN D8). Not an
+/// option: the provider's terms ask for it.
+const kShareImageCredit = '© Esri';
+
 // ── Resolved raster URLs (consumed by all screens) ────────────────────────────
 
 const kActiveViewBasemapUrl =
