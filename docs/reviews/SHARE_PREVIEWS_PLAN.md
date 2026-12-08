@@ -96,3 +96,68 @@ the operator's configuration, outside the envelope and documented.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: Decision 7a — `delete_project` clears both tokens' directories after its commit)
+
+## Round 2 — 2026-12-08, reviewed at 889b7e03 (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+Decided by the orchestrator straight from the REVIEW.md table.
+
+Round 1's fix for R1-1, R1-2 and R1-9 (a content-keyed file under the tiles
+directory) produced four of this round's six findings. The plan now keeps the
+card in memory only (Decision 7) and makes edits evict the share caches at
+once (Decision 7a); R1-9's change to `delete_project` is withdrawn because
+there is no file left to remove.
+
+### R2-1 — The version memo and the unsynchronised 60 s caches let the old card be served under the new address
+- Trigger: an owner renames a trip and pastes the link again within a minute → the page gives the new title and a new `v`, the image route still answers with the old card and `max-age=3600`, and the chat app keeps it
+- Scores: trigger=concrete, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: no memo; Decision 7a — one `v` from one cached lookup, long caching only when the request's `v` matches, `update_project` and `queue_share_tiles_refresh` evict the share caches at once)
+
+### R2-2 — `drawable_name` had no character map to ask, and emoji presentation marks would drop common names
+- Trigger: an owner names a trip "Iceland ❄️" and shares it → the name is judged undrawable because no font covers U+FE0F, and the card is drawn without it while the test passes
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 5 and U1 use the poster's `covers()` / `split_runs` rule with its exemption; acceptance keeps two emoji names)
+
+### R2-3 — The content hash had no renderer version
+- Trigger: the owner asks for a different card design and it ships → cards already on disk keep the old design
+- Scores: trigger=plausible, impact=wrong-visible, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: `RENDER_VERSION` is part of the cache key; a test changes it and expects a new render
+- Override: —
+- Outcome: guard added (plan: Decision 7, U1); cards are no longer on disk either
+
+### R2-4 — A card request in flight writes its file after the post-commit eviction
+- Trigger: an owner revokes a link while a robot's fetch is between the lookup and the file write → the directory is recreated with the card under a dead token
+- Scores: trigger=plausible, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: the route writes nothing to disk; a test asserts no file appears under the tiles directory
+- Override: —
+- Outcome: guard added (plan: Decision 7, U1)
+
+### R2-5 — The card write can lose a race with the tile refresh's directory removal and answer 500
+- Trigger: an owner edits an activity at the moment a chat app fetches the image → the directory disappears between mkdir and write, the image answers 500
+- Scores: trigger=plausible, impact=wrong-visible, detect=logged, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: no longer applies (no file is written; a drawing failure answers 404, never 500)
+
+### R2-6 — `delete_project` would wait for a running tile pre-render
+- Trigger: an owner edits a long shared trip and deletes it before the pre-render ends → the DELETE blocks on the token's lock and the client may report a failed delete
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: no longer applies (the change to `delete_project` is withdrawn)

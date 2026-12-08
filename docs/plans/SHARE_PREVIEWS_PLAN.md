@@ -129,7 +129,11 @@ owner has not made are marked **orchestrator default, owner to confirm**.
    poster already vendors; when the name has a character those fonts
    cannot draw (the font's character map is asked, emoji through the emoji
    font), the name is left off the card and the card shows the dates and
-   the mark — the page's `og:title` still carries the name (R1-8).
+   the mark — the page's `og:title` still carries the name (R1-8). Coverage
+   is asked the way the poster asks it (`covers()` and `split_runs` in
+   `src/poster/typography.py:356-391, 462-491`), with the same exemption
+   for presentation marks (variation selectors, the zero-width joiner), so
+   "Iceland ❄️" keeps its name (R2-2).
    *Orchestrator default, owner to confirm: no CJK font is shipped for
    this.* No external request is made, so an anonymous
    fetch costs CPU only and never Mapbox money.
@@ -141,29 +145,45 @@ owner has not made are marked **orchestrator default, owner to confirm**.
 6. **Memories are never on the card.** No memory pin, name or photo is
    drawn for either token type, so a "without memories" link cannot leak
    them through the preview and both links of a trip give the same picture.
-7. **The card is cached by its content, not by hooks.** On each request
-   the route takes the trip through the cached lookup, builds the features
-   itself from that trip (the function the tiles' features come from,
-   called directly — not `get_or_build_features`, which keeps a per-process
-   copy for ever and starts the tile pre-render), and computes a version: a
-   hash of the name as drawn, the date line and the features. The file is
-   `data/tiles/{token}/preview-<version>.png`; when it exists it is
-   served, otherwise it is drawn, written to a temporary name and moved
-   into place, and the token's other `preview-*.png` files are removed.
-   The version of the last request is remembered per token for 60 s in the
-   process so a burst does not rebuild features each time. This is correct
-   whichever process refreshed the tiles, and after a rename or a date
-   change, with at most the 60 s staleness every share route has (R1-1,
-   R1-2). The card has its own per-token lock; it never takes the tiles'
-   lock (R1-4). The route answers `Cache-Control: public, max-age=3600`.
-   An unknown token is a 404 with no rendering work.
-7a. **Revoking a link and deleting a trip clear the caches after the
-   commit, and clear the directory.** In both revoke handlers the calls to
-   `invalidate_tile_cache` and `invalidate_share_cache` move to after the
-   commit that removes the token, so no request can re-cache a revoked
-   link (R1-3 — this closes the same window for every existing share
-   route); `delete_project` calls `invalidate_tile_cache` for both tokens
-   after its commit, so the card does not outlive the trip (R1-9).
+7. **The card is never written to disk.** The route draws it from the
+   share's cached data and keeps the result in a small in-process cache
+   (the 64 most recently used cards) keyed by a hash of a renderer version
+   constant, the name as drawn, the date line and the features. Nothing is
+   stored under `data/tiles/`, so there is no file to go stale, to outlive
+   a revoked link or a deleted trip, or to race with the tile refresh
+   (R1-9, R2-3 to R2-6); a new design reaches every card by bumping the
+   constant, and a restart empties the cache. The features come from the
+   share's existing 60 s per-token cache (the loader the public geometry
+   route uses), not from `get_or_build_features`; the features' digest is
+   kept for as long as the cached features are the same object, so a burst
+   does not hash them again. The card has its own lock per token and never
+   takes the tiles' lock (R1-4). An unknown token is a 404 with no
+   rendering work. If drawing fails the route answers 404 with one WARNING
+   (no token), never a 500.
+7a. **The page and the image agree on the version, and edits reach both at
+   once.**
+   - `v` (Decision 3) is computed by one function from the light lookup's
+     trip: title, date line and `lock_version`. The image route computes it
+     the same way from the same cached lookup. When the request's `v`
+     equals it the answer is `Cache-Control: public, max-age=3600`;
+     otherwise (no `v`, or one from an older page) it is `no-cache`, so a
+     card is only ever kept under the address that describes it.
+   - `update_project` evicts the share caches after every committed change
+     to a shared trip, not only a rename (a date change left the old dates
+     in the 60 s caches).
+   - `queue_share_tiles_refresh` evicts the API process's share caches for
+     the trip's tokens before it queues the refresh, so an edit shows on
+     the next request even when the refresh itself runs in a worker
+     (R1-2, R2-1). This also ends the up-to-60 s lag of the shared map
+     after an edit.
+   - In both revoke handlers the calls to `invalidate_tile_cache` and
+     `invalidate_share_cache` move to after the commit that removes the
+     token, so no request can re-cache a revoked link (R1-3 — this closes
+     the same window for every existing share route).
+   What remains is the staleness every share route has: a request served
+   from a 60 s cache filled just before a change made in another process
+   that does not pass through the two functions above. A chat app may keep
+   a card fetched in that window; Decision 12's sentence covers it.
 8. **Neither the page nor the image records a share visit.** Link-preview
    robots fetch both; visits stay what the client reports through
    `/api/share/{token}` and `/meta`.
@@ -192,10 +212,13 @@ REVIEW.md defaults apply, with these additions:
   come from the URL. Escaping them is inside the envelope and is a floor.
 - **Anyone with a link, and any robot given it, can fetch the page and the
   image at will.** The page costs the light lookup. The image costs the
-  full trip load (cached 60 s), a feature build and, on a miss, one Pillow
-  render; it never starts the tile pre-render. No new rate limit is added.
+  share's cached geometry load (60 s) and, on a miss of the in-process card
+  cache, one Pillow render; it never starts the tile pre-render and writes
+  nothing to disk. No new rate limit is added.
 - **A Redis worker refreshing tiles in another process** is inside the
-  envelope; the card does not depend on that refresh (Decision 7).
+  envelope; the card does not depend on that refresh (Decisions 7, 7a).
+- **Several API processes** each keep their own card cache and 60 s
+  caches; the residual staleness of Decision 7a applies per process.
 - **`FRONTEND_ORIGIN` unset or wrong** gives preview addresses nobody can
   reach, as it gives a wrong canonical on the marketing pages. That is the
   operator's configuration and outside the envelope; U4 documents it.
@@ -216,11 +239,11 @@ REVIEW.md defaults apply, with these additions:
 - **`/share/{token}` HTML:** same shell with extra head tags and a
   different `<title>`. Old and new clients boot from it identically; the
   mobile apps never load it.
-- **Stored data:** one more cache file per shared trip under
-  `data/tiles/{token}/`, removed with the directory, which is now also
-  removed when the trip is deleted. No schema change.
-- **Existing behaviour changed on purpose:** the order of commit and cache
-  eviction in the two revoke handlers (Decision 7a).
+- **Stored data:** none. No schema change, no new file.
+- **Existing behaviour changed on purpose** (Decision 7a): the order of
+  commit and cache eviction in the two revoke handlers; `update_project`
+  evicts the share caches on every change; `queue_share_tiles_refresh`
+  evicts them in the API process at once.
 - **Legal text:** privacy policy section 4.
 
 ## Conventions
@@ -249,80 +272,90 @@ REVIEW.md defaults apply, with these additions:
 #### U1 — The preview image
 
 - **Goal:** `GET /api/share/{token}/preview.png` returns a 1200×630 PNG
-  card for a shared trip, drawn without any external request and cached by
-  its content; a revoked link and a deleted trip leave nothing behind.
+  card for a shared trip, drawn without any external request, never stale
+  under the address the page gives it; a revoked link cannot be re-cached.
 - **Scope:**
-  - `src/share_preview.py` (new: `date_line`, `drawable_name`, the
-    drawing, the content-keyed cache);
+  - `src/share_preview.py` (new: `date_line`, `drawable_name`,
+    `preview_version`, the drawing, the in-process card cache);
   - `api/share.py` (the route);
   - `api/project_shares.py` (the two revoke handlers: evictions after the
     commit);
-  - `api/projects.py` (`delete_project`: clear the tile directory of both
-    tokens after the commit);
-  - `tests/test_share_preview.py` (new); existing share and revoke tests
-    only where the moved evictions change an assertion's order.
+  - `api/projects.py` (`update_project`: evict the share caches on every
+    change of a shared trip);
+  - `api/project_shared.py` (`queue_share_tiles_refresh`: evict the share
+    caches in-process before queueing);
+  - `tests/test_share_preview.py` (new); existing share, revoke and
+    project-update tests only where the moved or added evictions change an
+    assertion.
 - **Context:**
-  - Read Decisions 3 (the date line), 5–10 and Conventions.
+  - Read Decisions 3 (the date line, `v`), 5–10 and Conventions.
   - `render_tile` (`src/tile_renderer.py:120`) is the example for drawing
-    features with Pillow; `_build_features` in `api/share.py` (used by
-    `api/project_shared.py:220`) is the feature builder to call directly;
-    the tile route (`api/share.py:559-592`) is the example for a public PNG
-    route; `_safe_rmtree` and the directory layout are in
-    `src/tile_renderer.py:40-95`.
-  - `src/poster/typography.py:48-78` loads the vendored fonts;
-    `src/brand.py` holds the mark.
+    features with Pillow; the public geometry routes in `api/share.py`
+    (452-530) show the cached feature loader to reuse and
+    `invalidate_share_cache` (72-82) the eviction; the tile route (559-592)
+    is the example for a public PNG route.
+  - `src/poster/typography.py`: font loading (48-78), `covers()` (356-391),
+    `split_runs` / `strip_unsupported` (462-491) and their rule for
+    presentation marks; `src/brand.py` holds the mark.
   - `tests/test_access_log_privacy.py:230-287` is the example for asserting
     a token does not reach the log.
+  - Font coverage can differ between Pillow builds: run the tests in the
+    Linux test container, which is what CI uses.
 - **Do:**
   1. `share_preview.date_line(trip_start, trip_end) -> str | None` per
      Decision 3; `drawable_name(name) -> str | None` (empty, an envelope,
-     or a character the fonts lack → `None`).
+     or a character the fonts cannot draw → `None`; presentation marks do
+     not count); `preview_version(title, date_line, lock_version) -> str`
+     (12 hex).
   2. `share_preview.render_card(features, name, date_line) -> bytes`:
      fits the features' bounds into the card with a margin (Web Mercator;
      no geometry and a single point handled), draws segments and tracks,
      then the name when there is one (ellipsised, at most two lines), the
-     date line and the mark.
-  3. `share_preview.get_or_create(token, features, name, date_line) ->
-     bytes` per Decision 7: version hash, `preview-<version>.png`, write to
-     a temporary file and `os.replace`, remove the token's other
-     `preview-*.png`, its own per-token lock, a 60 s per-token memo of the
-     version. It never calls `get_or_build_features` or `_token_lock`.
-  4. Route in `api/share.py`: `_get_project_and_type(token)` (404
-     unknown), features built directly from that trip for that token type
-     with memory items never passed on, no visit recorded, headers per
-     Decision 7, a plain `def`.
-  5. Decision 7a in `api/project_shares.py` and `api/projects.py`.
+     date line and the mark. `RENDER_VERSION` is a constant in the module.
+  3. `share_preview.card_for(token, features, name, date_line) -> bytes`:
+     the in-process cache of Decision 7 (64 entries, least recently used
+     dropped), the digest kept while the features object is the same, its
+     own per-token lock.
+  4. Route in `api/share.py`, a plain `def`: light lookup for name, dates
+     and `lock_version` (404 unknown; if the light lookup does not carry
+     `lock_version`, add it to what that lookup caches); features from the cached loader for
+     that token, memory items never passed on; headers per Decision 7a;
+     no visit recorded; a drawing failure → 404 and one WARNING.
+  5. Decision 7a's three eviction changes.
 - **Acceptance:** `tests/test_share_preview.py`:
   - full and no-memories tokens of one trip: 200, `image/png`, 1200×630,
-    `Cache-Control: public, max-age=3600`, byte-identical images;
+    byte-identical images;
+  - with the page's current `v`: `Cache-Control: public, max-age=3600`;
+    with no `v` and with another value: `no-cache`;
   - a trip with memories and photos: `render_card` is never given a memory
     item;
   - unknown token: 404 and `render_card` not called;
   - a second request does not render again; after the trip is renamed,
-    after its dates change, and after an activity is added — each without
-    calling any tile refresh, and with the 60 s caches cleared as a test
-    can — the next request renders again and only one `preview-*.png`
-    remains;
-  - the card is served while another thread holds `_token_lock(token)`
-    (the tile pre-render's lock), and requesting the card does not submit
-    a tile pre-render;
-  - revoke: after the handler returns the directory is gone and the route
-    is 404; a lookup made between the handler's commit and its return
-    cannot leave the token cached (assert the order: commit, then
-    evictions); deleting a shared trip removes the directory of both
-    tokens;
+    after only its dates change, and after an activity is added — each
+    through the API, with no cache cleared by the test and no tile refresh
+    awaited — the next request renders again and `preview_version` has
+    changed;
+  - a 65th distinct card drops the oldest; changing `RENDER_VERSION`
+    (monkeypatch) renders again;
+  - no file is created under the tiles directory by any request to the
+    route; the card is served while another thread holds
+    `_token_lock(token)`; requesting the card does not submit a tile
+    pre-render;
+  - revoke, both handlers: the evictions run after the commit (assert the
+    order), and afterwards the route is 404;
   - `date_line`: both dates, start only, end only, neither, and a string
     that is not a date;
-  - a trip with no geometry, with one point, with a very long name, with
-    an emoji in its name, with a name in Japanese (name left off, valid
-    PNG, and `drawable_name` returns `None`), with a backslash in its name
-    and with an envelope as its name: each returns a valid PNG;
+  - `drawable_name`: "Iceland ❄️" and "Japan ✈️ 2026" are kept; a name in
+    Japanese, an envelope and an empty name give `None`;
+  - a trip with no geometry, with one point, with a very long name and
+    with a backslash in its name: each returns a valid PNG; `render_card`
+    made to raise → 404, not 500;
   - no share visit row is written; the response carries `X-Robots-Tag:
     noindex, nofollow`; the access log line does not contain the token;
   - no network: the test fails if any HTTP client is used during the
     render.
-  Full pytest collection succeeds; `tests/test_share*.py`, the tile tests
-  and the project-share tests pass.
+  Full pytest collection succeeds; `tests/test_share*.py`, the tile tests,
+  the project-share tests and the project-update tests pass.
 
 ### Wave 2
 
@@ -345,7 +378,7 @@ REVIEW.md defaults apply, with these additions:
     example for a router reloaded with a fake web build.
   - `api.share._get_meta_project_and_type` is the lookup (import it inside
     the handler, as `api/projects.py:635` does); `share_preview.date_line`
-    (U1) gives the date line;
+    and `share_preview.preview_version` (U1) give the date line and `v`;
     `site.public_origin()` gives the origin;
     `_strip_encrypted_memory_fields` (`api/share.py:282-327`) shows how an
     encrypted memory name is recognised.
