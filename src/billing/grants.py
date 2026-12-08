@@ -65,6 +65,36 @@ def trial_row(sess, user_info_id: int) -> PlanGrant | None:
     ).first()
 
 
+def start_trial(sess, user_info_id: int, now: float | None = None) -> PlanGrant | None:
+    """Add a new account's trial to ``sess``, without committing it.
+
+    None, and nothing added, when billing is off (a self-hosted server grants
+    nothing), when trials are off (:func:`trial_config`), or when the account
+    already has a trial: a trial is once per account, even one that is over.
+    The dates come from the server clock only.
+    """
+    # Imported here: entitlements imports this module.
+    from src.billing.entitlements import billing_enabled
+
+    if not billing_enabled():
+        return None
+    config = trial_config()
+    if config is None or trial_row(sess, user_info_id) is not None:
+        return None
+    plan, days = config
+    starts_at = time.time() if now is None else now
+    grant = PlanGrant(
+        user_info_id=user_info_id,
+        plan=plan,
+        source=TRIAL,
+        starts_at=starts_at,
+        ends_at=starts_at + days * 86400,
+        created_at=starts_at,
+    )
+    sess.add(grant)
+    return grant
+
+
 def _rank(plan: str) -> int:
     """Position of a plan in :data:`PLAN_ORDER`; an unknown one ranks as free."""
     return PLAN_ORDER.index(plan) if plan in PLAN_ORDER else 0
