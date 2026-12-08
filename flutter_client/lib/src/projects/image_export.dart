@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../billing/billing_service.dart';
 import '../core/brand.dart';
 import 'basemaps.dart';
 import 'elevation_chart.dart';
@@ -21,16 +22,30 @@ const _kExportChartHeight = 200.0;
 class ImageExportOptions {
   final bool includeChart;
   final bool includeTitle;
+
+  /// Print [kBrandMark] in the image's bottom strip. Only an account the
+  /// server lets remove it is ever offered false (BRAND_MARK_PLAN D7).
+  final bool showBrandMark;
   const ImageExportOptions({
     required this.includeChart,
     required this.includeTitle,
+    this.showBrandMark = true,
   });
 }
 
 class ImageExportDialog extends StatefulWidget {
   final String projectName;
   final void Function(ImageExportOptions) onExport;
-  const ImageExportDialog({super.key, required this.projectName, required this.onExport});
+
+  /// Answers whether the account may turn the mark off; defaults to the real
+  /// billing service.
+  final BillingService? billing;
+  const ImageExportDialog({
+    super.key,
+    required this.projectName,
+    required this.onExport,
+    this.billing,
+  });
   @override
   State<ImageExportDialog> createState() => _ImageExportDialogState();
 }
@@ -38,6 +53,28 @@ class ImageExportDialog extends StatefulWidget {
 class _ImageExportDialogState extends State<ImageExportDialog> {
   bool _includeChart = true;
   bool _includeTitle = false;
+  bool _brandMark = true;
+
+  /// The account may turn the mark off. Stays false until the status says so,
+  /// and when it can't be read.
+  bool _brandMarkRemovable = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBrandMark();
+  }
+
+  Future<void> _loadBrandMark() async {
+    try {
+      final s = await (widget.billing ?? BillingService()).status();
+      if (mounted && s.brandMarkRemovable == true) {
+        setState(() => _brandMarkRemovable = true);
+      }
+    } catch (_) {
+      // No status: the choice is not offered and the image carries the mark.
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -64,6 +101,14 @@ class _ImageExportDialogState extends State<ImageExportDialog> {
             contentPadding: EdgeInsets.zero,
             dense: true,
           ),
+          if (_brandMarkRemovable)
+            CheckboxListTile(
+              title: const Text('Show the $kAppName mark'),
+              value: _brandMark,
+              onChanged: (v) => setState(() => _brandMark = v!),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+            ),
         ],
       ),
       actions: [
@@ -76,6 +121,7 @@ class _ImageExportDialogState extends State<ImageExportDialog> {
             final opts = ImageExportOptions(
               includeChart: _includeChart,
               includeTitle: _includeTitle,
+              showBrandMark: _brandMarkRemovable ? _brandMark : true,
             );
             Navigator.of(context).pop();
             widget.onExport(opts);
@@ -106,6 +152,70 @@ bool isThumbnailBlank(Uint8List bytes) {
     if ((bytes[i] - ref).abs() > 12) return false;
   }
   return true;
+}
+
+/// Composites a captured export [image] onto a white background, with the
+/// optional [title] at the top left and the footer strip along the bottom of
+/// the map area: [kBrandMark] at the left when [showBrandMark], the map
+/// credit [kShareImageCredit] at the right, always (BRAND_MARK_PLAN D8, D9).
+///
+/// [mapHeight] is the height of the map area in image pixels. The elevation
+/// chart, when included, sits below it, and the strip stays above the chart
+/// so it never covers its axis.
+ui.Picture composeExportImage(
+  ui.Image image, {
+  String? title,
+  required bool showBrandMark,
+  required double mapHeight,
+}) {
+  final w = image.width.toDouble();
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.drawRect(
+    Rect.fromLTWH(0, 0, w, image.height.toDouble()),
+    Paint()..color = const Color(0xFFFFFFFF),
+  );
+  canvas.drawImage(image, Offset.zero, Paint());
+  if (title != null) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: title,
+        style: const TextStyle(
+          color: Colors.black,
+          fontSize: 18,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: w - 32);
+    tp.paint(canvas, const Offset(16, 16));
+  }
+
+  // Sized from the image width so the strip keeps its proportions whatever
+  // the capture size: about 26 px text on the 2400 px export.
+  final fontSize = w * 0.011;
+  final pad = fontSize;
+  final bandH = fontSize * 1.8;
+  final bandTop = mapHeight - bandH;
+  canvas.drawRect(
+    Rect.fromLTWH(0, bandTop, w, bandH),
+    Paint()..color = const Color(0xB3FFFFFF),
+  );
+  final style = TextStyle(color: const Color(0xFF333333), fontSize: fontSize);
+  TextPainter line(String text, double maxWidth) => TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+        ellipsis: '…',
+      )..layout(maxWidth: maxWidth < 0 ? 0 : maxWidth);
+  final credit = line(kShareImageCredit, w - 2 * pad);
+  credit.paint(canvas,
+      Offset(w - pad - credit.width, bandTop + (bandH - credit.height) / 2));
+  if (showBrandMark) {
+    final mark = line(kBrandMark, w - credit.width - 3 * pad);
+    mark.paint(canvas, Offset(pad, bandTop + (bandH - mark.height) / 2));
+  }
+  return recorder.endRecording();
 }
 
 /// Renders an offscreen map + optional elevation chart, polls until tiles
@@ -308,30 +418,13 @@ Future<Uint8List?> performOffscreenExport({
 
     ui.Image image = await boundary.toImage(pixelRatio: captureRatio);
 
-    // Composite onto white background + optional title overlay.
     {
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawRect(
-        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-        Paint()..color = const Color(0xFFFFFFFF),
+      final picture = composeExportImage(
+        image,
+        title: opts.includeTitle ? projectName : null,
+        showBrandMark: opts.showBrandMark,
+        mapHeight: renderMapH * captureRatio,
       );
-      canvas.drawImage(image, Offset.zero, Paint());
-      if (opts.includeTitle) {
-        final tp = TextPainter(
-          text: TextSpan(
-            text: projectName,
-            style: const TextStyle(
-              color: Colors.black,
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          textDirection: TextDirection.ltr,
-        )..layout(maxWidth: image.width.toDouble() - 32);
-        tp.paint(canvas, const Offset(16, 16));
-      }
-      final picture = recorder.endRecording();
       image = await picture.toImage(image.width, image.height);
     }
 

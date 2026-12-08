@@ -30,8 +30,11 @@ class ShareAssetSourceImpl implements ShareAssetSource {
   const ShareAssetSourceImpl(this.notifier, this.contextProvider);
 
   @override
-  Future<Uint8List?> renderMapImage(
-      {required bool dayFocus, String? date}) async {
+  Future<Uint8List?> renderMapImage({
+    required bool dayFocus,
+    String? date,
+    required bool showBrandMark,
+  }) async {
     // Fetched once here and handed to the exporter, rather than read off the
     // notifier (whose geometry is simplified to the map's zoom, issue #317):
     // the day's bounds and the image it frames have to come from the same
@@ -51,7 +54,11 @@ class ShareAssetSourceImpl implements ShareAssetSource {
       context: contextProvider(),
       notifier: notifier,
       projectName: notifier.projectName ?? 'trip',
-      opts: const ImageExportOptions(includeChart: false, includeTitle: false),
+      opts: ImageExportOptions(
+        includeChart: false,
+        includeTitle: false,
+        showBrandMark: showBrandMark,
+      ),
       boundsOverride: bounds,
       geoOverride: geo,
     );

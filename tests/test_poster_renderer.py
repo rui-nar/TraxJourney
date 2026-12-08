@@ -30,7 +30,10 @@ from src.poster.card_placement import Rect
 from src.models.journal import JournalEntry
 from src.models.memory import Memory
 from src.models.project import DayMeta, Project
+from src.brand import BRAND_MARK
 from src.poster.poster_renderer import (
+    _CARD_GUTTER_MM,
+    _DPI,
     _MISSING_BASEMAP_COLOR,
     _PAGE_MARGIN_MM,
     _PIN_COLOR,
@@ -45,15 +48,18 @@ from src.poster.poster_renderer import (
     _draw_card_chrome,
     _draw_legend,
     _draw_route,
+    _footer_rect,
     _paste_cover,
     _pdf_resolution,
     _target_size,
+    _title_clear_of_footer,
     _trip_summary_blocks,
     assemble_card_content,
     render_poster,
     render_poster_preview,
 )
 from src.poster.theme import ACCENT, DARK_THEME, LIGHT_THEME, get_theme
+from src.poster.tile_stitcher import MAP_CREDIT
 from src.poster.typography import TYPE_SCALE, TypeScale
 from src.utils.trip_span import trip_span as _trip_span
 
@@ -1567,9 +1573,11 @@ class TestTripSummaryTitleOverrides:
             return real_place(*args, **kwargs)
 
         monkeypatch.setattr(renderer_module, "place_cards", spy)
+        drawn = _spy_footer_and_title(monkeypatch)
         render_poster_preview(project_id, 1, _BODY, tile_fetcher=_fake_tile_fetcher)
 
-        assert captured["obstacles"] and len(list(captured["obstacles"])) == 1
+        # The title card and, since #713, the footer.
+        assert list(captured["obstacles"]) == [drawn["title"][0], drawn["footer"][0]["rect"]]
 
     def test_no_title_obstacle_when_trip_summary_is_off(self, project_id, monkeypatch):
         import src.poster.poster_renderer as renderer_module
@@ -1582,7 +1590,177 @@ class TestTripSummaryTitleOverrides:
             return real_place(*args, **kwargs)
 
         monkeypatch.setattr(renderer_module, "place_cards", spy)
+        drawn = _spy_footer_and_title(monkeypatch)
         body = {**_BODY, "config": {**_BODY["config"], "trip_summary": False}}
         render_poster_preview(project_id, 1, body, tile_fetcher=_fake_tile_fetcher)
 
-        assert not captured["obstacles"]
+        # Only the footer (#713) is left.
+        assert list(captured["obstacles"]) == [drawn["footer"][0]["rect"]]
+
+
+# ── The footer: mark and map credit (#713) ───────────────────────────────────
+
+def _spy_footer_and_title(monkeypatch):
+    """Record, in drawing order, every footer and trip summary card drawn:
+    ``events`` names them, ``footer`` keeps the footer's arguments and canvas
+    size, ``title`` the summary card's rect. Both still draw for real."""
+    import src.poster.poster_renderer as renderer_module
+
+    seen = {"events": [], "footer": [], "title": []}
+    real_footer = renderer_module._draw_footer_mark
+    real_summary = renderer_module._draw_trip_summary
+
+    def footer_spy(canvas, rect, mark, credit, scale, theme):
+        seen["events"].append("footer")
+        seen["footer"].append({"rect": rect, "mark": mark, "credit": credit,
+                               "size": canvas.size, "dpi": scale.dpi})
+        return real_footer(canvas, rect, mark, credit, scale, theme)
+
+    def summary_spy(canvas, rect, layout, scale, theme):
+        seen["events"].append("title")
+        seen["title"].append(rect)
+        return real_summary(canvas, rect, layout, scale, theme)
+
+    monkeypatch.setattr(renderer_module, "_draw_footer_mark", footer_spy)
+    monkeypatch.setattr(renderer_module, "_draw_trip_summary", summary_spy)
+    return seen
+
+
+def _with_config(**config):
+    return {**_BODY, "config": {**_BODY["config"], **config}}
+
+
+class TestFooterMark:
+    @pytest.mark.parametrize("config", [{}, {"brand_mark": True}],
+                             ids=["older request without the key", "mark on"])
+    def test_the_mark_and_the_credit_by_default(self, project_id, monkeypatch, config):
+        seen = _spy_footer_and_title(monkeypatch)
+        render_poster_preview(project_id, 1, _with_config(**config),
+                              tile_fetcher=_fake_tile_fetcher)
+
+        (footer,) = seen["footer"]
+        assert (footer["mark"], footer["credit"]) == (BRAND_MARK, MAP_CREDIT)
+
+    def test_mark_off_leaves_the_credit_only(self, project_id, monkeypatch):
+        seen = _spy_footer_and_title(monkeypatch)
+        render_poster_preview(project_id, 1, _with_config(brand_mark=True),
+                              tile_fetcher=_fake_tile_fetcher)
+        render_poster_preview(project_id, 1, _with_config(brand_mark=False),
+                              tile_fetcher=_fake_tile_fetcher)
+
+        on, off = seen["footer"]
+        assert (off["mark"], off["credit"]) == (None, MAP_CREDIT)
+        assert off["rect"].left > on["rect"].left  # narrower: one text, not two
+
+    @pytest.mark.parametrize("paper_size", ["A4", "A0"])
+    @pytest.mark.parametrize("orientation", ["portrait", "landscape"])
+    def test_it_sits_bottom_right_inside_the_page_margin(
+        self, project_id, monkeypatch, paper_size, orientation
+    ):
+        seen = _spy_footer_and_title(monkeypatch)
+        body = {**_BODY, "paper_size": paper_size, "orientation": orientation}
+        render_poster_preview(project_id, 1, body, tile_fetcher=_fake_tile_fetcher)
+
+        (footer,) = seen["footer"]
+        w, h = footer["size"]
+        margin = mm_to_px(_PAGE_MARGIN_MM, footer["dpi"])
+        rect = footer["rect"]
+        assert (rect.right, rect.bottom) == (w - margin, h - margin)
+        assert rect.left >= margin and rect.top >= margin
+        assert rect.left > w / 2  # a corner, not a full-width band
+
+        # The full-resolution page, without the cost of rendering it.
+        full_w, full_h = _target_size(orientation, paper_size=paper_size)
+        full = _footer_rect(BRAND_MARK, MAP_CREDIT, TypeScale(_DPI), full_w, full_h)
+        full_margin = mm_to_px(_PAGE_MARGIN_MM, _DPI)
+        assert (full.right, full.bottom) == (full_w - full_margin, full_h - full_margin)
+        assert full.left > full_w / 2 and full.top > full_h / 2
+
+    @pytest.mark.parametrize("layout", ["perimeter", "radial"])
+    def test_no_card_is_placed_over_it(self, project_id, monkeypatch, layout):
+        """Both pins sit in the bottom-right corner of the map, so the
+        cards' first choice is the footer's corner."""
+        import src.poster.poster_renderer as renderer_module
+
+        name = "place_cards_perimeter" if layout == "perimeter" else "place_cards"
+        placed = {}
+        real_place = getattr(renderer_module, name)
+
+        def place_spy(*args, **kwargs):
+            placed["obstacles"] = list(kwargs["obstacles"])
+            placed["result"] = real_place(*args, **kwargs)
+            return placed["result"]
+
+        monkeypatch.setattr(renderer_module, name, place_spy)
+        seen = _spy_footer_and_title(monkeypatch)
+        corner = [{**m, "lat": 48.802 + 0.002 * i, "lon": 2.398 - 0.002 * i}
+                  for i, m in enumerate(_BODY["memories"])]
+        body = {**_with_config(layout=layout), "memories": corner}
+        render_poster_preview(project_id, 1, body, tile_fetcher=_fake_tile_fetcher)
+
+        footer = seen["footer"][0]["rect"]
+        assert footer in placed["obstacles"]
+        cards = [p.card_rect for p in placed["result"] if p.placed]
+        assert cards, "no card was placed, so the test proves nothing"
+        assert not any(card.overlaps(footer) for card in cards)
+
+    def test_a_title_card_dragged_into_the_corner_is_moved_above_it(
+        self, project_id, monkeypatch
+    ):
+        import src.poster.poster_renderer as renderer_module
+
+        captured = {}
+        real_place = renderer_module.place_cards
+
+        def place_spy(*args, **kwargs):
+            captured["obstacles"] = list(kwargs["obstacles"])
+            return real_place(*args, **kwargs)
+
+        monkeypatch.setattr(renderer_module, "place_cards", place_spy)
+        seen = _spy_footer_and_title(monkeypatch)
+        body = {**_BODY, "title_position": {"x": 1.0, "y": 1.0}}
+        render_poster_preview(project_id, 1, body, tile_fetcher=_fake_tile_fetcher)
+
+        (title,) = seen["title"]
+        footer = seen["footer"][0]
+        gutter = mm_to_px(_CARD_GUTTER_MM, footer["dpi"])
+        # Same columns as the footer, so it was in the way and has moved.
+        assert title.right > footer["rect"].left
+        assert title.bottom == footer["rect"].top - gutter
+        assert seen["events"].index("footer") > seen["events"].index("title")
+        assert captured["obstacles"][0] == title  # the moved rect, not the dragged one
+
+    def test_a_title_card_too_tall_to_clear_it_keeps_its_top_at_the_margin(self):
+        w, h = _target_size("portrait", paper_size="A4")
+        margin = mm_to_px(_PAGE_MARGIN_MM, _DPI)
+        footer = _footer_rect(BRAND_MARK, MAP_CREDIT, TypeScale(_DPI), w, h)
+        title = Rect(w - margin - 500, margin, w - margin, h - margin)
+
+        assert _title_clear_of_footer(title, footer, _DPI) == title
+
+    def test_a_title_card_clear_of_it_is_not_moved(self):
+        w, h = _target_size("portrait", paper_size="A4")
+        margin = mm_to_px(_PAGE_MARGIN_MM, _DPI)
+        footer = _footer_rect(BRAND_MARK, MAP_CREDIT, TypeScale(_DPI), w, h)
+        title = Rect(margin, h - margin - 300, margin + 400, h - margin)
+
+        assert _title_clear_of_footer(title, footer, _DPI) == title
+
+    @pytest.mark.parametrize("theme", [LIGHT_THEME, DARK_THEME])
+    def test_its_surface_is_painted_in_the_corner(self, project_id, monkeypatch, theme):
+        background = (200, 60, 140)  # unlike either card surface
+        seen = _spy_footer_and_title(monkeypatch)
+        body = {**_with_config(theme=theme.name), "paper_size": "A4",
+                "orientation": "portrait"}
+        png_bytes, _ = render_poster_preview(
+            project_id, 1, body,
+            tile_fetcher=lambda z, x, y: _solid_tile(background))
+
+        rect = seen["footer"][0]["rect"]
+        with Image.open(io.BytesIO(png_bytes)) as img:
+            pixels = img.convert("RGB").load()
+            surface = sum(
+                _nearest(pixels[x, y], theme.card_bg, background) == theme.card_bg
+                for x in range(int(rect.left), int(rect.right))
+                for y in range(int(rect.top), int(rect.bottom)))
+        assert surface > (rect.right - rect.left) * (rect.bottom - rect.top) / 2

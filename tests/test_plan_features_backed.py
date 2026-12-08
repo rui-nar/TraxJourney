@@ -53,6 +53,12 @@ _CODE_BACKED: dict[str, tuple[tuple[str, str], ...]] = {
         ("POST", "/api/projects/{trip_id}/share"),
         ("GET", "/api/share/{token}"),
     ),
+    # api/poster.py and api/video.py render the mark unless the requester's plan
+    # may remove it (#713); the gate itself is tested with each renderer.
+    "Exports without the TraxJourney mark": (
+        ("POST", "/api/projects/{trip_id}/poster"),
+        ("POST", "/api/projects/{trip_id}/video"),
+    ),
 }
 
 

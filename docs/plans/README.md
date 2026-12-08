@@ -13,6 +13,7 @@ the plan.
 | Plan | Issues | Delivered in |
 |---|---|---|
 | [BACKUP_SELECTOR_PLAN](BACKUP_SELECTOR_PLAN.md) | #625 | PR #627 |
+| [BRAND_MARK_PLAN](BRAND_MARK_PLAN.md) | #713 | — |
 | [BILLING_STORES_PLAN](BILLING_STORES_PLAN.md) | #482 #581 | in delivery |
 | [CLIENT_STATE_MAP_PLAN](CLIENT_STATE_MAP_PLAN.md) | #418 #294 #379 #278 #397 #478 #401 | PRs #564, #571 |
 | [CRAWLABLE_HOME_PLAN](CRAWLABLE_HOME_PLAN.md) | #710 | — |

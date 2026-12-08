@@ -37,6 +37,7 @@ from src.billing import subscriptions as subs
 from src.billing.app_store import get_app_store
 from src.billing.entitlements import (
     billing_enabled,
+    brand_mark_removable,
     duplicate,
     governing_row,
     limits_for_user,
@@ -260,6 +261,12 @@ class BillingMeOut(BaseModel):
                     "none does. During a trial it can be weaker than `plan`; "
                     "it is the plan the account pays for",
     )
+    brand_mark_removable: bool = Field(
+        default=False,
+        description="True when the account may export posters, videos and "
+                    "share images without the TraxJourney mark: a paid plan "
+                    "of its own (a trial alone does not count), or billing off",
+    )
 
 
 class CheckoutOut(BaseModel):
@@ -324,6 +331,7 @@ def billing_me(current_user: Annotated[dict, Depends(get_current_user)]):
         state = plan_state(sess, user_info_id, now)
         plan = state.plan
         limits = limits_for_user(sess, user_info_id, now)
+        removable = brand_mark_removable(sess, user_info_id, now)
         usage = UsageOut(
             projects=project_count(sess, user_info_id),
             storage_bytes=storage_used(sess, user_info_id),
@@ -380,6 +388,7 @@ def billing_me(current_user: Annotated[dict, Depends(get_current_user)]):
         over_plan=bool(over),
         over_plan_reasons=over,
         subscribed_plan=state.subscribed_plan,
+        brand_mark_removable=removable,
     )
 
 
