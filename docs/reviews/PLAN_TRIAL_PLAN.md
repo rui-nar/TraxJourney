@@ -152,6 +152,30 @@ from the REVIEW.md §5 table, with no triager run.
 - Override: —
 - Outcome: — (noted on #717 for whoever adds a second grant source)
 
+## Unit review U2 — 2026-12-08, reviewed at bc0decf3 (diff from 4d1e5c07)
+
+DELIVERY.md §5 point 3 (authentication and stored data). Triage approved by
+the orchestrator under the owner's delegation of 2026-12-07; decided straight
+from the REVIEW.md §5 table, with no triager run.
+
+### U2R1-1 — A registration interrupted between its two commits can only be finished through the legacy login branch, which grants no trial
+- Trigger: a new user registers while the API restarts or the profile insert times out on the write lock → the LocalUser survives, the retry gets 409, they sign in, the legacy branch creates the profile with no trial and nothing logged
+- Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: a WARNING (account id only) in `login`'s legacy branch when billing is on and trials are configured, with a test
+- Override: —
+- Outcome: guard added (87af5914)
+
+### U2R1-2 — No test fails if the trial is started on the Google or Apple sign-in path for an existing account without one
+- Trigger: a later edit moves `_start_trial` out of the create branch → every pre-existing account gets a trial at its next sign-in and the suite stays green. No current code does this
+- Scores: trigger=theoretical, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: —
+
 ## Delivery
 
 Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
@@ -159,9 +183,9 @@ Split not shown to the owner before dispatch: silent run (owner's instruction of
 | Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
 |---|---|---|---|---|---|---|---|
 | U1 | Grants and the plan in force | Opus | S4 | 1 | no | yes | U1R1-1, U1R1-2 (both rejected) |
-| U2 | Start the trial at sign-up | Opus | S5 | | | | |
+| U2 | Start the trial at sign-up | Opus | S5 | 1 (+ guard commit) | no | yes | U2R1-1 (guard), U2R1-2 (rejected) |
 | U3 | An over-plan account cannot add data | Opus | S5 | | | | |
-| U4 | `/me` and the admin view report the trial | Opus | S4 | | | | |
-| U5 | Trial e-mails | Opus | S5 | | | | |
+| U4 | `/me` and the admin view report the trial | Opus | S4 | 1 | no | yes | — |
+| U5 | Trial e-mails | Opus | S5 | 1 | no | yes | — |
 | U6 | Client: show the trial and the pause | Sonnet | — | | | | |
 | U7 | Documentation and terms | Sonnet | — | | | | |
