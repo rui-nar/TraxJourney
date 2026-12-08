@@ -57,3 +57,15 @@ the prompt. Left as it is: a validation build asking on every commit is worse
 than not asking, and the system prompt cannot be exercised reliably outside a
 store install anyway. The first real exercise of the prompt is a store
 release (noted for the owner).
+
+## Round 3 — 2026-12-08, reviewed at 36b96b01 (the plugin replaced by the project's own platform channel)
+
+CI's Android build could not build `in_app_review` 2.0.12 under AGP 9.3.1
+with built-in Kotlin, so the plugin was replaced by a `MethodChannel`
+(`traxjourney/store_review`) with native code in `MainActivity.kt` and
+`AppDelegate.swift`.
+
+No findings. Two things the reviewer could not settle by reading, both left
+to CI's Android compile and release build: that the Play review library
+exposes the `Task` type the Kotlin uses, and that no plugin pulls the old
+monolithic Play Core (duplicate classes).
