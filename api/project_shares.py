@@ -29,6 +29,9 @@ from api.project_access import resolve_trip
 from models.project_db import DBMemory, DBShareMemoryContent, DBShareVisit
 from models.user import LocalUser, UserInfo
 from src.utils.encryption_check import is_encrypted_envelope
+from src.utils.logging import get_logger
+
+_log = get_logger(__name__)
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -106,13 +109,24 @@ def _evict_revoked(token: Optional[str]) -> None:
     After the commit that removes the token, never before (#712, R1-3): a
     request landing between an eviction and the commit would still find the
     token and cache the trip under it again for 60 s.
+
+    The share lookups go first: they are what makes every share route answer
+    404, and the tile eviction waits on the token's tile lock, which a running
+    pre-render holds for its whole loop. A failure of the tile eviction is
+    logged and leaves the (already done) share eviction in place; the revoke
+    itself is committed either way.
     """
     if not token:
         return
     from src.tile_renderer import invalidate_tile_cache
     from api.share import invalidate_share_cache
-    invalidate_tile_cache(token)
     invalidate_share_cache(token)
+    try:
+        invalidate_tile_cache(token)
+    except Exception as exc:
+        # The type only: an OSError's text carries the tile path, token and all.
+        _log.warning("revoke: clearing a revoked link's tiles failed (%s)",
+                     type(exc).__name__)
 
 
 def _delete_share_memory_content(sess, project_id: int, token_type: str) -> None:

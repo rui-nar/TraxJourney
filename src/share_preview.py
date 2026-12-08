@@ -75,6 +75,13 @@ _DOT_RADIUS = 9
 
 _NAME_PX = 64
 _NAME_LINES = 2
+# Trip names have no length limit, and every measure below is linear in the
+# text, so the name is cut to this many characters before anything is
+# measured. The narrowest glyph of the bold face at 64 px is about 19 px
+# (DejaVu's apostrophe), so two 500 px lines hold at most ~52 characters:
+# 200 leaves a wide margin and never changes what is drawn for a name that
+# could fit.
+_NAME_MAX_CHARS = 200
 _DATE_PX = 34
 _MARK_PX = 22
 # The size coverage is asked at (see _runs).
@@ -163,7 +170,9 @@ def drawable_name(name: Optional[str]) -> Optional[str]:
     Presentation marks (variation selectors, the zero-width joiner) do not
     count: no face has a glyph for them, and "Iceland ❄️" must keep its name.
     """
-    stored = " ".join(_stored_name(name).split())
+    # Cut first (see _NAME_MAX_CHARS): what lies past the cut is never drawn,
+    # so it is neither checked nor part of the card's key.
+    stored = " ".join(_stored_name(name).split())[:_NAME_MAX_CHARS].rstrip()
     if not stored:
         return None
     stack = _stack("bold", _PROBE_PX)
@@ -258,8 +267,12 @@ def _width(text: str, weight: str, size_px: int) -> float:
     return measure_runs(_runs(text, weight, size_px))
 
 
-def _wrap(text: str, weight: str, size_px: int, max_width: float) -> List[str]:
-    """Greedy word wrap; a single word wider than a line keeps its own line."""
+def _wrap(text: str, weight: str, size_px: int, max_width: float,
+          max_lines: int) -> List[str]:
+    """Greedy word wrap; a single word wider than a line keeps its own line.
+
+    Stops once it has one line more than *max_lines* — enough for the caller
+    to know the text was cut."""
     lines: List[str] = []
     current = ""
     for word in text.split():
@@ -268,6 +281,8 @@ def _wrap(text: str, weight: str, size_px: int, max_width: float) -> List[str]:
             current = trial
         else:
             lines.append(current)
+            if len(lines) > max_lines:
+                return lines
             current = word
     if current:
         lines.append(current)
@@ -277,16 +292,24 @@ def _wrap(text: str, weight: str, size_px: int, max_width: float) -> List[str]:
 def _fit_line(text: str, weight: str, size_px: int, max_width: float,
               force_ellipsis: bool) -> str:
     """*text* cut by characters (a long word has no space to wrap at) so that
-    it fits, with an ellipsis when anything was cut or *force_ellipsis*."""
+    it fits, with an ellipsis when anything was cut or *force_ellipsis*.
+
+    The longest fitting prefix is found by bisection: a logarithmic number of
+    measures, not one per character removed."""
     if not force_ellipsis and _width(text, weight, size_px) <= max_width:
         return text
-    cut = text
-    while cut:
-        candidate = cut.rstrip() + "…"
-        if _width(candidate, weight, size_px) <= max_width:
-            return candidate
-        cut = cut[:-1]
-    return "…"
+
+    def fits(n: int) -> bool:
+        return _width(text[:n].rstrip() + "…", weight, size_px) <= max_width
+
+    lo, hi = 0, len(text)  # fits(lo) is assumed; find the largest n that fits
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(mid):
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip() + "…"
 
 
 def _draw_text_line(card: Image.Image, text: str, weight: str, size_px: int,
@@ -332,7 +355,7 @@ def render_card(features: Sequence[Dict[str, Any]], name: Optional[str],
 
     lines: List[str] = []
     if name:
-        wrapped = _wrap(name, "bold", _NAME_PX, text_w)
+        wrapped = _wrap(name[:_NAME_MAX_CHARS], "bold", _NAME_PX, text_w, _NAME_LINES)
         lines = wrapped[:_NAME_LINES]
         cut = len(wrapped) > _NAME_LINES
         lines = [_fit_line(line, "bold", _NAME_PX, text_w, cut and i == len(lines) - 1)

@@ -23,6 +23,7 @@ import json
 import logging
 import socket
 import threading
+import time
 import urllib.request
 
 import httpx
@@ -404,11 +405,71 @@ def test_revoke_evicts_after_its_commit(env, monkeypatch, path, token, column):
 
     assert env.client.delete(f"/api/projects/{_trip_id(env)}/{path}").status_code == 204
 
+    # The share lookups first: they are what turns every share route to 404,
+    # and the tile eviction can wait on a running pre-render (U1R1-1).
     evictions = [e for e in events if e != "commit"]
-    assert evictions == [("tiles", token, True), ("share", token, True)]
+    assert evictions == [("share", token, True), ("tiles", token, True)]
     last_commit = max(i for i, e in enumerate(events) if e == "commit")
     assert events.index(evictions[0]) > last_commit
     assert _get(env.client, token).status_code == 404
+
+
+@pytest.mark.parametrize("path,token", [
+    ("share", TOKEN), ("share/no-memories", TOKEN_NO_MEM),
+])
+def test_a_revoked_link_is_404_while_a_prerender_holds_the_tiles_lock(env, path, token):
+    """A pre-render holds the token's tile lock for its whole loop; the
+    revoke's tile eviction waits for it, the share routes must not."""
+    routes = [f"/api/share/{token}", f"/api/share/{token}/meta",
+              f"/api/share/{token}/preview.png"]
+    for route in routes:
+        assert env.client.get(route).status_code == 200, route  # all cached
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with tile_renderer._token_lock(token):
+            held.set()
+            release.wait(60)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    revoke: dict = {}
+    revoker = threading.Thread(target=lambda: revoke.update(
+        resp=TestClient(env.client.app).delete(f"/api/projects/{_trip_id(env)}/{path}")))
+    try:
+        assert held.wait(5)
+        revoker.start()
+        deadline = time.monotonic() + 15
+        while env.client.get(routes[0]).status_code != 404:
+            assert time.monotonic() < deadline, "the revoked link still answers"
+            time.sleep(0.05)
+        for route in routes:
+            assert env.client.get(route).status_code == 404, route
+        assert revoker.is_alive()  # still waiting on the tiles' lock
+        assert not release.is_set()
+    finally:
+        release.set()
+        holder.join(5)
+        revoker.join(20)
+    assert revoke["resp"].status_code == 204
+
+
+def test_a_failing_tile_eviction_leaves_the_revoke_and_its_share_eviction(
+        env, monkeypatch, caplog):
+    assert _get(env.client).status_code == 200
+
+    def boom(token):
+        raise OSError(f"cannot remove data/tiles/{token}")
+
+    monkeypatch.setattr(tile_renderer, "invalidate_tile_cache", boom)
+    with caplog.at_level(logging.WARNING):
+        resp = TestClient(env.client.app, raise_server_exceptions=False).delete(
+            f"/api/projects/{_trip_id(env)}/share")
+    assert resp.status_code == 204
+    assert _get(env.client).status_code == 404
+    assert env.client.get(f"/api/share/{TOKEN}").status_code == 404
+    assert not any(TOKEN in f"{r.getMessage()} {r.exc_text or ''}" for r in caplog.records)
 
 
 # ── The words ────────────────────────────────────────────────────────────────
@@ -485,6 +546,34 @@ def test_odd_trips_through_the_route(env, change):
     assert _png_size(resp.content) == (1200, 630)
     if change == "backslash":
         assert env.render_args[-1][1] == "C:\\Trips\\1 \\g<0> \\"
+
+
+_FEATURES = [{"geometry": {"coordinates": [[7.0, 46.0], [7.5, 46.3]]},
+              "properties": {"type": "activity"}}]
+
+
+@pytest.mark.parametrize("name", [
+    "x" * 200_000,                 # one unbroken word: the cut used to be quadratic
+    ("Lake " * 40_000).strip(),    # 200,000 characters of words: one measure per word
+], ids=["unbroken", "words"])
+def test_a_huge_name_draws_quickly(env, name):
+    """Trip names have no length limit and the card is public (U1R1-2)."""
+    share_preview.render_card(_FEATURES, "Warm the fonts", None)
+    started = time.monotonic()
+    png = share_preview.render_card(_FEATURES, share_preview.drawable_name(name), None)
+    raw = share_preview.render_card(_FEATURES, name, None)  # no caller-side cut
+    elapsed = time.monotonic() - started
+    assert _png_size(png) == _png_size(raw) == (1200, 630)
+    assert elapsed < 2.0, elapsed
+
+
+def test_a_huge_name_through_the_route(env):
+    _set_trip(env, name="y" * 200_000)
+    started = time.monotonic()
+    resp = _get(env.client)
+    assert resp.status_code == 200
+    assert _png_size(resp.content) == (1200, 630)
+    assert time.monotonic() - started < 5.0
 
 
 def test_a_drawing_failure_is_a_404_with_one_warning(env, monkeypatch, caplog):
