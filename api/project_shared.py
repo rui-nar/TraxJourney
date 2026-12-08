@@ -275,8 +275,21 @@ def queue_stats_refresh(background_tasks, project_id: int) -> None:
 
 
 def queue_share_tiles_refresh(background_tasks, project_id: int) -> None:
-    """Re-render a shared project's map tiles off the request path (issue #173)."""
+    """Re-render a shared project's map tiles off the request path (issue #173).
+
+    The share lookups cached in *this* process are evicted first, before the
+    refresh is queued (#712, Decision 7a): with a broker the refresh runs in a
+    worker whose own eviction never reaches this process, and the link's page,
+    map and preview would show the old trip for up to 60 s.
+    """
+    from api.share import invalidate_share_cache
     from src.jobs.queue import QUEUE_DEFAULT, enqueue
 
+    with get_session() as sess:
+        row = sess.get(DBProject, project_id)
+        tokens = ([t for t in (row.share_token, row.share_token_no_memories) if t]
+                  if row is not None else [])
+    for token in tokens:
+        invalidate_share_cache(token)
     enqueue(QUEUE_DEFAULT, _refresh_share_tiles, project_id,
             background_tasks=background_tasks)

@@ -91,15 +91,28 @@ def revoke_share_link(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
-        if row.share_token:
-            from src.tile_renderer import invalidate_tile_cache
-            from api.share import invalidate_share_cache
-            invalidate_tile_cache(row.share_token)
-            invalidate_share_cache(row.share_token)
+        token = row.share_token
+        if token:
             _delete_share_memory_content(sess, row.id, "full")
         row.share_token = None
         sess.add(row)
         sess.commit()
+    _evict_revoked(token)
+
+
+def _evict_revoked(token: Optional[str]) -> None:
+    """Drop a revoked token's tiles and cached share lookups.
+
+    After the commit that removes the token, never before (#712, R1-3): a
+    request landing between an eviction and the commit would still find the
+    token and cache the trip under it again for 60 s.
+    """
+    if not token:
+        return
+    from src.tile_renderer import invalidate_tile_cache
+    from api.share import invalidate_share_cache
+    invalidate_tile_cache(token)
+    invalidate_share_cache(token)
 
 
 def _delete_share_memory_content(sess, project_id: int, token_type: str) -> None:
@@ -221,14 +234,11 @@ def revoke_share_link_no_memories(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = resolve_trip(sess, user_info_id, trip_id, min_role="co-owner")
-        if row.share_token_no_memories:
-            from src.tile_renderer import invalidate_tile_cache
-            from api.share import invalidate_share_cache
-            invalidate_tile_cache(row.share_token_no_memories)
-            invalidate_share_cache(row.share_token_no_memories)
+        token = row.share_token_no_memories
         row.share_token_no_memories = None
         sess.add(row)
         sess.commit()
+    _evict_revoked(token)
 
 
 def _visitor_key(owner_id: int, visitor_id: int) -> str:
