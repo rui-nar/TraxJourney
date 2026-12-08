@@ -69,9 +69,11 @@ plan feature and is not removable.
 
 2. **Who may remove it: one server rule.**
    `entitlements.brand_mark_removable(sess, user_info_id) -> bool` is `True`
-   when billing is off, or when the plan in force is not Free **and does not
-   come from a trial** (#718's `plan_state(...)`: `plan != FREE and not
-   from_trial`; an administrator's override to a paid plan counts as paid).
+   when billing is off, or when the account has a paid plan **of its own,
+   whatever a trial adds** — from #718's `plan_state(...)`: with an
+   administrator's override, `plan != FREE`; otherwise
+   `subscribed_plan != FREE`. (`from_trial` is not the test: it is also true
+   for a subscriber whose trial outranks the plan they bought, R2-1.)
    It does not look at `quotas_enforced()`: the mark is a plan feature, not a
    quota, and applies as soon as billing is on. *Rules out* tying it to quota
    enforcement, which would make "removable on paid plans" false on a server
@@ -130,8 +132,13 @@ plan feature and is not removable.
      too. The footer is drawn last, after the title card and the legend. The
      title card can be dragged anywhere, including this corner (R1-1): when
      its resolved rectangle intersects the footer's, the title card is moved
-     up until its bottom edge is one gutter above the footer. The footer is
-     one line of 6.5 pt text, so the move is a few millimetres.
+     up until its bottom edge is one gutter above the footer, but never above
+     the top page margin (a title card too tall to clear the footer stays at
+     the margin and the footer is printed over its corner). The move is made
+     where the title rectangle is resolved, **before** card placement, so
+     the rectangle given to `obstacles` and the rectangle drawn are the same
+     one (R2-2). The footer is one line of 6.5 pt text, so the move is a few
+     millimetres.
    - *Video:* the end card's footer. Mark on: `BRAND_MARK`; below it, smaller,
      the map credit. Mark off: the credit only. The title card is unchanged.
    - *Share image:* a strip along the bottom edge **of the map area**, not
@@ -234,7 +241,8 @@ REVIEW.md defaults apply, with these additions:
   billing on and Free → `False`, with quotas enforced and not enforced;
   billing on and each paid plan → `True`; admin override to a paid plan →
   `True`; an account in a live trial with no subscription → `False`; an
-  account with a paid subscription and a trial → `True`; `/api/billing/me` carries the field in each case.
+  account that bought Tier 1 during a live Tier 2 trial → `True`; an
+  account whose subscription equals or outranks its trial → `True`; `/api/billing/me` carries the field in each case.
   `tests/test_brand.py` pins `BRAND_MARK` contains `APP_NAME` and
   `SITE_HOST`. `pytest tests/test_brand_mark_rule.py tests/test_brand.py
   tests/test_plan_features_backed.py tests/test_billing*.py -q` passes, and
@@ -275,8 +283,10 @@ REVIEW.md defaults apply, with these additions:
   the credit only; its rectangle lies inside the page margin at the
   bottom-right in A4 and A0, portrait and landscape, and no card rectangle
   intersects it in the perimeter layout; with `title_position` `{x: 1, y: 1}`
-  the title card's rectangle ends above the footer's and the footer is drawn
-  after it; pixels of the footer surface are
+  the title card's rectangle ends above the footer's, the footer is drawn
+  after it, the rectangle passed to card placement as an obstacle is the
+  moved one, and a title card as tall as the usable page keeps its top at
+  the margin; pixels of the footer surface are
   present in that corner. API tests: a Free account (billing on) posting
   `brand_mark: false` has `true` stored and rendered, on create and on
   preview; a paid account and a billing-off server keep `false`; a request

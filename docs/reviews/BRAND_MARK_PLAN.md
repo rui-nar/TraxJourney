@@ -53,3 +53,27 @@ Envelope questions, answered by the orchestrator:
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: U1 owns the constant; U2 and U3 import it)
+
+## Round 2 — 2026-12-08, reviewed at 70bbe3de (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Two findings, both decided by the orchestrator straight from the
+REVIEW.md §5 table, with no triager run.
+
+### R2-1 — Decision 2's rule refuses a paying subscriber whose trial outranks the plan they bought
+- Trigger: a new account buys Tier 1 during its Tier 2 trial and opens the poster or video dialog → `from_trial` is true, the mark cannot be removed although the Tier 1 card advertises it, until the trial ends
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 2 tests `subscribed_plan`, or the override's plan; U1 acceptance pins the Tier 1-in-Tier 2-trial case)
+
+### R2-2 — The title-card move states neither its order relative to card placement nor a bound at the top margin
+- Trigger: a user drags the title card into the bottom-right corner above a pinned memory and the implementer moves it at draw time → placement avoided the un-moved rectangle and the moved title covers the edge of a card; a very tall title card is pushed above the top margin
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 9 — the move happens where the rectangle is resolved, before placement, bounded by the top margin; U2 acceptance covers both)
