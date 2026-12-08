@@ -93,4 +93,4 @@ Triage approved by the orchestrator under the owner's delegation of
 - Revisit when: —
 - Guard: a week closes one day after its last window ends (`FUNNEL_GRACE_DAYS`), and `late` starts one day after closing so that the poster retention is still respected; tests for the grace day and for a job finishing after the window
 - Override: —
-- Outcome: pending (fix unit on unit/715-u1)
+- Outcome: guard added (74acc1f1); the fix commit was re-reviewed on its own with no findings
