@@ -226,6 +226,12 @@ class PolarstepsImportNotifier extends ChangeNotifier {
   /// Why the last completion could not start (the steps reload failed).
   String? completionError;
 
+  /// An import of the chosen Polarsteps trip has run on this screen. Only
+  /// then is the selection of steps not yet imported the user's choice, which
+  /// [completeImport] carries on with; before, it is the pre-selection of
+  /// every new step (I1-1).
+  bool _importRanHere = false;
+
   /// "Complete the import" is offered: the trip has photos left out, or the
   /// last run left selected steps out. Never while something runs.
   bool get canCompleteImport {
@@ -300,6 +306,7 @@ class PolarstepsImportNotifier extends ChangeNotifier {
     ownsTrip = false;
     isLoadingSteps = true;
     error = null;
+    _importRanHere = false;
     _resetRunResult();
     fetchSummary = null;
     fetchSummaryUnavailable = false;
@@ -349,6 +356,7 @@ class PolarstepsImportNotifier extends ChangeNotifier {
     selectedStepIds.clear();
     alreadyImportedIds.clear();
     ownsTrip = false;
+    _importRanHere = false;
     _resetRunResult();
     fetchSummary = null;
     fetchSummaryUnavailable = false;
@@ -506,6 +514,7 @@ class PolarstepsImportNotifier extends ChangeNotifier {
     }
 
     isImporting = true;
+    _importRanHere = true;
     importedCount = 0;
     importTotal = toImport.length;
     error = null;
@@ -890,9 +899,15 @@ class PolarstepsImportNotifier extends ChangeNotifier {
   /// Bring in what a plan left out, as one run: reload the steps listing —
   /// it names the memory each imported step became — keeping the user's
   /// selection; re-sync (merge), one after the other, the steps whose memory
-  /// has photos left out; then import the selected steps not yet imported.
+  /// has photos left out; then, when an import ran on this screen, import the
+  /// selected steps not yet imported — those the run failed or never started.
   /// Both are idempotent: the server dedupes memories by step id and photos
   /// by content.
+  ///
+  /// On a screen where no import ran, the selection is only the
+  /// pre-selection of every new step, not a choice: the completion then
+  /// re-syncs and creates no memory, and the selection stays for the import
+  /// button (I1-1).
   ///
   /// False when the reload failed: nothing was started, [completionError]
   /// says so, and the action stays offered.
@@ -935,7 +950,7 @@ class PolarstepsImportNotifier extends ChangeNotifier {
         }
       }
       // Counts the steps it never starts when the re-syncs met a limit.
-      await _importSelected(ref);
+      if (_importRanHere) await _importSelected(ref);
       hasRunResult = true;
       return true;
     } finally {

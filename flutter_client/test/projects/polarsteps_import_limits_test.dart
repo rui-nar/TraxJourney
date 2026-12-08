@@ -429,6 +429,55 @@ void main() {
       expect(notifier.selectedStepIds, {1, 2, 3});
       _expectNoRawText();
     });
+
+    test(
+        'on a later visit, with no import run here: re-syncs the imported '
+        'steps only, creates no memory, and keeps the pre-selection (I1-1)',
+        () async {
+      final leftOut = _summary(
+        leftOut: 2,
+        memories: {
+          '100': {'pending': 0, 'left_out': 2},
+        },
+        quota: _quota('storage', accountId: 1),
+      );
+      // Read when the trip is chosen, then by the completion.
+      final server = _Server()
+        ..summaries = [leftOut, leftOut, _summary()]
+        ..listing = [
+          _step(1, photos: 2, imported: true, memoryId: 100),
+          _step(2, photos: 1, imported: true, memoryId: 101),
+          _step(3, photos: 1),
+          _step(4),
+        ];
+      const ref = ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1);
+      final n = PolarstepsImportNotifier(client: server.client)
+        ..projectRef = ref;
+      addTearDown(n.dispose);
+
+      await n.selectTrip({'id': 1, 'name': 'Lisbon'});
+      // The screen's ordinary pre-selection: every step not yet imported.
+      expect(n.selectedStepIds, {3, 4});
+      expect(n.canCompleteImport, isTrue);
+      final before = server.sent.length;
+
+      expect(await n.completeImport(ref), isTrue);
+
+      final completion = server.sent.sublist(before);
+      expect(
+          completion
+              .where((r) => r.url.path.endsWith('/photos/resync'))
+              .map((r) => r.url.path),
+          ['/api/memories/100/photos/resync']);
+      expect(
+          completion.where(
+              (r) => r.method == 'POST' && r.url.path == '/api/memories/'),
+          isEmpty);
+      expect(n.lastRunAdded, 0);
+      expect(n.stepsNotStarted, 0);
+      // Still there for the import button, as before the tap.
+      expect(n.selectedStepIds, {3, 4});
+    });
   });
 
   testWidgets(

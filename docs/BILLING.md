@@ -300,7 +300,9 @@ left the photo out. The key is the URL exactly as posted, hashed with SHA-256
 - **Refused by the route.** A from-url post that the route itself refuses with
   a plan refusal (the account or the trip is over its plan) is recorded as
   `left_out` before the 402 goes out, in a transaction of its own so that the
-  refusal does not undo it. There is no size for it. The route writes this
+  refusal does not undo it. The refusal brings no size of its own: the record
+  keeps the size of the `left_out` or `retrying` row it replaces, and has none
+  when there was no such row or it had no size. The route writes this
   record, and the `queued` one, on the request path.
 - **Posting again.** A post replaces that URL's row by a delete and an insert,
   so a re-sync never counts a photo twice. A row's id is never reused
@@ -334,8 +336,8 @@ background fetches have finished.
 
 #### Importing from Polarsteps
 
-- **It stops at an account-level refusal.** A `quota_exceeded` with `resource`
-  `projects` or `storage`, on a memory or on a photo, ends the run: nothing
+- **It stops at an account-level refusal.** A `quota_exceeded` with any
+  `resource` but `trip_days`, on a memory or on a photo, ends the run: nothing
   further is started and what is in flight finishes. Steps never started stay
   selected.
 - **It continues past `trip_days`.** Each step is judged on its own date, so
