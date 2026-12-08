@@ -14,7 +14,7 @@ The downgrade drops the table: what was recorded is lost, and the previous
 server never reads it.
 
 Revision ID: d2a7c4e9b815
-Revises: c8e1a4d7f2b6
+Revises: d3f7b2a9c541
 Create Date: 2026-12-08 00:00:00.000000
 
 """
@@ -26,7 +26,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = 'd2a7c4e9b815'
-down_revision: Union[str, Sequence[str], None] = 'c8e1a4d7f2b6'
+down_revision: Union[str, Sequence[str], None] = 'd3f7b2a9c541'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

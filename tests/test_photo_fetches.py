@@ -684,7 +684,7 @@ def test_the_summary_is_not_cached(env):
 
 # ── Migration ─────────────────────────────────────────────────────────────────
 
-_PREV_REV = "c8e1a4d7f2b6"  # down_revision of d2a7c4e9b815
+_PREV_REV = "d3f7b2a9c541"  # down_revision of d2a7c4e9b815
 
 
 def test_the_migration_upgrades_downgrades_and_upgrades_again_with_data(tmp_path, monkeypatch):
