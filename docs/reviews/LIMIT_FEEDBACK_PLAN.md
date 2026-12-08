@@ -262,3 +262,80 @@ Envelope questions, answered by the orchestrator:
 - Guard: —
 - Override: —
 - Outcome: deferred; listed for the owner in the delivery report (the fix is to move the write to the thread pool)
+
+## Integrated review I1 — 2026-12-08, reviewed at 2dad4b6d (feat/716-limit-feedback against origin/main)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+
+### I1-1 — On a later visit, "Complete the import" also imports every step the user chose not to import the first time
+- Trigger: a user imports only some steps, photos are left out; later they tap "Complete the import" on a fresh import screen → every step they had deselected is created as a memory and its photos queued against storage that is already full
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (a9240d86, ef34937a): new steps are imported by the completion only after an import on the same screen; on a later visit it only re-syncs
+
+### I1-2 — Completing the import from the banner on the view screen leaves that screen showing the old trip
+- Trigger: a user taps "Complete the import" on the view screen's banner, completes it and comes back → the banner goes but the screen shows the memories and photos it had before
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (a9240d86): the view's own notifier reloads the trip and polls for photos when the import screen closes
+
+### I1-3 — A refusal recorded while its dialog is being dismissed is never shown, then opens the sheet after a later unrelated save
+- Trigger: a user saves a segment, encounter, person, memory or journal entry and dismisses the dialog before the server answers 402 → nothing is shown; the next successful memory or journal save, or avatar upload, opens the upgrade sheet
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: a user reports an upgrade sheet with no refused action before it; issue #731
+- Guard: —
+- Override: —
+- Outcome: deferred (#731)
+
+## Integrated review I2 — 2026-12-08, reviewed at ef34937a (the I1 fixes only, unit/716-f1)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+
+### I2-1 — Leaving the import screen while a run is still going reloads the view screen once, too early, and never again
+- Trigger: an editor opens the import screen from the view screen's banner, starts a run and presses Back while it is running → the view shows only what existed at that moment; later memories and photos appear only after the trip is reopened
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=M/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: issue #730; not a regression (before the fix the view showed the whole old trip)
+- Guard: —
+- Override: —
+- Outcome: deferred (#730)
+
+### I2-2 — The view screen reloads the whole trip every time the import screen closes, even when nothing was imported
+- Trigger: an editor opens the import screen from the view screen's banner and presses Back without running anything → the view drops to its loading state and fetches the trip again
+- Scores: trigger=concrete, impact=degraded-ux, detect=user-visible, later=cheap, fix=M/local, confidence=verified
+- Decision: Defer (D8)
+- Revisit when: issue #730
+- Guard: —
+- Override: —
+- Outcome: deferred (#730)
+
+## Delivery
+
+Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | `account_id` on the refusal, video limits in the plan limits | Sonnet | — | 1 | no | yes | — |
+| U2 | Photo fetch records, the summary route, the daily sweep | Opus | S4 | 1 (+ two commits from the unit review) | no | yes | U2R1-1, U2R1-2 (deferred, #729) |
+| U3 | Client: whose limit it is, the owner line, the upgrade sheet's result | Sonnet | — | 1 | no | yes | I1-3 (deferred, #731) |
+| U4 | Client: dialogs report their own refusals | Opus | S2 | 1 | no | yes | I1-3 (deferred, #731) |
+| U5 | Client: the import stops, waits and completes; the left-out banner | Opus | S2 | 1 | no | yes | I1-1, I1-2 |
+| U6 | Documentation and launch checks | Sonnet | — | 1 | no | yes; two loose sentences noted, corrected in F1 | — |
+| F1 | Fix: later-visit completion, view reload after import, doc sentences | Opus | S2 | 1 (+ one docs commit, scope extended to a third sentence) | no | yes | I2-1, I2-2 (both deferred, #730) |
+
+Checks on the integrated branch (2dad4b6d, before the fix unit): full Python
+suite 9180 passed, 39 skipped; `flutter analyze` clean; `flutter test` 3397
+passed. After the fix unit (ef34937a): `flutter analyze` clean, `flutter test`
+3399 passed, and the docs tests pass.
+
+Follow-up issues: #726, #727, #728 (the three items of Decision 11), #729
+(U2R1-2), #730 (I2-1, I2-2), #731 (I1-3), #732 (R2-4), #733 (R2-3).
