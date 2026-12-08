@@ -4,6 +4,7 @@
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:traxjourney_client/src/billing/billing_service.dart';
 import 'package:traxjourney_client/src/projects/poster_config_dialog.dart';
 
 const _defaults = PosterConfigOptions(
@@ -31,6 +32,23 @@ const _memoryDefaultsOn = [
   'Counters',
 ];
 
+/// A [BillingService] answering `status()` with a plan that does or does not
+/// allow turning the mark off; [removable] null leaves the field out, as an
+/// older server does.
+class _Billing implements BillingService {
+  final bool? removable;
+  _Billing(this.removable);
+
+  @override
+  Future<BillingStatus> status() async => BillingStatus.fromJson({
+        'billing_enabled': true,
+        'brand_mark_removable': ?removable,
+      });
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// Opens the dialog and applies [selectTheme]/[toggleTitles], leaving it open
 /// so a test can either inspect the live preview or press an action itself.
 Future<void> _openDialog(
@@ -39,6 +57,7 @@ Future<void> _openDialog(
   String? selectTheme,
   String? selectLayout,
   void Function(PosterConfigOptions)? onConfirm,
+  BillingService? billing,
 }) async {
   await tester.pumpWidget(MaterialApp(
     home: Scaffold(
@@ -49,6 +68,7 @@ Future<void> _openDialog(
               context: context,
               builder: (_) => PosterConfigDialog(
                 onConfirm: (opts) => onConfirm?.call(opts),
+                billing: billing,
               ),
             ),
             child: const Text('open'),
@@ -90,6 +110,7 @@ Future<PosterConfigOptions?> _openAndConfirm(
   String? selectTheme,
   String? selectLayout,
   bool cancel = false,
+  BillingService? billing,
 }) async {
   PosterConfigOptions? result;
   await _openDialog(
@@ -98,6 +119,7 @@ Future<PosterConfigOptions?> _openAndConfirm(
     selectTheme: selectTheme,
     selectLayout: selectLayout,
     onConfirm: (opts) => result = opts,
+    billing: billing,
   );
 
   // "Preview" is ambiguous with the live preview card's own section heading
@@ -305,4 +327,48 @@ void main() {
       }
     });
   }
+
+  group('the TraxJourney mark (BRAND_MARK_PLAN U4)', () {
+    const label = 'Show the TraxJourney mark';
+
+    testWidgets('no checkbox, and no key sent, when the plan says no or '
+        'says nothing', (tester) async {
+      for (final removable in [false, null]) {
+        final result =
+            await _openAndConfirm(tester, billing: _Billing(removable));
+        expect(find.text(label), findsNothing);
+        expect(result!.toJson().containsKey('brand_mark'), isFalse);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('a permitted account sees it on and sends brand_mark true',
+        (tester) async {
+      await _openDialog(tester, billing: _Billing(true));
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+      expect(
+          tester
+              .widget<CheckboxListTile>(
+                  find.widgetWithText(CheckboxListTile, label))
+              .value,
+          isTrue);
+    });
+
+    testWidgets('turning it off puts brand_mark false in the config',
+        (tester) async {
+      PosterConfigOptions? result;
+      await _openDialog(tester,
+          billing: _Billing(true), onConfirm: (o) => result = o);
+      await tester.pumpAndSettle();
+      final box = find.widgetWithText(CheckboxListTile, label);
+      await tester.ensureVisible(box);
+      await tester.pumpAndSettle();
+      await tester.tap(box);
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Preview'));
+      await tester.pumpAndSettle();
+      expect(result!.toJson()['brand_mark'], isFalse);
+    });
+  });
 }

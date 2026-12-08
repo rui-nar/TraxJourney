@@ -8,6 +8,8 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../billing/billing_service.dart';
+import '../core/brand.dart';
 import 'poster_preview_card.dart';
 
 /// One checkbox per field of `PosterConfigIn` in `api/poster.py`. Defaults
@@ -30,6 +32,10 @@ class PosterConfigOptions {
   final String theme;
   final String layout;
 
+  /// Whether to print the TraxJourney mark; null leaves it out of the request
+  /// (the account may not choose, and the server decides).
+  final bool? brandMark;
+
   const PosterConfigOptions({
     required this.distance,
     required this.elevation,
@@ -42,6 +48,7 @@ class PosterConfigOptions {
     required this.tripSummary,
     this.theme = 'dark',
     this.layout = 'radial',
+    this.brandMark,
   });
 
   /// Matches `PosterConfigIn`'s field names in `api/poster.py`.
@@ -57,12 +64,17 @@ class PosterConfigOptions {
         'trip_summary': tripSummary,
         'theme': theme,
         'layout': layout,
+        'brand_mark': ?brandMark,
       };
 }
 
 class PosterConfigDialog extends StatefulWidget {
   final void Function(PosterConfigOptions) onConfirm;
-  const PosterConfigDialog({super.key, required this.onConfirm});
+
+  /// Answers whether the account may turn the mark off; defaults to the real
+  /// billing service.
+  final BillingService? billing;
+  const PosterConfigDialog({super.key, required this.onConfirm, this.billing});
 
   @override
   State<PosterConfigDialog> createState() => _PosterConfigDialogState();
@@ -80,6 +92,28 @@ class _PosterConfigDialogState extends State<PosterConfigDialog> {
   bool _tagPie = false;
   bool _encounters = false;
   bool _tripSummary = true;
+  bool _brandMark = true;
+
+  /// The account may turn the mark off. Stays false until the status says so,
+  /// and when it can't be read.
+  bool _brandMarkRemovable = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBrandMark();
+  }
+
+  Future<void> _loadBrandMark() async {
+    try {
+      final s = await (widget.billing ?? BillingService()).status();
+      if (mounted && s.brandMarkRemovable == true) {
+        setState(() => _brandMarkRemovable = true);
+      }
+    } catch (_) {
+      // No status: the choice is not offered and the server decides.
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -150,6 +184,7 @@ class _PosterConfigDialogState extends State<PosterConfigDialog> {
               tripSummary: _tripSummary,
               theme: _theme,
               layout: _layout,
+              brandMark: _brandMarkRemovable ? _brandMark : null,
             );
             Navigator.of(context).pop();
             widget.onConfirm(opts);
@@ -262,6 +297,14 @@ class _PosterConfigDialogState extends State<PosterConfigDialog> {
           contentPadding: EdgeInsets.zero,
           dense: true,
         ),
+        if (_brandMarkRemovable)
+          CheckboxListTile(
+            title: const Text('Show the $kAppName mark'),
+            value: _brandMark,
+            onChanged: (v) => setState(() => _brandMark = v!),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+          ),
       ],
     );
   }
