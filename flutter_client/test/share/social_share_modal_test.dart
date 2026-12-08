@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'package:traxjourney_client/src/billing/billing_service.dart';
+import 'package:traxjourney_client/src/core/brand.dart';
 import 'package:traxjourney_client/src/projects/social_share_dialog.dart';
 import 'package:traxjourney_client/src/share/share_interfaces.dart';
 import 'package:traxjourney_client/src/share/social_share_controller.dart';
@@ -17,10 +19,17 @@ class _FakeCaps implements ShareCapabilities {
 }
 
 class _FakeAssets implements ShareAssetSource {
+  bool? lastShowBrandMark;
+
   @override
-  Future<Uint8List?> renderMapImage(
-          {required bool dayFocus, String? date}) async =>
-      null;
+  Future<Uint8List?> renderMapImage({
+    required bool dayFocus,
+    String? date,
+    required bool showBrandMark,
+  }) async {
+    lastShowBrandMark = showBrandMark;
+    return null;
+  }
   @override
   Future<List<Uint8List>> fetchPhotos(int memoryId, List<String> uuids) async =>
       [for (final _ in uuids) Uint8List.fromList([1])];
@@ -69,11 +78,32 @@ final _memories = <Map<String, dynamic>>[
   },
 ];
 
+/// A [BillingService] answering `status()` with a plan that does or does not
+/// allow taking the mark off; [removable] null leaves the field out, as an
+/// older server does.
+class _Billing implements BillingService {
+  final bool? removable;
+  _Billing(this.removable);
+
+  @override
+  Future<BillingStatus> status() async => BillingStatus.fromJson({
+        'billing_enabled': true,
+        'brand_mark_removable': ?removable,
+      });
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// Pushes the modal as a route so the success-path `Navigator.pop()` is safe.
-Future<_FakeTransport> _pump(WidgetTester tester) async {
+Future<_FakeTransport> _pump(
+  WidgetTester tester, {
+  _FakeAssets? assets,
+  BillingService? billing,
+}) async {
   final transport = _FakeTransport();
   final controller = SocialShareController(
-    assets: _FakeAssets(),
+    assets: assets ?? _FakeAssets(),
     links: _FakeLinks('https://x/share/t?memory=p1'),
     transport: transport,
     caps: const _FakeCaps(true),
@@ -86,6 +116,7 @@ Future<_FakeTransport> _pump(WidgetTester tester) async {
     caps: const _FakeCaps(true),
     thumbUrl: (memId, uuid) => 'https://example/$memId/$uuid',
     imageOf: (url) => NetworkImage(url),
+    billing: billing,
   );
 
   await tester.pumpWidget(MaterialApp(
@@ -176,5 +207,56 @@ void main() {
     await tester.tap(find.text('Share…'));
     await tester.pumpAndSettle();
     expect(t.sharedFiles, isNotNull); // 2 selected photos attached
+  });
+
+  group('the mark on the map image', () {
+    const markLabel = 'Show the $kAppName mark';
+
+    for (final removable in [false, null]) {
+      testWidgets('no toggle and the mark is forced when the flag is $removable',
+          (tester) async {
+        final assets = _FakeAssets();
+        await _pump(tester, assets: assets, billing: _Billing(removable));
+        expect(find.text(markLabel), findsNothing);
+
+        await tester.tap(find.text('Share…'));
+        await tester.pumpAndSettle();
+        expect(assets.lastShowBrandMark, isTrue);
+      });
+    }
+
+    testWidgets('a permitted account sees the toggle, on by default',
+        (tester) async {
+      final assets = _FakeAssets();
+      await _pump(tester, assets: assets, billing: _Billing(true));
+      expect(find.text(markLabel), findsOneWidget);
+
+      await tester.tap(find.text('Share…'));
+      await tester.pumpAndSettle();
+      expect(assets.lastShowBrandMark, isTrue);
+    });
+
+    testWidgets('turning the toggle off reaches the map renderer',
+        (tester) async {
+      final assets = _FakeAssets();
+      await _pump(tester, assets: assets, billing: _Billing(true));
+      // Order of switches: Trip map (0), Zoom (1), mark (2), Link (3).
+      await tester.tap(find.byType(Switch).at(2));
+      await tester.pump();
+
+      await tester.tap(find.text('Share…'));
+      await tester.pumpAndSettle();
+      expect(assets.lastShowBrandMark, isFalse);
+    });
+
+    testWidgets('the toggle follows Trip map like Zoom does', (tester) async {
+      await _pump(tester, billing: _Billing(true));
+      Switch mark() => tester.widget<Switch>(find.byType(Switch).at(2));
+      expect(mark().onChanged, isNotNull);
+
+      await tester.tap(find.byType(Switch).at(0)); // turn Trip map off
+      await tester.pump();
+      expect(mark().onChanged, isNull);
+    });
   });
 }

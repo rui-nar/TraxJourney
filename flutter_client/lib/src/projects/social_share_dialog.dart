@@ -10,6 +10,8 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../billing/billing_service.dart';
+import '../core/brand.dart';
 import '../core/design_tokens.dart';
 import '../share/share_asset_source_impl.dart';
 import '../share/share_capabilities.dart';
@@ -119,6 +121,10 @@ class SocialShareModal extends StatefulWidget {
   /// When true, render the bottom-sheet affordances (grab handle, roomy footer).
   final bool sheet;
 
+  /// Answers whether the account may take the mark off the map image;
+  /// defaults to the real billing service.
+  final BillingService? billing;
+
   const SocialShareModal({
     super.key,
     required this.allMemories,
@@ -128,6 +134,7 @@ class SocialShareModal extends StatefulWidget {
     required this.imageOf,
     this.initialMemoryPublicId,
     this.sheet = false,
+    this.billing,
   });
 
   @override
@@ -141,6 +148,11 @@ class _SocialShareModalState extends State<SocialShareModal> {
   bool _dayFocus = false;
   bool _includeMap = true;
   bool _includeLink = true;
+  bool _brandMark = true;
+
+  /// The account may take the mark off. Stays false until the billing status
+  /// says so, and when it can't be read: the image then carries the mark.
+  bool _brandMarkRemovable = false;
   final _selectedPhotos = <String>{};
   final _textCtrl = TextEditingController();
   bool _busy = false;
@@ -154,6 +166,18 @@ class _SocialShareModalState extends State<SocialShareModal> {
     );
     _syncMemorySelection();
     _textCtrl.addListener(() => setState(() {})); // live char counter
+    _loadBrandMark();
+  }
+
+  Future<void> _loadBrandMark() async {
+    try {
+      final s = await (widget.billing ?? BillingService()).status();
+      if (mounted && s.brandMarkRemovable == true) {
+        setState(() => _brandMarkRemovable = true);
+      }
+    } catch (_) {
+      // No status: the choice is not offered and the image carries the mark.
+    }
   }
 
   void _syncMemorySelection() {
@@ -192,6 +216,7 @@ class _SocialShareModalState extends State<SocialShareModal> {
         includeMap: _includeMap,
         dayFocus: _dayFocus,
         selectedPhotoUuids: _selectedPhotos.toList(),
+        showBrandMark: _brandMarkRemovable ? _brandMark : true,
       );
 
       if (target == ShareTarget.copyLink) {
@@ -315,6 +340,15 @@ class _SocialShareModalState extends State<SocialShareModal> {
             enabled: _includeMap && !_busy,
             onChanged: (v) => setState(() => _dayFocus = v),
           ),
+          if (_brandMarkRemovable)
+            _ToggleRow(
+              label: 'Show the $kAppName mark',
+              desc: 'Prints $kSiteHost along the bottom of the map',
+              value: _brandMark,
+              nested: true,
+              enabled: _includeMap && !_busy,
+              onChanged: (v) => setState(() => _brandMark = v),
+            ),
           _ToggleRow(
             icon: Icons.link,
             label: 'Link to memory',
