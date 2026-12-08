@@ -642,21 +642,31 @@ class _AnonBannerState extends State<AnonBanner> {
                 size: 18, color: theme.colorScheme.onTertiaryContainer),
             const SizedBox(width: 10),
             Expanded(
-              child: Text.rich(
-                TextSpan(
-                  style: textStyle,
-                  children: [
-                    const TextSpan(text: 'Browsing as a guest — '),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text.rich(
                     TextSpan(
-                      text: 'login/register',
-                      style: textStyle?.copyWith(
-                        decoration: TextDecoration.underline,
-                      ),
-                      recognizer: _loginRecognizer,
+                      style: textStyle,
+                      children: [
+                        const TextSpan(text: 'Browsing as a guest — '),
+                        TextSpan(
+                          text: 'login/register',
+                          style: textStyle?.copyWith(
+                            decoration: TextDecoration.underline,
+                          ),
+                          recognizer: _loginRecognizer,
+                        ),
+                        const TextSpan(text: ' to enable the full experience'),
+                      ],
                     ),
-                    const TextSpan(text: ' to enable the full experience'),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton(
+                    onPressed: () => context.go('/register'),
+                    child: const Text('Create your own trip'),
+                  ),
+                ],
               ),
             ),
           ],
