@@ -76,3 +76,7 @@ Triage approved by the orchestrator under the owner's delegation of
 - Guard: —
 - Override: —
 - Outcome: done anyway as the missing half of R1-2's guard, which already required the note to say it (plan: Decision 7, U2 acceptance)
+
+## Round 3 — 2026-12-08, reviewed at 6be48c5c (fixes only)
+
+No findings.
