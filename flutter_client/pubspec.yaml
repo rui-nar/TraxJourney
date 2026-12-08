@@ -86,6 +86,9 @@ dependencies:
   in_app_purchase_platform_interface: ^1.4.1
   in_app_purchase_storekit: ^0.4.14
 
+  # The OS's own store-review prompt, asked at most once per app version (#714)
+  in_app_review: ^2.0.12
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

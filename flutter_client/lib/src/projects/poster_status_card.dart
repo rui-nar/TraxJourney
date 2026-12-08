@@ -32,6 +32,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api/client.dart';
 import '../core/design_tokens.dart' show kShadow2;
 import '../core/project_ref.dart';
+import '../core/store_review.dart';
 import 'poster_job_notifier.dart';
 
 /// What the status card should currently render. `hidden` means nothing to
@@ -191,6 +192,7 @@ class PosterStatusNotifier extends ChangeNotifier {
       if (status.isDone) {
         state = PosterCardState.done;
         notifyListeners();
+        unawaited(storeReview.maybeAsk());
         await _clearPendingJob();
         return;
       }

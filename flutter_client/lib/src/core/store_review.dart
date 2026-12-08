@@ -1,0 +1,104 @@
+/// Asks for a store review with the operating system's own prompt, after a
+/// successful export (issue #714): a poster finished or downloaded, a video
+/// downloaded.
+///
+/// System prompt only — no pre-screen, no reward, no custom dialog — and at
+/// most once per app version, remembered in `shared_preferences`. A no-op on
+/// web, on platforms other than Android and iOS, and in a dev build (version
+/// `'dev'`). Nothing here may ever reach the user or break an export flow: every
+/// failure is swallowed.
+library;
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:in_app_review/in_app_review.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'app_version.dart';
+
+const _kLastAskedPrefKey = 'store_review_last_asked_version';
+
+/// Whether to ask now: never in a dev build or off the store platforms, and
+/// once per [appVersion] — [lastAskedVersion] is the version last asked, if any.
+bool shouldAskForReview({
+  required String appVersion,
+  required String? lastAskedVersion,
+  required bool isMobileStorePlatform,
+}) {
+  if (!isMobileStorePlatform) return false;
+  if (appVersion == 'dev') return false;
+  return lastAskedVersion != appVersion;
+}
+
+/// The store's review prompt; abstract so tests need no store.
+abstract class ReviewPrompter {
+  Future<bool> isAvailable();
+  Future<void> request();
+}
+
+/// [ReviewPrompter] over the `in_app_review` plugin.
+class InAppReviewPrompter implements ReviewPrompter {
+  @override
+  Future<bool> isAvailable() => InAppReview.instance.isAvailable();
+
+  @override
+  Future<void> request() => InAppReview.instance.requestReview();
+}
+
+bool get _runsOnStorePlatform =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS);
+
+class StoreReview {
+  StoreReview({
+    this._prompter,
+    Future<SharedPreferences> Function()? preferences,
+    bool? isMobileStorePlatform,
+    this._appVersion = kClientVersion,
+  })  : _preferences = preferences ?? SharedPreferences.getInstance,
+        _isMobileStorePlatform = isMobileStorePlatform ?? _runsOnStorePlatform;
+
+  // Built lazily so a test or a web build never touches the plugin.
+  ReviewPrompter? _prompter;
+  final Future<SharedPreferences> Function() _preferences;
+  final bool _isMobileStorePlatform;
+  final String _appVersion;
+
+  /// Asks if this version has not asked yet. Call it unawaited, after the
+  /// success UI is up; it never throws.
+  ///
+  /// The version is recorded only once the prompt has been requested, and not
+  /// when the store reports it unavailable, so a later export may try again. A
+  /// plugin failure during the request is not recorded either.
+  Future<void> maybeAsk() async {
+    try {
+      // Cheap gate before touching preferences: dev builds and web stop here.
+      if (!shouldAskForReview(
+        appVersion: _appVersion,
+        lastAskedVersion: null,
+        isMobileStorePlatform: _isMobileStorePlatform,
+      )) {
+        return;
+      }
+      final prefs = await _preferences();
+      if (!shouldAskForReview(
+        appVersion: _appVersion,
+        lastAskedVersion: prefs.getString(_kLastAskedPrefKey),
+        isMobileStorePlatform: _isMobileStorePlatform,
+      )) {
+        return;
+      }
+      final prompter = _prompter ??= InAppReviewPrompter();
+      if (!await prompter.isAvailable()) return;
+      await prompter.request();
+      await prefs.setString(_kLastAskedPrefKey, _appVersion);
+    } catch (e) {
+      debugPrint('store review skipped: $e');
+    }
+  }
+}
+
+/// What the export screens call; replace in tests that need a fake.
+StoreReview storeReview = StoreReview();

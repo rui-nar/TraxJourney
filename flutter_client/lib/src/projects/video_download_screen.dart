@@ -9,6 +9,8 @@
 /// MP4 streams and seeks, and this works on every platform alike.
 library;
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -16,6 +18,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api/client.dart';
 import '../api/video_api.dart';
 import '../core/brand.dart';
+import '../core/store_review.dart';
 
 /// Opens [url] outside the app; `launchUrl` in production.
 typedef UrlOpener = Future<bool> Function(Uri url);
@@ -89,6 +92,7 @@ class _VideoDownloadScreenState extends State<VideoDownloadScreen> {
     if (!ok && mounted) {
       setState(() => _error = 'Could not open the video.');
     }
+    if (ok) unawaited(storeReview.maybeAsk());
   }
 
   @override
