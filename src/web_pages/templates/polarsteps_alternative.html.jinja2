@@ -1,0 +1,98 @@
+{% extends "site_base.html.jinja2" %}
+{#- Issue #711. Every statement about TraxJourney here was checked against the
+    code; every statement about Polarsteps comes from polarsteps_content.py. -#}
+{% block title %}An open-source alternative to Polarsteps — {{ app_name }}{% endblock %}
+{% block description %}What {{ app_name }} does, what it does not, and what Polarsteps does that it does not. Open source, with an import for the steps and photos of your Polarsteps trips.{% endblock %}
+{% block style %}{{ super() }}
+  h1, h2 { line-height: 1.2; margin: 0; }
+  h1 { font-size: 2.2rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.6rem; }
+  section { padding: 3rem 0 0; }
+  .prose { max-width: 46rem; }
+  .lead { font-size: 1.15rem; color: var(--fg2); margin: 1rem 0 0; }
+  ul.points { margin: 1rem 0 0; padding-left: 1.2rem; }
+  ul.points li { margin: .5rem 0; }
+  .note { color: var(--fg2); font-size: .95rem; margin: 1rem 0 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.5rem 0 0; }
+  @media (min-width: 720px) { h1 { font-size: 2.8rem; } }
+{% endblock %}
+{% block content %}
+<section>
+  <div class="wrap prose">
+    <h1>An open-source alternative to Polarsteps</h1>
+    <p class="lead">{{ app_name }} keeps a whole trip on one map: the walks and rides,
+    the trains, ferries and flights between them, the photos and the notes. Here is
+    what it does, what it does not do, and what Polarsteps does that it does not, so
+    you can choose what suits your trips.</p>
+  </div>
+</section>
+
+<section aria-labelledby="does">
+  <div class="wrap prose">
+    <h2 id="does">What {{ app_name }} does</h2>
+    <ul class="points">
+      <li>It is open source, under the GNU Affero General Public License: you can
+      <a href="{{ repo_url }}">read the code</a> and run it on your own server.</li>
+      <li>It brings in your past trips: the steps and photos of a Polarsteps trip,
+      your Strava activities, and GPX files.</li>
+      <li>It draws the whole route. Trains, ferries, buses and flights are drawn between
+      your activities, and trains, ferries and buses follow the line they run on where
+      the map data has it.</li>
+      <li>Memories, a journal and the people you met are placed on the map and on the
+      trip's timeline.</li>
+      <li>End-to-end encryption, if you turn it on: the text of your memories and your
+      journal, and your activity tracks, are encrypted on your device, so the server
+      cannot read them. Photos are not encrypted.</li>
+      <li>A poster of the whole trip, as an image and a PDF to print.</li>
+      <li>A video of the trip, where the route draws itself day by day.</li>
+      <li>The people you travel with can be invited to add to the same trip.</li>
+      <li>A trip can be shared with a read-only link, and exported as a file, with its
+      photos in a ZIP.</li>
+    </ul>
+  </div>
+</section>
+
+<section aria-labelledby="does-not">
+  <div class="wrap prose">
+    <h2 id="does-not">What {{ app_name }} does not do</h2>
+    <ul class="points">
+      <li>It does not record your route from your phone. Routes come from Strava, from
+      GPX files, or are drawn between your stops.</li>
+      <li>It makes no printed book. The poster is a file you print where you like.</li>
+      <li>It has no followers and no feed. A trip is shared with a link you hand out,
+      or with the people you invite to it.</li>
+      <li>The Polarsteps import brings steps and photos. Videos, and the route Polarsteps
+      recorded, do not come across.</li>
+    </ul>
+  </div>
+</section>
+
+<section aria-labelledby="polarsteps-does">
+  <div class="wrap prose">
+    <h2 id="polarsteps-does">What Polarsteps does that {{ app_name }} does not</h2>
+    <p class="note">Each line is something Polarsteps says about itself, with the page
+    that says it.</p>
+    <ul class="points">
+      {% for statement, source in polarsteps_does %}
+      <li>{{ statement }} <a href="{{ source }}">Source: {{ source.split("/")[2] }}</a></li>
+      {% endfor %}
+    </ul>
+    <p class="note">Checked on <time datetime="{{ checked_on }}">{{ checked_on_text }}</time>
+    against Polarsteps' own pages.</p>
+  </div>
+</section>
+
+<section aria-labelledby="move">
+  <div class="wrap prose">
+    <h2 id="move">Bringing your Polarsteps trips</h2>
+    <p>The import needs a few steps on a computer the first time. The
+    <a href="/import-from-polarsteps">step-by-step import guide</a> shows each one, and
+    what a new account can import.</p>
+    <div class="actions">
+      <a class="button primary" href="/register">Start free</a>
+      <a class="button secondary" href="/">Back to the home page</a>
+    </div>
+    <p class="note">{{ app_name }} is not affiliated with Polarsteps.</p>
+  </div>
+</section>
+{% endblock %}
