@@ -8,7 +8,7 @@
 // GoRouter end-to-end (see its own comment for why it doesn't import
 // app_router.dart / buildRouter() itself).
 
-import 'dart:async' show unawaited;
+import 'dart:async' show Completer, unawaited;
 import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
@@ -47,6 +47,12 @@ AuthNotifier _loggedInAuth(String userId) {
     'auth_provider': 'local',
   });
   return auth;
+}
+
+/// A session restore that never finishes: the notifier stays in isLoading.
+class _NeverRestoringAuthService extends AuthService {
+  @override
+  Future<bool> restoreSession() => Completer<bool>().future;
 }
 
 // Stands in for the real ProjectService so AppScreen's initState (it kicks
@@ -245,6 +251,55 @@ void main() {
 
       final target = await authRedirectTarget(auth, Uri.parse('/'),
           hasSeenOnboarding: false);
+
+      expect(target, isNull);
+    });
+  });
+
+  // /start (docs/plans/CRAWLABLE_HOME_PLAN.md, Decision 5): the signed-in
+  // entry from the public home page; never a public page itself.
+  group('authRedirectTarget — /start', () {
+    test('signed in with a last-opened trip goes where / goes', () async {
+      final auth = _loggedInAuth('user-1');
+      await saveLastOpenedProject(auth.user!.id,
+          const ProjectRef(id: 'Trip A', name: 'Trip A', role: 'owner'));
+
+      final target = await authRedirectTarget(auth, Uri.parse('/start'));
+
+      expect(target, '/view?trip=Trip+A');
+    });
+
+    test('signed in without a last-opened trip goes to /projects', () async {
+      final auth = _loggedInAuth('user-1');
+
+      final target = await authRedirectTarget(auth, Uri.parse('/start'));
+
+      expect(target, '/projects');
+    });
+
+    test('signed out goes to /login', () async {
+      final auth = AuthNotifier(AuthService());
+
+      final target = await authRedirectTarget(auth, Uri.parse('/start'));
+
+      expect(target, '/login');
+    });
+
+    test('while auth is loading, no redirect', () async {
+      final auth = AuthNotifier(_NeverRestoringAuthService());
+      unawaited(auth.init());
+      expect(auth.isLoading, isTrue);
+
+      final target = await authRedirectTarget(auth, Uri.parse('/start'));
+
+      expect(target, isNull);
+    });
+
+    test('/app?trip=<id> for a signed-in user is not redirected', () async {
+      final auth = _loggedInAuth('user-1');
+
+      final target =
+          await authRedirectTarget(auth, Uri.parse('/app?trip=abc123'));
 
       expect(target, isNull);
     });
