@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+  <body style="font-family: sans-serif; color: #1a1a1a;">
+    <p>Hello {{ display_name }},</p>
+    <p>
+      <strong>{{ plan_name }}</strong>, included with your {{ app_name }}
+      account, ended on <strong>{{ end_date }}</strong> (UTC). Nothing has been
+      charged.
+    </p>
+    <p>
+      Your account is now on {{ current_plan_name }}.
+      Everything you have stays available: you can still view, share and
+      export every trip, memory and photo.
+    </p>
+    {% if paused_reasons %}
+    <p>
+      Adding is paused because this account holds more than
+      {{ current_plan_name }} covers:
+    </p>
+    <ul>
+      {% for reason in paused_reasons %}<li>{{ reason }}</li>
+      {% endfor %}
+    </ul>
+    <p>
+      Choosing a plan that covers it, or removing what goes beyond it, lets you
+      add again.
+    </p>
+    {% endif %}
+    <p>
+      <a href="{{ plan_url }}"
+         style="display: inline-block; padding: 10px 20px; background: #1d4ed8;
+                color: #ffffff; text-decoration: none; border-radius: 6px;">
+        See the plans
+      </a>
+    </p>
+  </body>
+</html>
