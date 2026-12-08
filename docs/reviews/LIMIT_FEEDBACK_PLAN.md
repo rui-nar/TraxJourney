@@ -191,3 +191,37 @@ Envelope questions, answered by the orchestrator:
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: U1 Do 2 — `src/billing/entitlements.py`)
+
+## Round 3 — 2026-12-08, reviewed at 1dad6fbd (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+This is the last round under the cap: the changes below were not reviewed
+again as a plan; the delivery's unit and integrated reviews cover them.
+
+### R3-1 — "The row id is gone" does not hold on SQLite unless the table never reuses ids
+- Trigger: a user re-syncs while an earlier fetch of the same URL is queued → old and new task share a row id; the old one deletes the row and the new one's refusal goes unrecorded
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=expensive, fix=S/local, confidence=inferred
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: `sqlite_autoincrement` on `photo_fetch`; replacing is delete then insert; U2 acceptance covers a replaced row that was the only one in the table
+- Override: —
+- Outcome: guard added (plan: Decision 3, U2 Do 1–2 and Acceptance)
+
+### R3-2 — Reloading the steps listing resets the selection, so the completion imports steps the user had deselected
+- Trigger: a user deselects steps, imports, storage runs out, taps "Complete the import" → the reload selects every step not imported and they are all created
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 7, U5 Do 3 and Acceptance — the selection is kept; a failed reload starts nothing)
+
+### R3-3 — U2 acceptance expects `needed` to be the photo's size; the refusal reports usage plus the size
+- Trigger: the U2 implementer builds `quota` as Do 5 says → the acceptance assertion fails and gets rewritten or special-cased
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: U2 Acceptance; `bytes` is taken from the caught refusal)

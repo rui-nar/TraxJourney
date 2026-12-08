@@ -109,9 +109,10 @@ moment to explain what a paid plan adds.
      re-sync never counts a photo twice (R1-8) and never needs to clear
      anything first: a completion that is refused again, or interrupted
      before it re-posts a photo, leaves that photo's record in place
-     (R2-2). An old task that finishes after its row was replaced
-     recognises that the row is no longer its own (the row id it was given
-     is gone) and records nothing.
+     (R2-2). Replacing is a delete followed by an insert, and the table's
+     ids are never reused (`sqlite_autoincrement`), so an old task that
+     finishes after its row was replaced finds that the id it was given is
+     gone and records nothing (R3-1).
    - A `queued` row older than one hour is a task that died with the
      process; readers ignore it. A `left_out` row expires thirty days after
      it was written. The daily sweep removes both.
@@ -163,7 +164,10 @@ moment to explain what a paid plan adds.
      while Decision 4's read reports `left_out > 0` for the trip. It first
      reloads the steps listing for the trip — that is what ties a step to
      the memory it became (`memory_id`), which a run that has just finished
-     does not yet hold (R2-5) — then re-syncs (merge) every step whose
+     does not yet hold (R2-5) — keeping the user's selection: a step the
+     user had deselected is not imported by the completion (R3-2). If the
+     reload fails, nothing is started and the screen says so, with the
+     action still offered. Then it re-syncs (merge) every step whose
      memory has photos left out, then imports the steps not yet imported — both idempotent (step id for
      memories, content hash for photos). It is offered after the sheet
      closes, whether or not a purchase was made; never started
@@ -330,15 +334,19 @@ REVIEW.md defaults apply, with these additions:
   sweep (`tests/test_poster_sweep.py`) is the example for a sweep.
 - **Do:**
   1. Model and migration (Decision 3): the unique constraint on
-     (`memory_id`, `url_hash`), an index on `project_id`. `url_hash` is a
+     (`memory_id`, `url_hash`), an index on `project_id`, and
+     `sqlite_autoincrement` on the table (`DBProject`,
+     `models/project_db.py:30–35`, is the example and says why). `url_hash` is a
      SHA-256 of the URL as posted.
   2. `queue_photo_from_url`: after the access check, write the `queued` row
-     for (memory, URL), replacing an existing one; pass its id to the task.
+     for (memory, URL), replacing an existing one by deleting it and
+     inserting a new row, so the id changes; pass its id to the task.
      When `ensure_can_add` refuses, write the row as `left_out` (no size)
      in its own committed transaction, then let the 402 go out.
   3. `_download_photo_from_url`: on every exit path, finish the row it was
-     given — delete it, or `left_out` with the photo's size on
-     `QuotaExceeded`. A row id that no longer exists (replaced by a later
+     given — delete it, or `left_out` on `QuotaExceeded`, with `bytes` taken from the
+     caught refusal (`needed - used`: the stored size, which only
+     `_save_photo_files` knows). A row id that no longer exists (replaced by a later
      post, or deleted) is not an error and nothing is recorded. The
      function keeps working when called without a row id.
   4. `resync_photos` leaves the rows alone. Memory delete, trip delete and
@@ -357,12 +365,14 @@ REVIEW.md defaults apply, with these additions:
   1; stored → gone; duplicate → gone; download failure → gone; storage
   refusal in the task (the account has room for one byte but not for the
   photo) → `left_out` 1 with a `quota` for `storage` whose `needed` is the
-  photo's size and whose `account_id` is the owner's, also when a companion
+  account's usage plus the photo's stored size — what a 402 for that photo
+  carries — and whose `account_id` is the owner's, also when a companion
   asks; three concurrent refused fetches for one memory → 3; the same URL
   posted and refused again → still 1; a re-sync whose `ensure_can_add` is
   refused, and one after which no photo is re-posted, leave `left_out`
   unchanged; a re-post that is stored removes its row; an old task whose
-  row was replaced changes nothing; an over-plan account → the route
+  row was replaced changes nothing, also when that row was the only one in
+  the table, and the new task's refusal is still recorded; an over-plan account → the route
   answers 402 and the summary reports that photo `left_out` with a `quota`;
   `quota` absent once the account has room for the largest left-out photo,
   while `left_out` stays; a `queued` row older than an hour and a
@@ -507,9 +517,11 @@ REVIEW.md defaults apply, with these additions:
      the recorded refusal or from the summary's `quota`; then "Complete the
      import" when steps were not imported or `left_out > 0` — also on
      a later visit, once a Polarsteps trip is selected and the summary
-     says so. Completing: reload the steps listing; merge re-syncs,
-     sequentially, for the steps whose memory has photos left out; then
-     the normal import of the steps not imported.
+     says so. Completing: reload the steps listing while keeping the
+     selection the user had (a reload that fails starts nothing and says
+     so; the action stays); merge re-syncs, sequentially, for the steps
+     whose memory has photos left out; then the normal import of the
+     selected steps not imported.
   4. `ProjectNotifier`: photo polling reads the summary each tick and stops
      when `pending` is 0 (keeps today's limit as the ceiling; a 404 keeps
      today's behaviour); the last summary is exposed.
@@ -529,7 +541,9 @@ REVIEW.md defaults apply, with these additions:
   then says 4 photos were left out, one sheet, "Complete the import";
   completing, straight after the run, reloads the steps listing and then
   calls re-sync (merge) for exactly the steps of those memories and imports
-  the not-imported steps; a second summary with nothing left out removes
+  the not-imported steps that were selected — a step the user had
+  deselected stays out; a failed reload starts nothing, says so and keeps
+  the action; a second summary with nothing left out removes
   the action and the banner; `trip_days` refusals → the run continues and
   the steps are grouped under one line; a companion → the owner dialog and
   no `detail` text; an older server (404 on the summary, no `account_id`) →
