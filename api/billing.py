@@ -42,8 +42,8 @@ from src.billing.entitlements import (
     limits_for_user,
     pending_to_show,
     plan_display_name,
-    plan_for,
     plan_from_subscription,
+    plan_state,
     project_count,
     quotas_enforced,
     storage_used,
@@ -51,6 +51,8 @@ from src.billing.entitlements import (
     subscription_is_live,
 )
 from src.billing.gateway import GatewayError, get_gateway
+from src.billing.grants import trial_row
+from src.billing.over_plan import reasons as over_plan_reasons
 from src.billing.plans import (
     APP_STORE,
     FREE,
@@ -143,6 +145,14 @@ class SubscriptionOut(BaseModel):
     product_id: str = Field(description="Stripe lookup key, or the store's product id")
 
 
+class TrialOut(BaseModel):
+    """The account's trial while it runs (#718)."""
+
+    plan: str
+    plan_name: str
+    ends_at: float = Field(description="When it ends; unix seconds")
+
+
 class BillingMeOut(BaseModel):
     billing_enabled: bool = Field(
         description="False on self-hosted instances — the client hides all "
@@ -215,6 +225,39 @@ class BillingMeOut(BaseModel):
                     "Stripe customer and at least one Stripe subscription, live "
                     "or ended",
     )
+    trial: TrialOut | None = Field(
+        default=None,
+        description="The account's trial while it runs; null when there is "
+                    "none, it has ended, or billing is off",
+    )
+    trial_grants_plan: bool = Field(
+        default=False,
+        description="True when the plan in force comes from the trial, not "
+                    "from a subscription or an operator's grant",
+    )
+    trial_ended_at: float = Field(
+        default=0.0,
+        description="When the account's trial ended, unix seconds; 0 when it "
+                    "has none or it is still running",
+    )
+    over_plan: bool = Field(
+        default=False,
+        description="True when `over_plan_reasons` is not empty: adding data "
+                    "is refused until the account is back inside its plan",
+    )
+    over_plan_reasons: list[str] = Field(
+        default_factory=list,
+        description='Limits of the plan in force the account holds more than, '
+                    'in order, among "projects", "storage" and "trip_days" '
+                    '(at least one owned trip is longer than the plan allows). '
+                    'Empty while quotas are not enforced',
+    )
+    subscribed_plan: str = Field(
+        default=FREE,
+        description="The plan a subscription grants right now, \"free\" when "
+                    "none does. During a trial it can be weaker than `plan`; "
+                    "it is the plan the account pays for",
+    )
 
 
 class CheckoutOut(BaseModel):
@@ -276,13 +319,20 @@ def billing_me(current_user: Annotated[dict, Depends(get_current_user)]):
         row = subs.get_subscription(sess, user_info_id)
         rows = store_rows(sess, user_info_id)
         governing = governing_row(rows, now)
-        plan = plan_for(sess, user_info_id, now)
+        state = plan_state(sess, user_info_id, now)
+        plan = state.plan
         limits = limits_for_user(sess, user_info_id, now)
         usage = UsageOut(
             projects=project_count(sess, user_info_id),
             storage_bytes=storage_used(sess, user_info_id),
         )
         ledger = ledger_state(sess, row.contract_subscription_id if row else "")
+        # With billing off nothing about a trial is shown (Decision 10), and
+        # the over-plan reasons only while they refuse something (Decision 7).
+        trial = trial_row(sess, user_info_id) if selling else None
+        over = ([r.resource for r in over_plan_reasons(sess, user_info_id,
+                                                       plan=plan, now=now)]
+                if quotas_enforced() else [])
     # Every field that described "the" subscription now describes the one
     # deciding the plan (#482, D2). A scheduled change to the plan already in
     # force says nothing worth showing — it would read as "switching to the
@@ -318,6 +368,16 @@ def billing_me(current_user: Annotated[dict, Depends(get_current_user)]):
         portal_available=bool(
             selling and row is not None and row.provider_customer_id
             and any(r.store == STRIPE for r in rows)),
+        trial=(TrialOut(plan=trial.plan, plan_name=plan_display_name(trial.plan),
+                        ends_at=trial.ends_at)
+               if trial is not None and trial.starts_at <= now < trial.ends_at
+               else None),
+        trial_grants_plan=state.from_trial,
+        trial_ended_at=(trial.ends_at
+                        if trial is not None and trial.ends_at <= now else 0.0),
+        over_plan=bool(over),
+        over_plan_reasons=over,
+        subscribed_plan=state.subscribed_plan,
     )
 
 
