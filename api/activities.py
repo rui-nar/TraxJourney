@@ -42,6 +42,7 @@ from models.project_db import DBActivity, DBProject, DBProjectItem
 from models.user import StravaToken
 from src.api.strava_client import RateLimiter, StravaAPI
 from src.billing.entitlements import ensure_trip_days_quota
+from src.billing.over_plan import ensure_can_add
 from src.exceptions.errors import RateLimitError
 from src.gpx.export_format import SOURCE_GPX, SOURCE_LOCAL, SOURCE_STRAVA
 from src.gpx.importer import (
@@ -458,6 +459,8 @@ def add_activities(
         row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_id = row.id
+        # The trip's owner over their plan: nothing is added to it (#718).
+        ensure_can_add(sess, owner_id, project_id)
 
     added_holder: Dict[str, Any] = {}
 
@@ -1117,6 +1120,8 @@ async def import_gpx_activity(
         row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_row_id = row.id
+        # The trip's owner over their plan: nothing is added to it (#718).
+        ensure_can_add(sess, owner_id, project_row_id)
 
     gpx, found = await _read_gpx_upload(file)
 
@@ -1291,6 +1296,8 @@ async def import_gpx_tracks(
         row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_row_id = row.id
+        # The trip's owner over their plan: nothing is added to it (#718).
+        ensure_can_add(sess, owner_id, project_row_id)
 
     gpx, found = await _read_gpx_upload(file)
     if not found:

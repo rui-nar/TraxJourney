@@ -50,6 +50,7 @@ from api.project_shared import (
 from src.billing.entitlements import (
     ensure_project_quota, ensure_storage_quota, ensure_trip_span_quota,
 )
+from src.billing.over_plan import ensure_can_add
 from src.billing.usage import unlink_and_record
 from src.brand import APP_NAME
 from src.gpx.export_format import (
@@ -411,7 +412,11 @@ async def import_project(
             return _name_conflict(name)
         if taken and on_conflict == "replace":
             # The same trip, new content: no new trip, so no limit on the
-            # number of trips. Its length is checked before the commit.
+            # number of trips. Its length is checked before the commit. An
+            # account over its plan replaces nothing (#718); account level
+            # only, as the span check already lets a too-long trip be
+            # replaced by content no longer than it.
+            ensure_can_add(sess, user_info_id)
             try:
                 replaced = _repo.replace_project(
                     sess, user_info_id, name, project, data_dir=project_shared._DATA_DIR,
@@ -545,6 +550,8 @@ def _ingest_zip(
     data_dir = project_shared._DATA_DIR
     with get_session() as sess:
         if on_conflict == "replace" and _repo.name_taken(sess, user_info_id, name):
+            # Checked again: the archive took minutes to read (#718).
+            ensure_can_add(sess, user_info_id)
             skip = already_present(sess, user_info_id, name, project, data_dir=data_dir)
             _ensure_room(sess, user_info_id, staged_total(staged, skip))
             replaced = _repo.replace_project(
@@ -641,11 +648,15 @@ async def import_project_zip(
             return _name_conflict(name)
         if not (taken and on_conflict == "replace"):
             ensure_project_quota(sess, user_info_id)
-        elif ((trip := _repo.trip_to_replace(sess, user_info_id, name)) is not None
-              and photo_upgrade_running(sess, trip.id)):
-            # Refused before minutes of reading. replace_project's own check,
-            # under the write lock, is still the one that decides.
-            return _photo_upgrade_running()
+        else:
+            # An account over its plan replaces nothing (#718); account
+            # level only, as in import_project.
+            ensure_can_add(sess, user_info_id)
+            if ((trip := _repo.trip_to_replace(sess, user_info_id, name)) is not None
+                    and photo_upgrade_running(sess, trip.id)):
+                # Refused before minutes of reading. replace_project's own
+                # check, under the write lock, is still the one that decides.
+                return _photo_upgrade_running()
 
     staging = await run_in_threadpool(_new_staging_dir)
     try:
