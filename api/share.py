@@ -6,6 +6,7 @@ Routes:
     GET /api/share/{token}/geo                                 — GeoJSON for a shared project
     GET /api/share/{token}/geo/simplified                      — GeoJSON simplified to a zoom (and bbox)
     GET /api/share/{token}/stats                               — project statistics (no auth required)
+    GET /api/share/{token}/preview.png                         — link preview image (no visit)
     GET /api/share/{token}/tiles/{z}/{x}/{y}.png               — raster track tile (cached)
     GET /api/share/{token}/photos/{memory_id}/{uuid}/thumb     — memory photo thumbnail (no auth)
     GET /api/share/{token}/photos/{memory_id}/{uuid}           — memory photo full-res (no auth)
@@ -112,6 +113,7 @@ from src.utils.encryption_check import is_encrypted_envelope
 _DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 from src.models.project import tag_options_with_untagged
 from src.project.project_repo import ProjectRepo, _compute_stats
+from src import share_preview
 from src.tile_renderer import get_cached_tile, get_or_build_features, get_or_create_tile
 from src.utils.encryption_check import is_encrypted_envelope
 from src.utils.photo_privacy import strip_jpeg_metadata_segments
@@ -554,6 +556,37 @@ def shared_project_stats(
             dm.get("tags") for dm in _parse_day_meta_json(row.day_meta_json)[0].values()
         )
     return stats
+
+
+@router.get("/{token}/preview.png", summary="Link preview image (PNG)")
+# HEAD for robots that probe before fetching; kept out of the schema, where a
+# second operation of the same function would duplicate its operation id.
+@router.head("/{token}/preview.png", include_in_schema=False)
+def shared_project_preview(token: str, v: Optional[str] = Query(default=None)):
+    """The 1200×630 card a chat app shows when the link is pasted (#712).
+
+    Drawn by the server without a basemap or any external request, from one
+    result of :func:`_get_project_and_type` — name, dates, ``lock_version``
+    and geometry all from the same cached trip, so the card is never older
+    than the ``v`` it answers. Long caching only under the address that
+    describes it: ``v`` equal to :func:`src.share_preview.preview_version`.
+
+    Never a memory (Decision 6), never a visit (Decision 8), never the tiles'
+    lock or pre-render, nothing written to disk. A drawing failure is a 404.
+    """
+    project, _token_type, _project_id, _owner_uid = _get_project_and_type(token)
+    name = project.name
+    line = share_preview.date_line(project.trip_start, project.trip_end)
+    version = share_preview.preview_version(name, line, project.lock_version)
+    try:
+        png = share_preview.card_for(
+            token, project, lambda: _build_features(project),
+            share_preview.drawable_name(name), line)
+    except Exception:
+        _log.warning("share preview: drawing the card failed", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    cache = "public, max-age=3600" if v == version else "no-cache"
+    return Response(png, media_type="image/png", headers={"Cache-Control": cache})
 
 
 @router.get("/{token}/tiles/{z}/{x}/{y}.png", summary="Raster track tile (PNG)")
