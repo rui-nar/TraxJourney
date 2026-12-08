@@ -63,11 +63,10 @@ _REPLACE_ATTEMPTS = 3
 
 
 def url_hash(url: str) -> str:
-    """SHA-256 hex of the URL without its query string and fragment, so a
-    re-signed URL for the same photo keys the same row. The download uses the
-    full URL."""
-    bare = url.split("#", 1)[0].split("?", 1)[0]
-    return hashlib.sha256(bare.encode("utf-8")).hexdigest()
+    """SHA-256 hex of the URL exactly as posted. Not stripped of its query
+    string: two photos whose URLs differ only there must not share a row,
+    or a stored one would erase the other's left-out record."""
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
 
 
 def record(project_id: int, memory_id: int, account_id: int, url: str,

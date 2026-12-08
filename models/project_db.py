@@ -1016,7 +1016,7 @@ class DBPhotoFetch(sqlmodel.SQLModel, table=True):
     that fails is left out again. The statuses are described in
     ``src/utils/photo_fetches.py``.
 
-    One row per (memory, URL without its query string and fragment): posting
+    One row per (memory, URL as posted): posting
     the URL again replaces the row (delete + insert). ``account_id`` is whose
     storage the photo would use, the trip owner's. ``bytes`` is the size of a
     photo left out for storage; NULL when only the route itself refused it.
@@ -1037,7 +1037,7 @@ class DBPhotoFetch(sqlmodel.SQLModel, table=True):
     project_id: int = sqlmodel.Field(foreign_key="project.id", index=True)
     memory_id: int = sqlmodel.Field(foreign_key="memory.id")
     account_id: int = sqlmodel.Field(foreign_key="userinfo.id")
-    # SHA-256 hex of the URL without its query string and fragment.
+    # SHA-256 hex of the URL as posted.
     url_hash: str
     status: str  # queued | left_out | retrying
     bytes: Optional[int] = sqlmodel.Field(default=None)

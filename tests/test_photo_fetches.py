@@ -457,16 +457,16 @@ def test_a_refusal_at_the_door_keeps_the_known_size(env):
     assert (row.status, row.bytes) == ("left_out", stored)
 
 
-def test_urls_differing_only_in_query_string_share_one_row(env):
-    env.post("http://ps/0.jpg?sig=a&t=1")
-    env.post("http://ps/0.jpg?sig=b&t=2#frag")
-    assert len(_rows(env.engine)) == 1
-    # The download still fetches the URL as posted.
-    args, _ = env.queued[1]
-    assert args[1] == "http://ps/0.jpg?sig=b&t=2#frag"
+def test_urls_differing_only_in_query_string_are_two_rows(env):
+    """The key is the URL as posted: two photos whose URLs differ only in the
+    query string never share a record."""
+    env.post("http://ps/0.jpg?id=1")
+    env.post("http://ps/0.jpg?id=2")
 
-    env.post("http://ps/1.jpg?sig=a&t=1")
     assert len(_rows(env.engine)) == 2
+    s = env.summary()
+    assert _counts(s) == (2, 0)
+    assert s["memories"] == {str(env.memory): {"pending": 2, "left_out": 0}}
 
 
 def _jpeg_of_size(side: int) -> bytes:
