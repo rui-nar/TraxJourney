@@ -27,6 +27,7 @@ import 'elevation_chart.dart';
 import 'facets/project_facet_providers.dart';
 import 'map_panel.dart';
 import 'people_screen.dart';
+import 'photos_left_out_banner.dart';
 import 'project_add_fab.dart';
 import 'project_notifier.dart';
 import 'project_service.dart';
@@ -532,6 +533,8 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
               );
             },
           ),
+          // ── Photos an import left out (#716) ─────────────────────────────
+          PhotosLeftOutBanner(notifier: context.read<ViewProjectNotifier>()),
           // ── Degraded-route upgrade banner (issue #207) ───────────────────
           Selector<ViewProjectNotifier, bool>(
             selector: (_, n) => n.degradedRouteUpgradeAvailable,

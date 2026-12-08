@@ -121,7 +121,7 @@ class SyncImportNotifier extends ChangeNotifier {
       try {
         owned = await _ownsTrip(ref);
       } on Exception catch (e) {
-        error = e.toString().replaceFirst('Exception: ', '');
+        error = _readableReason(e);
         notifyListeners();
         return 0;
       }
@@ -140,6 +140,7 @@ class SyncImportNotifier extends ChangeNotifier {
     importTotal = stravaToImport.length + psToImport.length;
     error = null;
     quotaError = null;
+    _stopped = false;
     notifyListeners();
 
     int created = 0;
@@ -155,12 +156,12 @@ class SyncImportNotifier extends ChangeNotifier {
         } on ApiException catch (e) {
           final quota = QuotaError.fromApiException(e);
           if (quota != null) {
-            quotaError = quota;
+            _recordRefusal(quota);
           } else {
-            error = e.toString().replaceFirst('Exception: ', '');
+            error = _readableReason(e);
           }
         } on Exception catch (e) {
-          error = e.toString().replaceFirst('Exception: ', '');
+          error = _readableReason(e);
         }
         importedCount += stravaToImport.length;
         notifyListeners();
@@ -168,6 +169,9 @@ class SyncImportNotifier extends ChangeNotifier {
 
       // ── Polarsteps: sequential (memory + photos per step) ─────────────
       for (final step in psToImport) {
+        // An account-level refusal ends the run (#716, Decision 6): the next
+        // step would be refused too.
+        if (_stopped) break;
         final date = step['date'] as String?;
         if (date == null) {
           importedCount++;
@@ -201,6 +205,8 @@ class SyncImportNotifier extends ChangeNotifier {
             final photos =
                 (step['photos'] as List?)?.cast<Map<String, dynamic>>() ?? [];
             for (final photo in photos) {
+              // The memory is made; its remaining photos would be refused.
+              if (_stopped) break;
               final url = photo['url'] as String?;
               if (url == null || url.isEmpty) continue;
               try {
@@ -212,10 +218,13 @@ class SyncImportNotifier extends ChangeNotifier {
           }
           created++;
         } on Exception catch (e) {
-          error = (e is ApiException
-                  ? encryptionRefusalMessage(e.statusCode, e.body)
-                  : null) ??
-              e.toString().replaceFirst('Exception: ', '');
+          final quota =
+              e is ApiException ? QuotaError.fromApiException(e) : null;
+          if (quota != null) {
+            _recordRefusal(quota);
+          } else {
+            error = _readableReason(e);
+          }
         }
 
         importedCount++;
@@ -226,6 +235,34 @@ class SyncImportNotifier extends ChangeNotifier {
       notifyListeners();
     }
     return created;
+  }
+
+  /// The run met an account-level refusal (#716): nothing further starts.
+  bool _stopped = false;
+
+  /// Keep a plan refusal for the dialog's sheet: an account-level one ends the
+  /// run and wins over a `trip_days` one, which does not (#716, Decision 6).
+  void _recordRefusal(QuotaError quota) {
+    if (quota.resource != 'trip_days') {
+      if (!_stopped) quotaError = quota;
+      _stopped = true;
+    } else {
+      quotaError ??= quota;
+    }
+  }
+
+  /// A failure in words, never the exception's own text (#716).
+  String _readableReason(Object e) {
+    if (e is ApiException) {
+      return encryptionRefusalMessage(e.statusCode, e.body) ??
+          apiErrorReason(e) ??
+          'The server could not do it (error ${e.statusCode}).';
+    }
+    final text = e.toString();
+    if (e is Exception && text.startsWith('Exception: ')) {
+      return text.substring('Exception: '.length);
+    }
+    return 'The server could not be reached.';
   }
 
   /// Whether the signed-in user owns [ref]'s trip, as the server says (#681
@@ -257,6 +294,12 @@ class SyncImportNotifier extends ChangeNotifier {
     final request = http.MultipartRequest('POST', uploadUri)
       ..files
           .add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
-    await _api.send(request);
+    final res = await _api.send(request);
+    // A plan refusal is not lost (#716); any other failure stays non-fatal.
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      final quota =
+          QuotaError.fromApiException(ApiException(res.statusCode, res.body));
+      if (quota != null) _recordRefusal(quota);
+    }
   }
 }

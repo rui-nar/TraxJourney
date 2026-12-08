@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../api/api_image.dart';
 import '../api/client.dart';
+import '../api/photo_fetch_api.dart';
 import '../billing/billing_service.dart' show QuotaError;
 import '../core/perf_timing.dart';
 import '../core/project_ref.dart';
@@ -2490,6 +2491,7 @@ class ProjectNotifier extends ChangeNotifier
     lastPsSyncAt = null;
     pendingSync = null;
     quotaError = null;
+    photoFetchSummary = null;
     polarstepsOverlaySteps = [];
     polarstepsOverlayLabel = null;
     _immichConnectedCheckedAt = null;
@@ -3045,25 +3047,72 @@ class ProjectNotifier extends ChangeNotifier
   /// refresh without a full reload. [interval]/[maxTicks] are overridable for
   /// tests; production callers use the 3 s × 60 default.
   ///
-  /// 60 s (the previous budget) was too short for a large bulk import: each
-  /// photo is downloaded server-side in its own background task with up to a
-  /// 30 s fetch timeout (see `_download_photo_from_url` in api/memories.py),
-  /// and a big trip can queue far more of those than finish inside a minute.
-  /// There's no pending-download-count signal from the server to poll against
-  /// instead, so this widens the fixed budget rather than inferring one.
+  /// Each tick also reads the trip's photo-fetch summary (#716), first, and
+  /// polling ends at the tick whose summary has nothing `pending`: a photo
+  /// stored before that read is in the photos fetched right after it. 3 min
+  /// stays the ceiling for fetches that take longer. An older server answers
+  /// the summary with 404, and the poll then runs its full budget as it
+  /// always did.
   void startPhotoPolling(ProjectRef ref,
       {Duration interval = const Duration(seconds: 3), int maxTicks = 60}) {
     _stopPhotoPolling();
     if (_isDisposed) return;
     var remainingTicks = maxTicks;
-    _photoPollingTimer = Timer.periodic(interval, (_) async {
+    late final Timer timer;
+    timer = Timer.periodic(interval, (_) async {
       if (remainingTicks <= 0 || this.ref != ref) {
         _stopPhotoPolling();
         return;
       }
       remainingTicks--;
+      final summary = await readPhotoFetchSummary(ref);
       await _refreshMemoryPhotos(ref);
+      // Only this poll's own timer: another may have started meanwhile.
+      if (summary != null &&
+          summary.pending == 0 &&
+          identical(_photoPollingTimer, timer)) {
+        _stopPhotoPolling();
+      }
     });
+    _photoPollingTimer = timer;
+  }
+
+  /// The last photo-fetch summary read for the open trip (#716), or null when
+  /// none has been read for it. Kept with the trip it was read for, so a trip
+  /// opened since never shows another's.
+  PhotoFetchSummary? get photoFetchSummary {
+    final held = _photoFetchSummary;
+    return held != null && held.tripId == ref?.id ? held.summary : null;
+  }
+
+  set photoFetchSummary(PhotoFetchSummary? value) {
+    final ref = this.ref;
+    _photoFetchSummary = value == null || ref == null
+        ? null
+        : (tripId: ref.id, summary: value);
+    _markRootChanged();
+  }
+
+  ({String tripId, PhotoFetchSummary summary})? _photoFetchSummary;
+
+  /// Read the photo-fetch summary of [forRef] (default: the open trip) and,
+  /// while that trip is still the open one, keep it as [photoFetchSummary].
+  /// Null when it cannot be read — an older server (404) or any failure —
+  /// and the kept one then stays: the summary is information, never an error.
+  Future<PhotoFetchSummary?> readPhotoFetchSummary([ProjectRef? forRef]) async {
+    final target = forRef ?? ref;
+    if (target == null || _isDisposed) return null;
+    final PhotoFetchSummary? summary;
+    try {
+      summary = await fetchPhotoFetchSummary(api, target);
+    } catch (_) {
+      return null;
+    }
+    if (summary != null && !_isDisposed && ref == target) {
+      photoFetchSummary = summary;
+      notifyListeners();
+    }
+    return summary;
   }
 
   void _stopPhotoPolling() {
