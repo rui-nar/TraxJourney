@@ -136,13 +136,38 @@ result's icon is not withheld. Written into Decision 6 and U1.
 - Override: —
 - Outcome: never happened
 
+## Integrated review I1 — 2026-12-08, reviewed at 15fc03aa (feat/710-crawlable-home against origin/main)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+
+### I1-1 — The robots-header middleware sits outside the access log, so unhandled 500s lose their request id
+- Trigger: a later developer or an operator reads an unhandled-exception 500 → the body, the `X-Request-Id` header and the log line carry `-` instead of the request id, and no user id; the existing guard test passed vacuously
+- Scores: trigger=plausible, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: the robots header is added by a plain ASGI middleware, so the access-log middleware stays the outermost `BaseHTTPMiddleware`; a test asserts the real request id in the header, the body and the log record, with the user id
+- Override: —
+- Outcome: guard added (5f3ea870); R3-2's decision on `X-Robots-Tag` for unhandled 500s is unchanged
+
+## Integrated review I2 — 2026-12-08, reviewed at 5f3ea870 (the I1 fix only)
+
+No findings.
+
 ## Delivery
 
 Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
 
 | Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
 |---|---|---|---|---|---|---|---|
-| U1 | Site plumbing: settings, layout, `/`, robots.txt, sitemap.xml | Sonnet | — | | | | |
-| U3 | Client: the `/start` route | Sonnet | — | | | | |
-| U2 | The home page: content and design | Opus | S1 | | | | |
-| U4 | Operator documentation | Sonnet | — | | | | |
+| U1 | Site plumbing: settings, layout, `/`, robots.txt, sitemap.xml | Sonnet | — | 1 | no | yes | I1-1 |
+| U3 | Client: the `/start` route | Sonnet | — | 1 | no | yes | — |
+| U2 | The home page: content and design | Opus | S1 | 1 | no | yes | — |
+| U4 | Operator documentation | Sonnet | — | 1 | no | yes | — |
+| F1 | Fix: request id on unhandled 500s | Sonnet | — | 1 | no | re-reviewed instead (round I2, clean) | — |
+
+Checks on the integrated branch (15fc03aa, before the fix unit): full Python
+suite 9176 passed, 39 skipped; `flutter analyze` clean; `flutter test` 3316
+passed. After the fix unit (5f3ea870): the request-context, marketing-site,
+home-page, legal-page and static-file test files and the files asserting a
+`request_id` in an error body, 195 passed.
