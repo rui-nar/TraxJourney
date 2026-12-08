@@ -85,9 +85,10 @@ can really do.
      (`https://apps.apple.com/app/polarsteps/id947925763`);
    - it sells a printed Travel Book made from a trip (same listing);
    - trips can be shared with followers inside the app
-     (`https://polarsteps.com/legal/privacy`);
-   - the app is free to download, with in-app purchases
-     (`https://play.google.com/store/apps/details?id=com.polarsteps`).
+     (`https://polarsteps.com/legal/privacy`).
+   "Free to download, with in-app purchases" was on this list and was
+   dropped in delivery: TraxJourney's own store apps sell subscriptions,
+   so it is not something Polarsteps does that TraxJourney does not.
    The name "Polarsteps" is used as plain text only: no logo, no colours, no
    screenshots of its app. A footer line says TraxJourney is not affiliated
    with Polarsteps. The list was checked by the orchestrator on 2026-12-08
