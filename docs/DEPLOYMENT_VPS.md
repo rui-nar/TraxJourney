@@ -235,7 +235,7 @@ unset, is off.
 - `SITE_INDEXABLE=1` without `MARKETING_SITE=1` logs a WARNING at startup
   (`SITE_INDEXABLE is set without MARKETING_SITE: only the legal pages are
   indexable and no sitemap is served`). On production that means a missing
-  line in `.env`; check `docker compose logs api | grep SITE_INDEXABLE`.
+  line in `.env`; check `docker compose logs traxjourney | grep SITE_INDEXABLE`.
 - A signed-in visitor opening `/` is sent to `/start` by a small script and
   from there into the app, on the trip they last opened. A signed-out visitor
   and a browser without JavaScript see the page.
