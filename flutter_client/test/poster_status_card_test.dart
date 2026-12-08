@@ -23,6 +23,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
+import 'package:traxjourney_client/src/core/store_review.dart';
 import 'package:traxjourney_client/src/projects/poster_status_card.dart';
 
 const _kPrefKey = 'poster_job_pending';
@@ -33,7 +34,20 @@ http.Response _json(int status, Object body) => http.Response(
       headers: {'content-type': 'application/json'},
     );
 
+/// Counts the review prompts the cards ask for (issue #714).
+class _CountingReview implements StoreReview {
+  int calls = 0;
+
+  @override
+  Future<void> maybeAsk() async => calls++;
+}
+
 void main() {
+  final review = _CountingReview();
+  final realReview = storeReview;
+  setUp(() => storeReview = review..calls = 0);
+  tearDown(() => storeReview = realReview);
+
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   group('PosterStatusNotifier.start', () {
@@ -152,6 +166,44 @@ void main() {
 
       expect(n.state, PosterCardState.done);
       expect(pollCount, greaterThanOrEqualTo(2));
+    });
+  });
+
+  group('PosterStatusNotifier store review (issue #714)', () {
+    Future<PosterStatusNotifier> tracked(String status) async {
+      final client = ApiClient(
+          httpClient: MockClient((_) async => _json(
+              200, {'status': status, 'stage': null, 'error_message': null})))
+        ..setToken('jwt');
+      final n = PosterStatusNotifier(client: client, pollInterval: Duration.zero);
+      await n.start(
+          ref: const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'),
+          jobId: 1);
+      await pumpEventQueue(times: 30);
+      return n;
+    }
+
+    test('done then dismissed asks once; reaching done alone does not',
+        () async {
+      final n = await tracked('done');
+      expect(n.state, PosterCardState.done);
+      expect(review.calls, 0);
+      await n.dismiss();
+      expect(review.calls, 1);
+    });
+
+    test('failed then dismissed does not ask', () async {
+      final n = await tracked('failed');
+      expect(n.state, PosterCardState.failed);
+      await n.dismiss();
+      expect(review.calls, 0);
+    });
+
+    test('dismissing while generating does not ask', () async {
+      final n = await tracked('running');
+      await n.dismiss();
+      expect(review.calls, 0);
+      n.dispose();
     });
   });
 

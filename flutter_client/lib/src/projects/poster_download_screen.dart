@@ -11,14 +11,11 @@
 /// self-contained and does not import from poster_job_notifier.dart.
 library;
 
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 
 import '../api/client.dart';
 import '../core/brand.dart';
-import '../core/store_review.dart';
 import 'download_stub.dart' if (dart.library.js_interop) 'download_web.dart';
 
 class PosterDownloadScreen extends StatefulWidget {
@@ -88,7 +85,6 @@ class _PosterDownloadScreenState extends State<PosterDownloadScreen> {
           .getRaw('/api/poster/${widget.token}/download?format=$format');
       final mimeType = format == 'png' ? 'image/png' : 'application/pdf';
       triggerBrowserDownload(res.bodyBytes, mimeType, 'poster.$format');
-      unawaited(storeReview.maybeAsk());
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = apiErrorMessage(e));

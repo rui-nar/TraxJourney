@@ -32,22 +32,59 @@ void main() {
           isTrue);
     });
 
-    test('same version does not ask again', () {
+    test('same feature release does not ask again', () {
       expect(
           shouldAskForReview(
               appVersion: 'v1.2.0',
-              lastAskedVersion: 'v1.2.0',
+              lastAskedVersion: '1.2',
               isMobileStorePlatform: true),
           isFalse);
     });
 
-    test('a new version asks again', () {
+    test('a new feature release asks again', () {
       expect(
           shouldAskForReview(
               appVersion: 'v1.3.0',
-              lastAskedVersion: 'v1.2.0',
+              lastAskedVersion: '1.2',
               isMobileStorePlatform: true),
           isTrue);
+    });
+
+    test('a patch bump does not ask again', () {
+      expect(
+          shouldAskForReview(
+              appVersion: 'v1.2.7',
+              lastAskedVersion: '1.2',
+              isMobileStorePlatform: true),
+          isFalse);
+    });
+
+    test('a major bump asks again', () {
+      expect(
+          shouldAskForReview(
+              appVersion: 'v2.0.0',
+              lastAskedVersion: '1.2',
+              isMobileStorePlatform: true),
+          isTrue);
+    });
+
+    test('an unparseable version never asks', () {
+      for (final v in ['', 'banana', 'v1', 'v1.x.0', '1.2-beta']) {
+        expect(
+            shouldAskForReview(
+                appVersion: v,
+                lastAskedVersion: null,
+                isMobileStorePlatform: true),
+            isFalse,
+            reason: v);
+      }
+    });
+
+    test('the key is x.y, with or without the v prefix', () {
+      expect(reviewVersionKey('v0.56.1'), '0.56');
+      expect(reviewVersionKey('0.56.0'), '0.56');
+      expect(reviewVersionKey('v0.56'), '0.56');
+      expect(reviewVersionKey('dev'), isNull);
     });
 
     test('a dev build never asks', () {
@@ -87,7 +124,7 @@ void main() {
       final s = service(prompter);
       await s.maybeAsk();
       expect(prompter.requests, 1);
-      expect(await recorded(), 'v1.2.0');
+      expect(await recorded(), '1.2');
 
       await s.maybeAsk();
       expect(prompter.requests, 1);
@@ -98,7 +135,14 @@ void main() {
       await service(prompter).maybeAsk();
       await service(prompter, version: 'v1.3.0').maybeAsk();
       expect(prompter.requests, 2);
-      expect(await recorded(), 'v1.3.0');
+      expect(await recorded(), '1.3');
+    });
+
+    test('does not ask again for a patch release', () async {
+      final prompter = _FakePrompter();
+      await service(prompter).maybeAsk();
+      await service(prompter, version: 'v1.2.1').maybeAsk();
+      expect(prompter.requests, 1);
     });
 
     test('unavailable: not asked and not recorded', () async {

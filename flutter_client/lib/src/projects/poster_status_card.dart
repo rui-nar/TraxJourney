@@ -192,7 +192,6 @@ class PosterStatusNotifier extends ChangeNotifier {
       if (status.isDone) {
         state = PosterCardState.done;
         notifyListeners();
-        unawaited(storeReview.maybeAsk());
         await _clearPendingJob();
         return;
       }
@@ -214,6 +213,7 @@ class PosterStatusNotifier extends ChangeNotifier {
   /// Clears the persisted entry and hides the card. The only way a
   /// terminal-state card goes away — no auto-hide timer (rule 2).
   Future<void> dismiss() async {
+    final wasDone = state == PosterCardState.done;
     _timer?.cancel();
     _timer = null;
     _ref = null;
@@ -221,6 +221,8 @@ class PosterStatusNotifier extends ChangeNotifier {
     stage = null;
     state = PosterCardState.hidden;
     notifyListeners();
+    // The user has finished with a poster that came out: a good moment.
+    if (wasDone) unawaited(storeReview.maybeAsk());
     await _clearPendingJob();
   }
 
