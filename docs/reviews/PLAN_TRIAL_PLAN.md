@@ -225,6 +225,33 @@ Envelope questions, answered by the orchestrator:
 - Override: —
 - Outcome: fixed (344662d0 BILLING.md; plan Decision 6). `legal/terms.html` stays stricter than the code ("you cannot add … imports"): harmless to the user, left for the owner's review of the draft wording (O5)
 
+## Integrated review, round 2 — 2026-12-08, reviewed at d5efb560 (the round 1 fixes)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07; decided straight from the REVIEW.md §5 table.
+
+### I2-1 — The trips-screen notice stays stale when the plan is changed through Settings, or after a replace import
+- Trigger: an over-plan user opens Settings from the trips screen, buys a plan that covers the account and goes back → the notice still says adding is paused
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (223b5ade: the screen re-reads after any page it pushed closes and after an import)
+
+### I2-2 — No test exercises "the list arrives after the notice is mounted"
+- Trigger: a later edit removes the guard → two reads of `/api/billing/me` on every cold open, suite green. No current code does this
+- Scores: trigger=theoretical, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: — (the test was added with the I2-1 fix all the same, 223b5ade)
+
+## Integrated review, round 3 — 2026-12-08, reviewed at 08c5d3e3 (the I2-1 fix)
+
+No findings. The review stops here (§6).
+
 ## Delivery
 
 Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
@@ -238,10 +265,11 @@ Split not shown to the owner before dispatch: silent run (owner's instruction of
 | U5 | Trial e-mails | Opus | S5 | 1 | no | yes | — |
 | U6 | Client: show the trial and the pause | Sonnet | — | 1 (+ formatting commit) | no | yes; `plan_picker.dart` accepted as a scope extension | I1-1, I1-2 |
 | U7 | Documentation and terms | Sonnet | — | 1 | no | no: one overstatement, fixed in F2 | I1-3 |
-| F1 | Fix: notice refresh, trip-scoped wording (client) | Sonnet | — | 1 | no | yes | — |
+| F1 | Fix: notice refresh, trip-scoped wording (client) | Sonnet | — | 2 (second for I2-1) | no | yes | I2-1 |
 | F2 | Fix: e-mail wording, short trials, BILLING.md | Sonnet | — | 1 | no | yes | — |
 
 Checks on the integrated branch (bae95d6d, before the fix units): full Python
 suite 9133 passed, 39 skipped; `flutter analyze` clean; `flutter test` 3301
 passed. Single Alembic head `c8e1a4d7f2b6`. U5's and U2's unit-level models
 were Opus as routed; no model escalation was needed.
+After the fix units: `flutter analyze` clean and `flutter test` 3311 passed (F1's tree); the trial's Python test files pass on the merged branch.
