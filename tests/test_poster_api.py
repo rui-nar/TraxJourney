@@ -632,6 +632,111 @@ def test_a_renamed_trip_still_answers_on_its_trip_id(env, monkeypatch):
                                       json=_BODY).status_code == 404
 
 
+# ── The TraxJourney mark (#713, Decision 5) ──────────────────────────────────
+# A Free account's ``brand_mark: false`` is overridden, not refused: stored and
+# rendered as true. A paid account and a billing-off server keep false.
+
+def _billing(monkeypatch, enabled: bool):
+    for var in ("BILLING_ENFORCE_QUOTAS", "STRIPE_SECRET_KEY", "TRIAL_PLAN", "TRIAL_DAYS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("BILLING_ENABLED", "1" if enabled else "0")
+
+
+def _subscribe(engine, uid, plan):
+    import time
+
+    from models.billing import StoreSubscription
+    with Session(engine) as sess:
+        sess.add(StoreSubscription(
+            user_info_id=uid, store="stripe", external_id=f"sub_{uid}",
+            customer_id="cus_1", plan=plan, status="active",
+            current_period_end=time.time() + 30 * 86_400))
+        sess.commit()
+
+
+def _spy_footer(monkeypatch):
+    """Record the mark every rendered footer was drawn with; no real tiles."""
+    marks = []
+    real = renderer_module._draw_footer_mark
+
+    def spy(canvas, rect, mark, credit, scale, theme):
+        marks.append(mark)
+        return real(canvas, rect, mark, credit, scale, theme)
+
+    monkeypatch.setattr(renderer_module, "_draw_footer_mark", spy)
+    monkeypatch.setattr(
+        renderer_module, "render_basemap",
+        lambda bounds, w, h, **kw: Image.new("RGB", (w, h), (120, 140, 160)),
+    )
+    return marks
+
+
+def _mark_off():
+    return {**_BODY, "paper_size": "A4",
+            "config": {**_BODY["config"], "brand_mark": False}}
+
+
+def _post_and_store(client, engine, body):
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=body)
+    assert r.status_code == 201, r.text
+    with Session(engine) as sess:
+        job = sess.get(DBPosterJob, r.json()["job_id"])
+        assert job.status == "done", job.error_message
+        return json.loads(job.request_json)["config"]
+
+
+def _preview(client, body):
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster/preview", json=body)
+    assert r.status_code == 200, r.text
+
+
+def test_a_free_account_s_opt_out_is_stored_and_rendered_with_the_mark(env, monkeypatch):
+    from src.brand import BRAND_MARK
+    client, engine, _, _ = env
+    _billing(monkeypatch, enabled=True)
+    marks = _spy_footer(monkeypatch)
+
+    assert _post_and_store(client, engine, _mark_off())["brand_mark"] is True
+    assert marks == [BRAND_MARK]
+
+
+def test_a_free_account_s_preview_is_rendered_with_the_mark(env, monkeypatch):
+    from src.brand import BRAND_MARK
+    client, _, _, _ = env
+    _billing(monkeypatch, enabled=True)
+    marks = _spy_footer(monkeypatch)
+
+    _preview(client, _mark_off())
+
+    assert marks == [BRAND_MARK]
+
+
+@pytest.mark.parametrize("paid", [True, False], ids=["paid account", "billing off"])
+def test_a_permitted_account_keeps_its_opt_out(env, monkeypatch, paid):
+    from src.billing.plans import TIER_1
+    client, engine, uid, _ = env
+    _billing(monkeypatch, enabled=paid)
+    if paid:
+        _subscribe(engine, uid, TIER_1)
+    marks = _spy_footer(monkeypatch)
+
+    assert _post_and_store(client, engine, _mark_off())["brand_mark"] is False
+    _preview(client, _mark_off())
+
+    assert marks == [None, None]  # the job, then the preview
+
+
+def test_a_request_without_the_field_stores_the_mark_on(env, monkeypatch):
+    client, engine, _, _ = env
+    _billing(monkeypatch, enabled=False)
+    monkeypatch.setattr(poster_module, "run_poster_job", lambda job_id: None)
+
+    r = client.post(f"/api/projects/{_trip_id('My Trip')}/poster", json=_BODY)
+    with Session(engine) as sess:
+        stored = json.loads(sess.get(DBPosterJob, r.json()["job_id"]).request_json)
+    assert stored["config"]["brand_mark"] is True
+
+
 # ── Migration round-trip ─────────────────────────────────────────────────────
 
 def test_poster_migration_upgrades_and_downgrades_cleanly(tmp_path, monkeypatch):

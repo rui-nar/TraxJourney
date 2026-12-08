@@ -43,6 +43,7 @@ from api.deps import get_current_user
 from api.project_access import resolve_trip
 from models.project_db import DBPosterJob
 from models.user import UserInfo
+from src.billing.entitlements import brand_mark_removable
 from src.poster.poster_job_runner import run_poster_job
 from src.jobs.queue import QUEUE_POSTER, enqueue
 from src.poster.poster_renderer import (
@@ -99,6 +100,10 @@ class PosterConfigIn(BaseModel):
     # (src/poster/perimeter_placement.py) is an opt-in prototype that lays every
     # card along the page border instead, leaving the map area to the track.
     layout: Literal["radial", "perimeter"] = "radial"
+    # "Made with TraxJourney" in the poster's footer (#713). Only an account
+    # that may remove it can turn it off; anyone else's false is overridden
+    # (``_gate_brand_mark``).
+    brand_mark: bool = True
 
 
 class PosterMemoryIn(BaseModel):
@@ -205,6 +210,17 @@ def _require_consent(sess, owner_id: int, body: PosterRequest) -> None:
     })
 
 
+def _gate_brand_mark(sess, requester: int, body: PosterRequest) -> None:
+    """Turn the mark back on when *requester* may not remove it (#713).
+
+    Overridden rather than refused: the client never offers the choice to such
+    an account, and a poster with the mark serves them better than a failed
+    one. The requester's own plan decides, not the trip owner's.
+    """
+    if not body.config.brand_mark and not brand_mark_removable(sess, requester):
+        body.config.brand_mark = True
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @router.post("/{trip_id}/poster", status_code=status.HTTP_201_CREATED,
@@ -220,6 +236,7 @@ def create_poster_job(
     with get_session() as sess:
         project = resolve_trip(sess, user_info_id, trip_id)
         _require_consent(sess, project.user_info_id, body)
+        _gate_brand_mark(sess, user_info_id, body)
         job = DBPosterJob(
             project_id=project.id,
             user_info_id=user_info_id,
@@ -346,6 +363,7 @@ def preview_poster(
         row = resolve_trip(sess, user_info_id, trip_id)
         project_id = row.id
         owner_id = row.user_info_id
+        _gate_brand_mark(sess, user_info_id, body)
 
     try:
         png_bytes, warning = render_poster_preview(project_id, owner_id, body.model_dump())
