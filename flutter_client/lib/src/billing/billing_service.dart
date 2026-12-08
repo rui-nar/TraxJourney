@@ -24,12 +24,25 @@ class PlanLimits {
   /// the middle count.
   final int? maxTripDays;
 
-  const PlanLimits({this.maxProjects, this.maxStorageBytes, this.maxTripDays});
+  /// Videos a month, and the tallest a video may be. null = unlimited, or
+  /// from a server that predates them.
+  final int? maxVideosPerMonth;
+  final int? maxVideoHeight;
+
+  const PlanLimits({
+    this.maxProjects,
+    this.maxStorageBytes,
+    this.maxTripDays,
+    this.maxVideosPerMonth,
+    this.maxVideoHeight,
+  });
 
   factory PlanLimits.fromJson(Map<String, dynamic>? json) => PlanLimits(
         maxProjects: (json?['max_projects'] as num?)?.toInt(),
         maxStorageBytes: (json?['max_storage_bytes'] as num?)?.toInt(),
         maxTripDays: (json?['max_trip_days'] as num?)?.toInt(),
+        maxVideosPerMonth: (json?['max_videos_per_month'] as num?)?.toInt(),
+        maxVideoHeight: (json?['max_video_height'] as num?)?.toInt(),
       );
 
   /// Does this plan cover [needed] of [resource]? An unlimited plan always does.
@@ -38,6 +51,8 @@ class PlanLimits {
       'projects' => maxProjects,
       'storage' => maxStorageBytes,
       'trip_days' => maxTripDays,
+      'videos' => maxVideosPerMonth,
+      'video_height' => maxVideoHeight,
       _ => null,
     };
     return limit == null || needed <= limit;
@@ -369,8 +384,7 @@ class PlanInfo {
 
 /// A 402 from the server: the action is allowed in principle, on a bigger plan.
 class QuotaError {
-  /// "projects" | "storage"
-  /// "projects" | "storage" | "trip_days"
+  /// "projects" | "storage" | "trip_days" | "videos" | "video_height"
   final String resource;
   final String plan;
   final String detail;
@@ -386,6 +400,11 @@ class QuotaError {
   /// plan, like `video_height`): the caller then falls back to `plan != free`.
   final bool? subscribed;
 
+  /// The account whose limit was measured: the trip owner's for trip data, the
+  /// caller's for a new trip or a video. Null when the server did not say (an
+  /// older one), which reads as the caller's own.
+  final int? accountId;
+
   const QuotaError({
     required this.resource,
     required this.plan,
@@ -394,7 +413,25 @@ class QuotaError {
     required this.used,
     this.needed = 0,
     this.subscribed,
+    this.accountId,
   });
+
+  /// Parse a quota object: a 402 body, or the `quota` of a photo-fetch summary.
+  factory QuotaError.fromJson(Map body) => QuotaError(
+        resource: body['resource'] as String? ?? '',
+        plan: body['plan'] as String? ?? '',
+        detail: body['detail'] as String? ?? 'Your plan is full.',
+        limit: (body['limit'] as num?)?.toInt(),
+        used: (body['used'] as num?)?.toInt() ?? 0,
+        needed: (body['needed'] as num?)?.toInt() ??
+            (body['used'] as num?)?.toInt() ?? 0,
+        subscribed: body['subscribed'] as bool?,
+        accountId: (body['account_id'] as num?)?.toInt(),
+      );
+
+  /// The refusal is about the signed-in account [myId], so buying a plan can
+  /// lift it. An absent [accountId] means the caller's own.
+  bool isOwnAccount(int? myId) => accountId == null || accountId == myId;
 
   /// Parse a 402 quota response, or null if [e] is any other failure.
   ///
@@ -405,16 +442,7 @@ class QuotaError {
     try {
       final body = jsonDecode(e.body);
       if (body is! Map || body['code'] != 'quota_exceeded') return null;
-      return QuotaError(
-        resource: body['resource'] as String? ?? '',
-        plan: body['plan'] as String? ?? '',
-        detail: body['detail'] as String? ?? 'Your plan is full.',
-        limit: (body['limit'] as num?)?.toInt(),
-        used: (body['used'] as num?)?.toInt() ?? 0,
-        needed: (body['needed'] as num?)?.toInt() ??
-            (body['used'] as num?)?.toInt() ?? 0,
-        subscribed: body['subscribed'] as bool?,
-      );
+      return QuotaError.fromJson(body);
     } catch (_) {
       return null;
     }
