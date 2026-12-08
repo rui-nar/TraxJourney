@@ -127,6 +127,20 @@ Run on the deployed production web client. Web only: the home page is a server-r
 | H12 | A screenshot dropped in (for example `polarsteps-connect.png` in `assets/site/`, see [DEPLOYMENT_VPS.md](DEPLOYMENT_VPS.md)) appears under its step on `/import-from-polarsteps`, at its own proportions and without sideways scroll on a phone; removed, the image is gone and the page is intact | | | n/a | n/a |
 | H13 | `curl -sI` on `/polarsteps-alternative` and `/import-from-polarsteps` has no `X-Robots-Tag` on production; on val it says `noindex, nofollow` | | n/a | n/a | n/a |
 
+## Share link previews
+
+Paste a share link into a chat app and check what it shows. Web only for the paste checks, which run on the deployed production server; S6 runs on every platform. Use two chat apps (for example WhatsApp and Signal or iMessage) and record which in the notes. A chat app may keep an earlier preview of a link, so use a link that was not pasted before, or a different chat app, for S4.
+
+| Id | Check | Web Chrome | Web Safari/Firefox | Android | iOS |
+|---|---|---|---|---|---|
+| S1 | Paste a share link in two chat apps: each shows the trip's name, its dates and a card with the route outline | | n/a | n/a | n/a |
+| S2 | Paste the "without memories" link of the same trip: the same card, and no memory name anywhere | | n/a | n/a | n/a |
+| S3 | Paste the link to one memory (with-memories link only): the title shows the memory's name, then the trip's | | n/a | n/a | n/a |
+| S4 | Rename the trip, then paste its link again: the new name shows | | n/a | n/a | n/a |
+| S5 | Revoke a link, then open the address of its picture (`/api/share/<token>/preview.png`): it answers 404 | | n/a | n/a | n/a |
+| S6 | Open a shared trip as a guest (signed out): the banner has a "Create your own trip" button and it opens sign-up | | | | |
+| S7 | Name a trip in Japanese and paste its link: the card has no name, the title shows the name correctly | | n/a | n/a | n/a |
+
 ## Notes
 
 <!-- One line per note: `A4 (iOS): ...` -->
