@@ -242,6 +242,22 @@ def plan_for(sess, user_info_id: int, now: float | None = None) -> str:
     return plan_state(sess, user_info_id, now).plan
 
 
+def brand_mark_removable(sess, user_info_id: int, now: float | None = None) -> bool:
+    """May this account export without the TraxJourney mark (#713, Decision 2)?
+
+    Billing off ⇒ yes, like every other limit. Otherwise only a paid plan of the
+    account's own counts, whatever a trial adds: an override to a paid plan, or
+    a subscription. A trial alone does not, and an override to Free does not
+    even over a live subscription. Not tied to ``quotas_enforced()``: the mark
+    is a plan feature, not a quota.
+    """
+    if not billing_enabled():
+        return True
+    state = plan_state(sess, user_info_id, now)
+    return state.plan != FREE and (not state.from_trial
+                                   or state.subscribed_plan != FREE)
+
+
 def limits_for_user(sess, user_info_id: int, now: float | None = None) -> Limits:
     """Effective limits for a user — unlimited when billing is disabled."""
     if not billing_enabled():

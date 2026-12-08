@@ -77,6 +77,10 @@ DEFAULT_PIXEL_RATIO = 2
 DEFAULT_STYLE_USERNAME = "port82"
 DEFAULT_STYLE_ID = "cmot5rk5l007301sfe4g2fyqz"
 
+# The map credit printed on every poster and video end card (#713). Not an
+# option: the providers' terms ask for it on static and printed maps.
+MAP_CREDIT = "© Mapbox © OpenStreetMap"
+
 # (z, x, y) -> raw tile image bytes (e.g. PNG), sized tile_size x tile_size.
 TileFetcher = Callable[[int, int, int], bytes]
 
