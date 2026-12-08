@@ -142,7 +142,7 @@ These are read by the backend at **runtime** (`os.getenv`) — a value passed to
 | `FRONTEND_ORIGIN` | Base URL for links in outgoing mail (invites, email verification) — must be where users actually reach the app |
 | `APP_VERSION` | Running version; set automatically from the git tag at image build |
 | `BILLING_ENABLED` / `STRIPE_*` / `FREE_MAX_*` / `TIER_N_MAX_*` | Tier plans and payments (optional — **unset means no billing at all: self-hosted instances are never metered**). See [docs/BILLING.md](docs/BILLING.md) |
-| `MARKETING_SITE` / `SITE_INDEXABLE` | Public marketing site (optional — **unset on a self-hosted server**). A self-hosted server tells search engines not to index any page, and its `/robots.txt` forbids nothing. `SITE_INDEXABLE=1` makes its legal pages (`/privacy`, `/terms`) indexable; the app itself is never indexed. `MARKETING_SITE=1` also serves the hosted service's home page at `/`, which you will not want. See [docs/DEPLOYMENT_VPS.md](docs/DEPLOYMENT_VPS.md) |
+| `MARKETING_SITE` / `SITE_INDEXABLE` | Public marketing site (optional — **unset on a self-hosted server**). A self-hosted server tells search engines not to index any page, and its `/robots.txt` forbids nothing. `SITE_INDEXABLE=1` makes its legal pages (`/privacy`, `/terms`) indexable; the app itself is never indexed. `MARKETING_SITE=1` also serves the hosted service's home page at `/`, and its two Polarsteps pages (`/polarsteps-alternative`, `/import-from-polarsteps`), which you will not want. See [docs/DEPLOYMENT_VPS.md](docs/DEPLOYMENT_VPS.md) |
 
 **Local dev:** export the vars before launching (`export $(grep -v '^#' .env | xargs)`),
 or use `dev.ps1` / `dev-server.ps1`, which inject them for you.

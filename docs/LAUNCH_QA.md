@@ -119,6 +119,13 @@ Run on the deployed production web client. Web only: the home page is a server-r
 | H4 | Dark mode (system setting): the page follows it and stays readable | | | n/a | n/a |
 | H5 | JavaScript disabled: the page is complete (title, text, links); no request leaves traxjourney.com and no cookie is set | | | n/a | n/a |
 | H6 | `curl -sI` on `/` has no `X-Robots-Tag`; on `/login` it says `noindex, nofollow` (see [DEPLOYMENT_VPS.md](DEPLOYMENT_VPS.md)) | | n/a | n/a | n/a |
+| H7 | Signed out: `/polarsteps-alternative` and `/import-from-polarsteps` both render, link to each other and to the home page, and their Start free buttons work | | | n/a | n/a |
+| H8 | On a phone (browser, narrow window): both Polarsteps pages have no sideways scroll, text readable, buttons reachable | | | n/a | n/a |
+| H9 | JavaScript disabled: both Polarsteps pages are complete (title, text, links); no request leaves traxjourney.com and no cookie is set | | | n/a | n/a |
+| H10 | Every "Source" link on `/polarsteps-alternative` opens, and the Polarsteps page still says what the line beside it says; if one does not, the list in `src/web_pages/polarsteps_content.py` is wrong and `CHECKED_ON` must not be refreshed until it is fixed | | | n/a | n/a |
+| H11 | On val, with a new account, follow the steps of `/import-from-polarsteps` one by one: every button, field and screen name matches the app word for word, and the limits listed are those of the Free plan | | | n/a | n/a |
+| H12 | A screenshot dropped in (for example `polarsteps-connect.png` in `assets/site/`, see [DEPLOYMENT_VPS.md](DEPLOYMENT_VPS.md)) appears under its step on `/import-from-polarsteps`, at its own proportions and without sideways scroll on a phone; removed, the image is gone and the page is intact | | | n/a | n/a |
+| H13 | `curl -sI` on `/polarsteps-alternative` and `/import-from-polarsteps` has no `X-Robots-Tag` on production; on val it says `noindex, nofollow` | | n/a | n/a | n/a |
 
 ## Notes
 
