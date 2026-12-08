@@ -286,7 +286,8 @@ class PlanStatusChip extends StatelessWidget {
   /// A scheduled change outranks "Ends soon": both are cancellations at the
   /// provider, but "switching to Tier 1" is the true and less alarming one.
   static String? labelFor(BillingStatus status) {
-    if (status.adminOverride) return 'Granted';    if (status.pendingPlan.isNotEmpty) return 'Plan changing';
+    if (status.adminOverride) return 'Granted';
+    if (status.pendingPlan.isNotEmpty) return 'Plan changing';
     if (status.cancelAtPeriodEnd) return 'Ends soon';
     if (status.status == 'past_due') return 'Payment failed';
     return null;
