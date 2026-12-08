@@ -213,11 +213,16 @@ unset, is off.
 | `MARKETING_SITE` | `1` | `1` | unset |
 | `SITE_INDEXABLE` | `1` | unset | unset |
 
-- `MARKETING_SITE=1` serves the HTML home page at `/`. Without it `/` is the
-  app, as it always was.
-- `SITE_INDEXABLE=1` lets search engines index the host. Only the home page
-  (with `MARKETING_SITE`), `/privacy`, `/terms` and the two images the home
-  page shows (`/favicon.png`, `/icons/Icon-512.png`) are indexable. Every other
+- `MARKETING_SITE=1` serves the HTML home page at `/` and two more pages,
+  `/polarsteps-alternative` (a comparison with Polarsteps) and
+  `/import-from-polarsteps` (a step-by-step guide to the Polarsteps import).
+  Without it `/` is the app, as it always was, and the two other paths answer
+  what any unknown path does: the app's web page, or 404 on a server with no
+  web build. See "The Polarsteps pages" below.
+- `SITE_INDEXABLE=1` lets search engines index the host. Only the three pages
+  above (with `MARKETING_SITE`), `/privacy`, `/terms`, the two images the home
+  page shows (`/favicon.png`, `/icons/Icon-512.png`) and the screenshots that
+  exist (with `MARKETING_SITE`, see below) are indexable. Every other
   response, the app included, carries `X-Robots-Tag: noindex, nofollow`: one
   middleware sets it on everything outside that list.
 - `/sitemap.xml` exists only when both are set; otherwise it answers 404. Its
@@ -230,7 +235,7 @@ unset, is off.
 - `SITE_INDEXABLE=1` without `MARKETING_SITE=1` logs a WARNING at startup
   (`SITE_INDEXABLE is set without MARKETING_SITE: only the legal pages are
   indexable and no sitemap is served`). On production that means a missing
-  line in `.env`; check `docker compose logs api | grep SITE_INDEXABLE`.
+  line in `.env`; check `docker compose logs traxjourney | grep SITE_INDEXABLE`.
 - A signed-in visitor opening `/` is sent to `/start` by a small script and
   from there into the app, on the trip they last opened. A signed-out visitor
   and a browser without JavaScript see the page.
@@ -252,7 +257,13 @@ curl -sI https://traxjourney.com/login | grep -i x-robots-tag   # noindex, nofol
 
 `/robots.txt` reads `User-agent: *`, `Disallow:` and
 `Sitemap: https://traxjourney.com/sitemap.xml`; the sitemap lists `/`,
-`/privacy` and `/terms`.
+`/polarsteps-alternative`, `/import-from-polarsteps`, `/privacy` and `/terms`.
+The two Polarsteps pages answer without an `X-Robots-Tag` too:
+
+```bash
+curl -sI https://traxjourney.com/polarsteps-alternative | grep -i -e '^HTTP' -e x-robots-tag
+curl -sI https://traxjourney.com/import-from-polarsteps | grep -i -e '^HTTP' -e x-robots-tag
+```
 
 **Checking validation** (the same page, but every response says noindex and
 there is no sitemap):
@@ -269,6 +280,50 @@ noindex, `/robots.txt` forbids nothing and has no sitemap. Setting only
 `SITE_INDEXABLE=1` makes its `/privacy` and `/terms` indexable (with the
 startup WARNING above) and nothing else.
 
+### The Polarsteps pages (issue #711)
+
+`/polarsteps-alternative` and `/import-from-polarsteps` are served only with
+`MARKETING_SITE=1`. Each is plain HTML that needs no JavaScript.
+
+**What they say about Polarsteps.** Every statement about Polarsteps is in the
+`POLARSTEPS_DOES` list of `src/web_pages/polarsteps_content.py`, each with the
+Polarsteps page that says it; the comparison prints those pages as source links
+and the date `CHECKED_ON` in the same file as "Checked on ...". Before
+`MARKETING_SITE` is turned on in production, the owner reads the pages listed
+there and confirms that each statement is still true. Whenever the sources are
+read again, `CHECKED_ON` is set to that day and released with the change. A page
+that says something about Polarsteps which is not in that list is a bug.
+
+**Screenshots (optional).** The guide shows a screenshot under a step when the
+file for it exists, and no image otherwise. The four files go in `assets/site/`
+of the application directory, with exactly these names, as PNG:
+
+| File | Shown under |
+|---|---|
+| `polarsteps-connect.png` | step 4, the Polarsteps section of Settings |
+| `polarsteps-open-import.png` | step 5, the trip's toolbar |
+| `polarsteps-choose-trip.png` | step 6, the list of Polarsteps trips |
+| `polarsteps-choose-steps.png` | step 7, the steps to import |
+
+The page takes each image's width and height from the PNG itself, so any size
+works. A file that is not a readable PNG is left out. Adding or removing a file
+needs no code change and no restart (it is looked up on each request), and
+each can be added in either way:
+
+- By a volume, with no rebuild: in `docker-compose.yml`, under the
+  `traxjourney` service's `volumes`, add `- ./site-media:/app/assets/site` and put the files
+  in `site-media/` next to the compose file. The image's own `assets/site/`
+  holds nothing but a `.gitkeep`, which the volume hides.
+- In the image: put the files in `assets/site/` of the repository (the image
+  copies the whole directory to `/app/assets/site/`; `.dockerignore` does not
+  exclude it) and rebuild.
+
+The files are served at `/site-media/<file name>`, and only those four names:
+any other name under `/site-media/` answers 404. That route does not depend on
+`MARKETING_SITE`, so a file there can be fetched by its address on any server
+that has it. A screenshot is indexable only with `MARKETING_SITE` and
+`SITE_INDEXABLE` both set, and only when its file exists.
+
 **Owner steps after the first production deploy** (once, by hand):
 
 1. Verify `traxjourney.com` as a property in Google Search Console (and Bing
@@ -279,7 +334,9 @@ startup WARNING above) and nothing else.
 **Repeat a few weeks later** (guard against app URLs leaking into results):
 
 1. In the console's report of indexed pages, no `/share/`, `/join/` or other
-   app URL may appear; only `/`, `/privacy` and `/terms`. If one does, check
+   app URL may appear; only `/`, `/polarsteps-alternative`,
+   `/import-from-polarsteps`, `/privacy`, `/terms` and the screenshots under
+   `/site-media/`. If one does, check
    that URL with `curl -sI` for `X-Robots-Tag` before anything else.
 2. A search for `site:val.traxjourney.com` must return nothing.
 
