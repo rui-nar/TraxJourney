@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,6 +15,7 @@ import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/photos_left_out_banner.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
+import 'package:traxjourney_client/src/projects/view_screen.dart';
 
 const _detail = 'Your plan covers 1 GB of photos. Upgrade for more.';
 
@@ -210,6 +212,58 @@ void main() {
           findsOneWidget);
       expect(find.text('See plans'), findsNothing);
       expect(find.text('Complete the import'), findsOneWidget);
+    });
+
+    testWidgets(
+        'on the view screen, the trip reloads and polls for its photos once '
+        'the import screen closes (I1-2)', (tester) async {
+      final reads = _serve([_ok(_summary(leftOut: 4, quotaAccount: 1))]);
+      // The view screen's own notifier, wired as the view screen wires it.
+      final n = ViewProjectNotifier()
+        ..ref = const ProjectRef(
+            id: 'Trip', name: 'Trip', ownerId: 1, role: 'owner');
+      final router = GoRouter(initialLocation: '/', routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, _) => Scaffold(
+            body: Column(children: [
+              PhotosLeftOutBanner(
+                  notifier: n, reloadAfterImport: n.reloadAfterImport),
+            ]),
+          ),
+        ),
+        GoRoute(
+          path: '/polarsteps-import',
+          builder: (context, _) => Scaffold(
+            body: TextButton(
+                onPressed: () => context.pop(), child: const Text('Done')),
+          ),
+        ),
+      ]);
+      await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+      await tester.pump();
+      await tester.pump();
+
+      await tester.tap(find.text('Complete the import'));
+      await tester.pumpAndSettle();
+      expect(find.text('Done'), findsOneWidget);
+      // Nothing reloaded while the import screen is open.
+      expect(reads, isNot(contains('/api/projects/Trip/meta')));
+      final summaryReads = reads.where((p) => p == _summaryPath).length;
+
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+
+      expect(reads, contains('/api/projects/Trip/meta'));
+      // The photo polling reads the summary on its first tick.
+      final afterPop = reads.where((p) => p == _summaryPath).length;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(reads.where((p) => p == _summaryPath).length, afterPop + 1);
+      expect(afterPop, greaterThan(summaryReads));
+
+      n.dispose();
+      await tester.pump(const Duration(seconds: 30));
     });
 
     testWidgets('a failed or missing summary shows nothing', (tester) async {

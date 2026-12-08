@@ -106,6 +106,14 @@ class ViewProjectNotifier extends ProjectNotifier {
     // low-res profile /meta carries; the inherited upgrade replaces it in
     // place, notifying through the same camera-idle gate.
   }
+
+  /// Reload [ref] after the import screen closes, and poll for the photos it
+  /// queued, as the import screen does for the app-wide notifier — which this
+  /// screen does not use (#716, I1-2).
+  void reloadAfterImport(ProjectRef ref) {
+    loadView(ref);
+    startPhotoPolling(ref);
+  }
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -534,7 +542,10 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
             },
           ),
           // ── Photos an import left out (#716) ─────────────────────────────
-          PhotosLeftOutBanner(notifier: context.read<ViewProjectNotifier>()),
+          PhotosLeftOutBanner(
+            notifier: notifier,
+            reloadAfterImport: notifier.reloadAfterImport,
+          ),
           // ── Degraded-route upgrade banner (issue #207) ───────────────────
           Selector<ViewProjectNotifier, bool>(
             selector: (_, n) => n.degradedRouteUpgradeAvailable,
