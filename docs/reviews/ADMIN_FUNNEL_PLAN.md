@@ -94,3 +94,31 @@ Triage approved by the orchestrator under the owner's delegation of
 - Guard: a week closes one day after its last window ends (`FUNNEL_GRACE_DAYS`), and `late` starts one day after closing so that the poster retention is still respected; tests for the grace day and for a job finishing after the window
 - Override: —
 - Outcome: guard added (74acc1f1); the fix commit was re-reviewed on its own with no findings
+
+## Integrated review I1 — 2026-12-08, reviewed at 6fb3e1d1 (feat/715-admin-funnel against origin/main)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+
+### I1-1 — No test pins that the hourly freeze job is registered
+- Trigger: a later developer removes or renames the scheduler registration of `freeze_job` → weeks stop being frozen and no test fails
+- Scores: trigger=theoretical, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=inferred
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: —
+
+## Delivery
+
+Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Funnel cohorts on the server: table, freeze job, report route | Opus | S4 | 1 (+ guard commit) | once to the orchestrator ("paid" would have counted store trials; decided: `trialing` is excluded) | yes | U1R1-1 (guard), I1-1 (rejected) |
+| U2 | The Funnel card in the admin screen | Sonnet | — | 1 | no | yes | — |
+| U3 | Admin guide | Sonnet | — | 1 | no | yes | — |
+
+Checks on the integrated branch (6fb3e1d1): full Python suite 9185 passed,
+39 skipped; `flutter analyze` clean; `flutter test` 3317 passed. The
+migration `d3f7b2a9c541` sits on `c8e1a4d7f2b6`.
