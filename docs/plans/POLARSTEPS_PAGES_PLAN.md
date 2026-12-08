@@ -38,12 +38,24 @@ can really do.
   - each step becomes a memory (date, name, text, position) with its photos,
     fetched in the background at the size Polarsteps serves for display;
     videos and the recorded route are not imported;
-  - since #716 an import that runs into a limit stops, says so, and can be
-    completed later.
+  - on main at the time of writing an import that meets a limit does not
+    stop: refused steps are listed as failed and photos past the storage
+    limit are dropped without a word. #716 (PR open) changes that: the
+    import stops, says so, shows what was left out and can be completed
+    later. **This plan is delivered on a main that contains #716** (R1-1);
+    the guide describes that behaviour and U1 does not start before it.
+  - the app's screens call a trip a "project": a trip is created from a
+    name only (`projects_screen.dart:287-319`); its days come from what is
+    put in it.
 - Plans: a new account starts a trial when the server has one configured
   (`grants.trial_config()`; default Tier 2 for 14 days); the Free limits come
-  from `plans.catalogue()` (default 1 trip, 10 days per trip, 500 MB). With
-  billing off there are no limits.
+  from `plans.catalogue()` (default 1 trip, 10 days per trip, 500 MB).
+  Limits are refused only when `quotas_enforced()`
+  (`src/billing/entitlements.py:63-74`: billing on **and**
+  `BILLING_ENFORCE_QUOTAS`); with billing off, or on without enforcement,
+  nothing is refused. The trip-length rule refuses a change that would make
+  the trip, first day to last, longer than the plan allows
+  (`entitlements.py:495-506`).
 - Home page: the "Coming from Polarsteps?" section
   (`home.html.jinja2:206-216`) has no link.
 
@@ -71,13 +83,17 @@ can really do.
    - it records the route automatically from the phone
      (`https://apps.apple.com/app/polarsteps/id947925763`);
    - it sells a printed Travel Book made from a trip (same listing);
-   - trips can be shared with followers inside the app, and are visible to
-     followers by default (`https://polarsteps.com/legal/privacy`);
+   - trips can be shared with followers inside the app
+     (`https://polarsteps.com/legal/privacy`);
    - the app is free to download, with in-app purchases
      (`https://play.google.com/store/apps/details?id=com.polarsteps`).
    The name "Polarsteps" is used as plain text only: no logo, no colours, no
    screenshots of its app. A footer line says TraxJourney is not affiliated
-   with Polarsteps. *Orchestrator default, owner to confirm: the list and
+   with Polarsteps. The list was checked by the orchestrator on 2026-12-08
+   from search-engine summaries of those pages, not by reading each page in
+   a browser; **the owner reads the sources once and confirms or corrects
+   the list and the date before `MARKETING_SITE` is turned on in
+   production** (O2). *Orchestrator default, owner to confirm: the list and
    the wording.*
 4. **Every statement about TraxJourney on both pages is checked against the
    code by the unit that writes it**, and anything the code does not do is
@@ -89,7 +105,9 @@ can really do.
    route. The unit confirms each in the code and drops or corrects any that
    is wrong.
 5. **The guide describes the import as it is**, in order: create an account;
-   create a trip covering the dates; on a computer, copy the
+   create a trip by giving it a name (the guide says once that the app
+   calls a trip a "project" and then uses the screen's words when it quotes
+   them); on a computer, copy the
    `remember_token` cookie of polarsteps.com from the browser's developer
    tools; paste it in Settings → Polarsteps; open the trip and choose
    "Import steps from Polarsteps"; pick the Polarsteps trip and the steps;
@@ -104,17 +122,22 @@ can really do.
    takes the trial from `grants.trial_config()` and the Free plan from
    `plans.catalogue()`, reusing `home_context()`'s data: with a trial
    configured it gives the trial's plan and length and what stays possible
-   afterwards; it always gives the Free plan's trips, days per trip and
-   storage, and says that a memory dated outside the days the plan covers is
-   refused and that an import which reaches a limit stops and can be
-   completed after upgrading or freeing space. With billing off the section
-   says the server sets no limits.
+   afterwards; it gives the Free plan's trips, days per trip and storage,
+   and says that a step whose date would make the trip, first day to last,
+   longer than the plan allows is refused, and that an import which reaches
+   a limit stops, says so and can be completed after upgrading or freeing
+   space (#716). The whole limits text is shown only when
+   `quotas_enforced()`; otherwise (billing off, or on without enforcement)
+   the section says this server sets no limits on an import (R1-2).
 7. **Screenshots are optional files, not part of this change.** The guide
    has four fixed slots (`connect`, `open-import`, `choose-trip`,
-   `choose-steps`). A slot is rendered as an `<img>` with width, height and
-   alt text only when `assets/site/polarsteps-<slot>.png` exists; a new route
-   `GET, HEAD /site-media/{name}` serves files from `assets/site/` whose
-   name is in the fixed list, 404 otherwise. Without the files the guide is
+   `choose-steps`). A slot is rendered as an `<img>` with alt text and with
+   the width and height read from the PNG itself, only when
+   `assets/site/polarsteps-<slot>.png` exists and is a readable PNG; a new
+   route `GET, HEAD /site-media/{name:path}` owns the whole prefix and
+   serves files from `assets/site/` whose name is in the fixed list, 404
+   for anything else, with `Cache-Control: no-cache` (the files keep their
+   names when replaced). Without the files the guide is
    complete in text. The owner adds the files later with no code change.
    Rules out: shipping the pages only once screenshots exist (it couples a
    code change to the owner's device work, #710 O3).
@@ -162,7 +185,8 @@ existing URL, and 404 on `/site-media/...`.
 - **O1 — the paths and titles** (Decision 1): owner to confirm before
   `SITE_INDEXABLE` is turned on; changing a path later needs a redirect.
 - **O2 — the list of statements about Polarsteps** (Decision 3): owner to
-  read once before indexing.
+  read the sources and confirm the list and `CHECKED_ON` before
+  `MARKETING_SITE` is on in production.
 - **O3 — screenshots** (Decision 7): owner supplies four PNGs when the
   store screenshots are made.
 - **O4 — the privacy policy says imported Polarsteps memories are stored
@@ -209,15 +233,21 @@ existing URL, and 404 on `/site-media/...`.
     file with GET and HEAD.
   - The client strings to quote: `flutter_client/lib/src/settings/settings_screen.dart:875-996`,
     `flutter_client/lib/src/projects/polarsteps_import_screen.dart`,
-    `flutter_client/lib/src/app/app_screen.dart:980-986` (or wherever
-    "Import steps from Polarsteps" is defined).
+    `flutter_client/lib/src/projects/app_screen.dart:980-986, 1049-1054`,
+    `flutter_client/lib/src/projects/projects_screen.dart:287-319`.
+  - `quotas_enforced()` (`src/billing/entitlements.py:63-74`).
+  - **Prerequisite:** the branch contains #716 (check that
+    `flutter_client/lib/src/projects/photos_left_out_banner.dart` exists);
+    read `docs/BILLING.md`, "Importing from Polarsteps", for what the
+    import does at a limit.
 - **Do:**
   1. `polarsteps_content.py`: `CHECKED_ON = date(2026, 12, 8)`,
      `POLARSTEPS_DOES` as in Decision 3, `MEDIA_SLOTS` (the four slots with
-     alt text, width, height).
+     alt text).
   2. `site.py`: add the two pages to `PAGES`; `media_path(name)` returning
      the file under `assets/site/` when the name is one of the fixed file
-     names and the file exists, else `None`; `indexable_paths()` includes
+     names and the file exists, else `None`; `media_size(name)` reading
+     the PNG's width and height (Pillow), `None` when unreadable; `indexable_paths()` includes
      `/site-media/<file>` for files that exist, when marketing is on.
   3. Templates per Decisions 2–8. Each page: one `<h1>`, own title and
      description, sections with `<h2>`, links to the other page, to
@@ -226,8 +256,8 @@ existing URL, and 404 on `/site-media/...`.
      and `**home_context()` for the guide.
   5. `api/router.py`: the two page routes (marketing off → the same answer
      as an unknown path gets today: share the helper `/` uses for "the
-     shell or 404"), and `/site-media/{name}` (`FileResponse`, `image/png`,
-     `Cache-Control: public, max-age=86400`; 404 when `media_path` is
+     shell or 404"), and `/site-media/{name:path}` (`FileResponse`, `image/png`,
+     `Cache-Control: no-cache`; 404 when `media_path` is
      `None`; never joins the request's text into a path — it looks the name
      up in the fixed list).
   6. `home.html.jinja2`: in the Polarsteps section, one sentence with links
@@ -247,17 +277,24 @@ existing URL, and 404 on `/site-media/...`.
     the repository's and the listed sources;
   - guide: the exact client strings quoted are found in the Flutter source
     files (the test reads the `.dart` files and asserts each quoted button
-    or field name occurs there, so a renamed button fails the test); with
-    billing on, the Free plan's limits and the trial sentence follow the
-    environment (change `FREE_MAX_PROJECTS`/`TRIAL_DAYS`-style variables and
-    see the page change); with billing off, no number of trips or days and
-    the "no limits" sentence; with trials off, no trial sentence;
+    or field name occurs there, so a renamed button fails the test); the
+    described steps that are not quotes are pinned too where a string
+    exists (the creation card's "New Project" and "Create");
+    with billing on and `BILLING_ENFORCE_QUOTAS` on, the Free plan's limits
+    and the trial sentence follow the environment (change
+    `FREE_MAX_PROJECTS`/`TRIAL_DAYS`-style variables and see the page
+    change); with billing off, and with billing on but enforcement off, no
+    number of trips or days and the "no limits" sentence; with trials off,
+    no trial sentence;
   - no `<script` on either page; no unrendered `{{` or `{%`;
-  - media: an unknown name, a name with `..` or a slash, and a listed name
-    whose file is absent all give 404; with a PNG written to a temporary
-    `assets/site` (monkeypatched directory), the route serves it, the guide
-    shows the `<img>` with alt, width and height, and the path is indexable;
-    without it the guide has no `<img>`;
+  - media, with and without a web build: an unknown name, an encoded
+    `%2e%2e` name, a name with a slash (`/site-media/a/b`) and a listed name
+    whose file is absent all give 404 (never the app shell); with a PNG of
+    a known size written to a temporary `assets/site` (monkeypatched
+    directory), the route serves it with `no-cache`, the guide shows the
+    `<img>` with alt and that PNG's own width and height, and the path is
+    indexable; a file that is not a PNG is treated as absent; without the
+    file the guide has no `<img>`;
   - the home page links both pages.
   `tests/test_marketing_site.py` and `tests/test_home_page.py` pass. Full
   pytest collection succeeds.
