@@ -92,3 +92,23 @@ run. No Fix now decision: the plan review stops here (§6).
 - Guard: U1 acceptance gains "override to Free on an account with a live paid subscription → False"; Decision 2 states the rule in `PlanState`'s own fields
 - Override: —
 - Outcome: guard added (plan)
+
+## Integrated review I1 — 2026-12-08, reviewed at 26ee51d7 (feat/713-brand-mark against origin/main)
+
+No findings.
+
+## Delivery
+
+Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | The brand constants and the rule for who may remove the mark | Sonnet | — | 1 | no | yes | — |
+| U2 | The mark on the poster | Opus | S4 | 1 | no | yes | — |
+| U3 | The mark on the trip video | Opus | S4 | 1 (+ one commit after the escalation) | once to the orchestrator (a test stand-in with a fixed signature outside Scope; Scope extended to `tests/test_video_preview_render.py`) | yes | — |
+| U4 | Client: the poster and video toggles | Sonnet | — | 1 | no | yes | — |
+| U5 | Client: the mark and the map credit on the share image | Opus | S2 | 1 | no | yes; two paths read but not tested (the billing lookup failing, the hand-off between share classes) | — |
+| U6 | Documentation and launch checks | Sonnet | — | 1 | no | yes | — |
+
+Checks on the integrated branch (26ee51d7): full Python suite 9214 passed,
+39 skipped; `flutter analyze` clean; `flutter test` 3335 passed.
