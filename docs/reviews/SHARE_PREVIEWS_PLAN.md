@@ -161,3 +161,52 @@ there is no file left to remove.
 - Guard: —
 - Override: —
 - Outcome: no longer applies (the change to `delete_project` is withdrawn)
+
+## Round 3 — 2026-12-08, reviewed at b9e360b9 (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+Decided by the orchestrator straight from the REVIEW.md table.
+
+Envelope question, answered by the orchestrator: the writers that never
+refresh the share's tiles (so a just-encrypted track stays on the tiles) are
+outside this plan and raised as #735.
+
+Round cap reached: the fixes below are not re-reviewed as a fourth plan round
+(that is the owner's call under REVIEW.md §6); the unit review of U1 and the
+integrated review read the delivered code against Decisions 7 and 7a.
+
+### R3-1 — Decision 7 relied on a 60 s cache of features that does not exist
+- Trigger: a robot fetches the image of a large trip whose card is already cached → the route still decodes every polyline and hashes every coordinate, seconds of CPU per request
+- Scores: trigger=concrete, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 7 — the card key is remembered against the cached trip object; features are built only when that object is new; acceptance counts the builds)
+
+### R3-2 — The "after an activity is added" acceptance passed without the new eviction
+- Trigger: the U1 implementer omits the eviction in `queue_share_tiles_refresh` → the suite is green (the test client runs the refresh inline) and on a server with a worker an edit still takes up to 60 s to show
+- Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=inferred
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: the acceptance case runs with `enqueue` stubbed to run nothing and asserts the eviction came first
+- Override: —
+- Outcome: guard added (plan: U1 acceptance)
+
+### R3-3 — The "title" that feeds `v` was not pinned to the trip's stored name
+- Trigger: the U2 implementer passes the page's `og:title` to `preview_version` while U1's route passes the trip's name → on memory links and nameless trips the two never match and the image always answers `no-cache`
+- Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: `preview_version` takes the stored name; U2's acceptance requests the emitted `og:image` address and expects long caching, for a plain link, a memory link and a nameless trip
+- Override: —
+- Outcome: guard added (plan: Decisions 3 and 7a, U1 Do 1, U2 acceptance)
+
+### R3-4 — Four in-process geometry writers bypass `queue_share_tiles_refresh`
+- Trigger: an owner adds Strava activities, re-fetches a track, resolves a route or encrypts a track, and the link is opened within the minute → card, tags and shared map show the old geometry for up to 60 s although the plan said edits show on the next request
+- Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=S/shared, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: #735 is taken up
+- Guard: Decision 7a names these writers as covered by the 60 s residual instead of claiming otherwise
+- Override: —
+- Outcome: guard added (plan: Decision 7a); the missing tile refresh is #735

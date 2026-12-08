@@ -102,9 +102,9 @@ owner has not made are marked **orchestrator default, owner to confirm**.
      used for the tags);
    - `og:type` `website`, `og:site_name`, `og:image` (absolute, ending
      `preview.png?v=<12 hex>` where the value is a hash of the title, the
-     date line and the trip's `lock_version`, so an app that caches by
-     address fetches the card again after a rename or an edit; the image
-     route ignores the parameter), with
+     date line and the trip's `lock_version` — Decision 7a — so an app that
+     caches by address fetches the card again after a rename or an edit),
+     with
      `og:image:width` 1200 and `og:image:height` 630, and
      `twitter:card` `summary_large_image`.
    Only the trip's name and dates, which the link already shows to anyone
@@ -152,19 +152,27 @@ owner has not made are marked **orchestrator default, owner to confirm**.
    stored under `data/tiles/`, so there is no file to go stale, to outlive
    a revoked link or a deleted trip, or to race with the tile refresh
    (R1-9, R2-3 to R2-6); a new design reaches every card by bumping the
-   constant, and a restart empties the cache. The features come from the
-   share's existing 60 s per-token cache (the loader the public geometry
-   route uses), not from `get_or_build_features`; the features' digest is
-   kept for as long as the cached features are the same object, so a burst
-   does not hash them again. The card has its own lock per token and never
+   constant, and a restart empties the cache. Everything the route needs — name, dates, `lock_version` and geometry —
+   comes from one result of `_get_project_and_type` (cached 60 s per
+   token). The features are built from that trip directly (not through
+   `get_or_build_features`) and only when needed: the route remembers, per
+   token, the cached trip object it last saw together with the card key
+   computed from it, and while the lookup returns that same object it
+   serves the card without building or hashing anything (R3-1). A new
+   object (after an eviction or the 60 s) costs one feature build and one
+   hash, and a render only if the key is new. The card has its own lock per token and never
    takes the tiles' lock (R1-4). An unknown token is a 404 with no
    rendering work. If drawing fails the route answers 404 with one WARNING
    (no token), never a 500.
 7a. **The page and the image agree on the version, and edits reach both at
    once.**
-   - `v` (Decision 3) is computed by one function from the light lookup's
-     trip: title, date line and `lock_version`. The image route computes it
-     the same way from the same cached lookup. When the request's `v`
+   - `v` (Decision 3) is computed by one function, `preview_version`, from
+     the trip's name as stored (an envelope counts as empty — never the
+     page's `og:title`, which can carry a memory's name or the fallback
+     text), the date line and `lock_version`. The page takes them from the
+     light lookup and the image from the full one; the light lookup
+     answers from the full one's cache when it is warm, so a card is never
+     older than the `v` it is served under (R3-3). When the request's `v`
      equals it the answer is `Cache-Control: public, max-age=3600`;
      otherwise (no `v`, or one from an older page) it is `no-cache`, so a
      card is only ever kept under the address that describes it.
@@ -180,9 +188,14 @@ owner has not made are marked **orchestrator default, owner to confirm**.
      `invalidate_share_cache` move to after the commit that removes the
      token, so no request can re-cache a revoked link (R1-3 — this closes
      the same window for every existing share route).
-   What remains is the staleness every share route has: a request served
-   from a 60 s cache filled just before a change made in another process
-   that does not pass through the two functions above. A chat app may keep
+   What remains is the staleness every share route has, up to 60 s, for
+   changes that do not pass through the two functions above: the Strava
+   enrichment task, the activity refresh job, the route-resolve job and
+   the encrypted-field write change geometry and call only
+   `bust_geo_cache` (`api/activities.py:389-401, 1527, 2453-2460`,
+   `api/segments.py:301-336`), and so does any change made in another
+   process (R3-4). They are left as they are here; that they never refresh
+   the share's tiles either is raised as its own issue. A chat app may keep
    a card fetched in that window; Decision 12's sentence covers it.
 8. **Neither the page nor the image records a share visit.** Link-preview
    robots fetch both; visits stay what the client reports through
@@ -290,9 +303,10 @@ REVIEW.md defaults apply, with these additions:
 - **Context:**
   - Read Decisions 3 (the date line, `v`), 5–10 and Conventions.
   - `render_tile` (`src/tile_renderer.py:120`) is the example for drawing
-    features with Pillow; the public geometry routes in `api/share.py`
-    (452-530) show the cached feature loader to reuse and
-    `invalidate_share_cache` (72-82) the eviction; the tile route (559-592)
+    features with Pillow; `_build_features` in `api/share.py` (used at
+    `api/project_shared.py:220`) builds a trip's features and is called
+    directly on the result of `_get_project_and_type`;
+    `invalidate_share_cache` (72-82) is the eviction; the tile route (559-592)
     is the example for a public PNG route.
   - `src/poster/typography.py`: font loading (48-78), `covers()` (356-391),
     `split_runs` / `strip_unsupported` (462-491) and their rule for
@@ -305,21 +319,22 @@ REVIEW.md defaults apply, with these additions:
   1. `share_preview.date_line(trip_start, trip_end) -> str | None` per
      Decision 3; `drawable_name(name) -> str | None` (empty, an envelope,
      or a character the fonts cannot draw → `None`; presentation marks do
-     not count); `preview_version(title, date_line, lock_version) -> str`
-     (12 hex).
+     not count); `preview_version(name, date_line, lock_version) -> str`
+     (12 hex; `name` is the trip's stored name, an envelope as empty).
   2. `share_preview.render_card(features, name, date_line) -> bytes`:
      fits the features' bounds into the card with a margin (Web Mercator;
      no geometry and a single point handled), draws segments and tracks,
      then the name when there is one (ellipsised, at most two lines), the
      date line and the mark. `RENDER_VERSION` is a constant in the module.
-  3. `share_preview.card_for(token, features, name, date_line) -> bytes`:
-     the in-process cache of Decision 7 (64 entries, least recently used
-     dropped), the digest kept while the features object is the same, its
-     own per-token lock.
-  4. Route in `api/share.py`, a plain `def`: light lookup for name, dates
-     and `lock_version` (404 unknown; if the light lookup does not carry
-     `lock_version`, add it to what that lookup caches); features from the cached loader for
-     that token, memory items never passed on; headers per Decision 7a;
+  3. `share_preview.card_for(token, trip_obj, build_features, name,
+     date_line) -> bytes`: the in-process cache of Decision 7 (64 entries,
+     least recently used dropped); per token, a reference to the last trip
+     object seen and its card key, so the same object never builds or
+     hashes again; its own per-token lock.
+  4. Route in `api/share.py`, a plain `def`: `_get_project_and_type` (404
+     unknown) for name, dates, `lock_version` and geometry (if its result
+     does not carry `lock_version`, add it to what the lookups cache);
+     features built from it only on a miss, memory items never passed on; headers per Decision 7a;
      no visit recorded; a drawing failure → 404 and one WARNING.
   5. Decision 7a's three eviction changes.
 - **Acceptance:** `tests/test_share_preview.py`:
@@ -330,11 +345,14 @@ REVIEW.md defaults apply, with these additions:
   - a trip with memories and photos: `render_card` is never given a memory
     item;
   - unknown token: 404 and `render_card` not called;
-  - a second request does not render again; after the trip is renamed,
+  - a second request does not render again and does not build features
+    again (count the calls); after the trip is renamed,
     after only its dates change, and after an activity is added — each
     through the API, with no cache cleared by the test and no tile refresh
     awaited — the next request renders again and `preview_version` has
-    changed;
+    changed; the activity case runs with `src.jobs.queue.enqueue` replaced
+    by a stub that records the call and runs nothing (the broker case),
+    and asserts the share caches were evicted before the enqueue (R3-2);
   - a 65th distinct card drops the oldest; changing `RENDER_VERSION`
     (monkeypatch) renders again;
   - no file is created under the tiles directory by any request to the
@@ -378,7 +396,8 @@ REVIEW.md defaults apply, with these additions:
     example for a router reloaded with a fake web build.
   - `api.share._get_meta_project_and_type` is the lookup (import it inside
     the handler, as `api/projects.py:635` does); `share_preview.date_line`
-    and `share_preview.preview_version` (U1) give the date line and `v`;
+    and `share_preview.preview_version` (U1) give the date line and `v`
+    (`preview_version` takes the trip's stored name, not the title);
     `site.public_origin()` gives the origin;
     `_strip_encrypted_memory_fields` (`api/share.py:282-327`) shows how an
     encrypted memory name is recognised.
@@ -422,6 +441,11 @@ REVIEW.md defaults apply, with these additions:
     Decision 3 gives;
   - tag building made to raise (monkeypatch): the unchanged shell, 200;
   - the handler uses the light lookup (the heavy one is not called);
+  - the `og:image` address the page emits, requested as it is, answers
+    `Cache-Control: public, max-age=3600` — for a plain link, for a
+    `?memory=` link whose title carries the memory's name, and for a trip
+    with an empty name (R3-3; this needs U1's route, which wave 1
+    delivered);
   - a shell without `</head>`: served unchanged;
   - HEAD answers; `Cache-Control` is `no-cache`; `X-Robots-Tag` is
     `noindex, nofollow` with both site settings on;
