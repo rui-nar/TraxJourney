@@ -237,10 +237,13 @@ Envelope questions, answered by the orchestrator:
   fails for another reason (download error, restart)?* No. The app said
   "N photos left out" before the retry; it must not say nothing after it.
 - *Are Polarsteps photo URLs identical between two fetches of the steps
-  listing?* Not verifiable from the code. The row key ignores the URL's
-  query string and fragment, so a signature or expiry carried there does
-  not change it. A URL that changes in its path would leave a stale record
-  until it expires after thirty days; accepted.
+  listing?* Not verifiable from the code. The row key is the URL exactly as
+  posted. If a URL changes between fetches, a completed photo leaves a
+  stale record and the banner stays until the record expires after thirty
+  days: visible and bounded, accepted. (A first answer made the key ignore
+  the query string; the re-review of the fix pointed out that two photos
+  differing only there would then share a record and one could silently
+  erase the other's, so that was withdrawn.)
 
 ### U2R1-1 — Re-posting a left-out URL erases its record before the retry's outcome is known
 - Trigger: a user with photos left out taps "Complete the import", and one download fails for a non-plan reason or the API restarts while the tasks run → the row is deleted or goes stale; the banner disappears and the photo is still missing
@@ -249,7 +252,7 @@ Envelope questions, answered by the orchestrator:
 - Revisit when: —
 - Guard: a re-post of a left-out row is marked `retrying` and keeps its size; it is deleted only when the photo is stored or a duplicate; any other outcome, and a stale `retrying` row, read as left out again; tests for a failed and an interrupted retry
 - Override: —
-- Outcome: pending (fix unit on unit/716-u2)
+- Outcome: guard added (e69bfa22); the fix commit was re-reviewed on its own with no findings
 
 ### U2R1-2 — The from-url route now writes to SQLite on the event loop
 - Trigger: a user runs a Polarsteps import while another writer holds SQLite's write lock → each POST waits for the lock on the event-loop thread and every other request stalls
