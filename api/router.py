@@ -86,7 +86,7 @@ from src.billing.trial_notices import sweep_trial_notices
 from src.billing.usage import reconcile_all_usage
 from src.utils.photo_fetches import sweep as sweep_photo_fetches
 from src.utils.logging import configure_logging, env_level, get_logger, request_id_var
-from src.web_pages import site
+from src.web_pages import share_head, site
 from src.web_pages.render import render_home
 from src.utils.metrics import (
     JOB_EVENT_MASK,
@@ -768,7 +768,65 @@ async def home_page():
     raise StarletteHTTPException(status_code=404)
 
 
+#: (path, modification time, text) of the shell last read for the share page.
+_shell_text_cache = None
+_warned_shell_anchors = False
+
+
+def _shell_text() -> str:
+    """index.html's text, read again only when the file's mtime changes."""
+    global _shell_text_cache
+    path = os.path.join(_web_dir, "index.html")
+    mtime = os.stat(path).st_mtime_ns
+    cached = _shell_text_cache
+    if cached is not None and cached[0] == path and cached[1] == mtime:
+        return cached[2]
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    _shell_text_cache = (path, mtime, text)
+    return text
+
+
 if os.path.isdir(_web_dir):
+    # ── /share/<token> with link-preview tags (issue #712), before the catch-all
+    @app.api_route("/share/{token}", methods=["GET", "HEAD"], include_in_schema=False)
+    def share_page(token: str, memory: str | None = None):
+        """The shell with the trip's og:/twitter: tags and title in its head.
+
+        An unknown token, a shell without its anchors, or any failure while
+        building the tags gives the unchanged shell: the page never fails
+        because of its preview. Records no visit; the token is never logged.
+        """
+        global _warned_shell_anchors
+        from api.share import _get_meta_project_and_type
+
+        try:
+            project, token_type, _pid, _owner = _get_meta_project_and_type(token)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404:
+                _log.warning("share page: lookup failed (status %s)", exc.status_code)
+            return _shell_response()
+        except Exception as exc:
+            _log.warning("share page: lookup failed (%s)", type(exc).__name__)
+            return _shell_response()
+        try:
+            shell = _shell_text()
+            head = share_head.build_tags(
+                project, token, token_type, memory, site.public_origin())
+            page = share_head.inject(shell, head)
+        except Exception as exc:
+            # The exception's type only: its text could carry the token.
+            _log.warning("share page: building the preview tags failed (%s)",
+                         type(exc).__name__)
+            return _shell_response()
+        if page == shell:
+            if not _warned_shell_anchors:
+                _warned_shell_anchors = True
+                _log.warning("share page: index.html has no <title> or </head>; "
+                             "serving it without preview tags")
+            return _shell_response()
+        return HTMLResponse(page, headers={"Cache-Control": _NO_CACHE})
+
     @app.get("/{full_path:spa_path}", include_in_schema=False)
     async def spa_fallback(full_path: str):
         """Serve the Flutter web build; fall back to index.html for SPA routing."""

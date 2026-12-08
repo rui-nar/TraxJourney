@@ -654,13 +654,12 @@ def update_project(
     # Cache entries are keyed by the trip's row id (#681, D7), which a rename
     # keeps: one bust covers the payloads that carry the name.
     bust_project_cache(project_id)
-    if result_name != name:
-        # The share module's per-token project cache still holds the old name
-        # for up to 60s. Mirrors what the revoke paths in
-        # api/project_shares.py already do.
-        from api.share import invalidate_share_cache
-        for token in share_tokens:
-            invalidate_share_cache(token)
+    # Every committed change, not only a rename: the share module's per-token
+    # caches hold the old name, dates and lock_version for up to 60 s, and the
+    # link's preview (#712) is drawn and versioned from them.
+    from api.share import invalidate_share_cache
+    for token in share_tokens:
+        invalidate_share_cache(token)
     return {"trip_id": result_trip_id, "name": result_name, "trip_start": result_trip_start}
 
 

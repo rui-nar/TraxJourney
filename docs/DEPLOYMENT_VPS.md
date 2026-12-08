@@ -223,6 +223,9 @@ unset, is off.
 - `/sitemap.xml` exists only when both are set; otherwise it answers 404. Its
   URLs are built from `FRONTEND_ORIGIN`, so that must be the public origin
   (`https://traxjourney.com` on production).
+- The link previews of `/share/...` pages (the title, description and picture
+  a chat app shows) build their addresses from `FRONTEND_ORIGIN` too. If it is
+  unset or wrong, a pasted link shows no picture.
 - `/robots.txt` forbids nothing on every server (`Disallow:` is empty) and
   names the sitemap only when one is served. This is deliberate: a crawler
   that is forbidden to fetch a URL never reads its `noindex`, so a linked
