@@ -43,7 +43,9 @@ overwritten, and a deleted account vanishes from its week.
 ## Decisions
 
 1. **A cohort is the accounts that signed up in one week**, Monday 00:00 UTC
-   to the next. Admin accounts are left out.
+   to the next. Admin accounts are left out, and so are accounts with no
+   sign-up time (`created_at <= 0`: accounts older than the column, which
+   `/stats` already treats as unknown) (R1-3).
 
 2. **Each account is observed for 21 days from its own sign-up**
    (`FUNNEL_WINDOW_DAYS`, a constant). The trial lasts 14 days; this leaves a
@@ -57,6 +59,11 @@ overwritten, and a deleted account vanishes from its week.
    - `signed_up`: accounts in the cohort.
    - `first_trip`: owns at least one trip created inside the window. Created
      and imported trips are not told apart: nothing stored tells them apart.
+     A trip deleted before the week is frozen leaves no trace and is not
+     counted — an account that tried a trip and deleted it reads as "no
+     first trip", and a pending week's count can go down (R1-1). Recording
+     a deleted trip would be new recording about a person; the report says
+     so instead.
    - `exported`: requested at least one poster that finished (`done`) or one
      video (`kind = video`, `done` or `expired`) inside the window. Previews
      do not count.
@@ -78,8 +85,11 @@ overwritten, and a deleted account vanishes from its week.
    after the fact. The rows hold totals per week and nothing about an
    account. `late` is set when a week is frozen more than two days after it
    closed — the first run after this ships, or after an outage: its poster
-   count may be low, and accounts deleted since are missing. The report
-   says so.
+   count may be low, accounts and trips deleted since are missing, and —
+   for weeks before the `store_subscription` migration (`9be3e89ea3b6`),
+   whose copied rows carry the time of their last event, not their first —
+   paid starts may be low (R1-2). The report says so. A closed week that is
+   still unfrozen two days after closing is reported `late` too.
    *Rules out* computing every week on the fly (wrong after a month, see
    above) and keeping poster rows forever (changes a retention the privacy
    policy describes).
@@ -87,7 +97,8 @@ overwritten, and a deleted account vanishes from its week.
 6. **One read, admin only:** `GET /api/admin/funnel?weeks=12` (1–52) →
    `{window_days, cohorts: [{week_start, signed_up, first_trip, exported,
    paid, pending, late, first_trip_rate, exported_rate, paid_rate}]}`,
-   newest first. Frozen weeks come from the table, pending ones — and a
+   newest first: the last `weeks` calendar weeks, whether or not they have
+   sign-ups. Frozen weeks come from the table, pending ones — and a
    closed week not yet frozen — are computed. Rates are fractions of
    `signed_up`, `null` when pending or when `signed_up` is 0. A separate
    route, not a field of `/stats`: `/stats` is loaded on every visit of the
@@ -110,7 +121,13 @@ REVIEW.md defaults apply, with these additions:
   workers could run the job together: the unique `week_start` makes the
   second insert fail harmlessly; the job treats that as done.
 - An account deleted before its week is frozen is not counted, at any step.
-  Accepted: it is what erasure means.
+  Accepted: it is what erasure means. A trip deleted before the freeze is
+  not counted either (Decision 3).
+- A frozen week with one or two sign-ups keeps its counts after those
+  accounts are deleted. The row names no account and no exact date; it is
+  treated as a total. Listed for the owner under O1.
+- The freeze job failing while the API runs is inside the envelope: the
+  week is computed on the fly and reported `late` after two days.
 - The operator restores an old backup: weeks frozen after the backup are
   frozen again, marked `late`. Accepted.
 - Scale: one query per step over the accounts of the weeks asked for; tens
@@ -142,7 +159,8 @@ REVIEW.md defaults apply, with these additions:
 - **O1 — privacy policy.** `legal/privacy.html:222–224` describes metrics
   as totals not linked to an account or device, and `:391` gives them 30
   days. Weekly sign-up totals fit the first sentence but are kept longer.
-  Whether the policy should say so is the owner's call; this plan changes
+  The same goes for a week with very few sign-ups, whose counts outlive
+  the accounts. Whether the policy should say so is the owner's call; this plan changes
   no legal text. Before the report is used on production.
 - **O2 — the 21-day window** (Decision 2).
 
@@ -187,7 +205,11 @@ REVIEW.md defaults apply, with these additions:
   poster, a failed video, a sandbox subscription, an `incomplete`
   subscription, an operator-granted plan and the trial do not count; an
   `expired` video and a canceled subscription first seen inside the window
-  do; an admin account is in no cohort; a week still inside its window is
+  do; an admin account and an account with `created_at` 0 are in no cohort, and
+  no week of 1969 or 1970 is ever frozen; a trip created inside the window
+  and deleted before the freeze is not counted; `weeks=3` returns exactly
+  the last three calendar weeks, empty ones included; a closed week left
+  unfrozen for three days is reported `late`; a week still inside its window is
   `pending` with `null` rates; a closed week has rates; a closed week with
   no sign-ups has `null` rates and is not frozen; after `freeze_closed`,
   deleting a counted poster row and a counted account changes nothing in
@@ -231,7 +253,9 @@ REVIEW.md defaults apply, with these additions:
 - **Scope:** `docs/ADMIN.md`.
 - **Context:** all Decisions; the "What it shows" section.
 - **Do:** a "Funnel" subsection: cohort, window, each step's exact meaning,
-  pending and late weeks, that deleted accounts are not counted, that
+  pending and late weeks (and what a late week may undercount: posters,
+  deleted accounts and trips, paid starts before the store-subscription
+  migration), that deleted accounts and deleted trips are not counted, that
   totals are frozen and kept, and that nothing about where a sign-up came
   from is recorded.
 - **Acceptance:** `pytest tests/test_docs_layout.py
