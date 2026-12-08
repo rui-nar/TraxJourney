@@ -350,8 +350,11 @@ def test_enforcing_shows_the_free_limits_and_the_trial(plain_client, monkeypatch
     assert re.search(r"A new account starts with Tier 2 for 14 days", html)
     assert "This server sets no limits" not in html
     assert "outside the days your plan covers" in html
-    assert re.search(r"goes on importing the steps,\s+but a photo that does not fit is not "
-                     r"kept\. The photos it could not keep are\s+counted as left out\.", html)
+    assert re.search(r"When an import reaches your photo storage limit, a photo that does not "
+                     r"fit is\s+not kept\. The photos it could not keep are counted as left out\. "
+                     r"If your account\s+ends up holding more than its storage, the import "
+                     r"stops there and the result\s+says how many steps were not imported\. "
+                     r"Those steps stay selected\.", html)
     assert "checked when you create the trip, not during the" in html
 
 
