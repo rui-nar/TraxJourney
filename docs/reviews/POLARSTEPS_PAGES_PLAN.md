@@ -98,3 +98,88 @@ Decided by the orchestrator straight from the REVIEW.md table.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: Current state and Decision 6). Round cap reached: this two-sentence fix is not re-reviewed on its own; the integrated review reads the guide's text against the code.
+
+## Integrated review, round 1 — 2026-12-08, reviewed at 0e01ed2b (branch against main)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+Decided by the orchestrator straight from the REVIEW.md table.
+
+Envelope question for the owner: where the code has moved ahead of `legal/privacy.html`,
+which one must a marketing page's privacy statements match? I1-1 was decided on the
+assumption that a public page claims no more than the published policy and the code
+both support.
+
+### I1-1 — The comparison said activity tracks are encrypted and the server cannot read them
+- Trigger: a visitor reads the encryption bullet, turns encryption on and imports Strava activities or GPX files → those tracks reach the server in plaintext; the privacy policy says so
+- Scores: trigger=concrete, impact=wrong-visible, detect=silent, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (02a738f3): "Optional end-to-end encryption for the memories and journal entries you write", photos not encrypted, link to the privacy policy
+
+### I1-2 — The guide said an import that fills photo storage "stops there"
+- Trigger: a Free visitor imports a trip whose photos exceed the storage → the steps are still imported and the photos that do not fit are left out; the guide said the import stops
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed in two attempts (02a738f3, then cacc166c after I2-1): the bullet gives both outcomes
+
+### I1-3 — The guide said the result names the skipped steps; the screen gives a count
+- Trigger: a Free user imports steps past the trip-length limit and looks for the promised list → one counted line; Details lists only steps that failed with an error
+- Scores: trigger=concrete, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (02a738f3)
+
+### I1-4 — The guide stated that Polarsteps has unpublished steps, outside Decision 3's sourced list
+- Trigger: a visitor reads the guide → a statement about Polarsteps with no source and no date, which the H10 launch check never covers
+- Scores: trigger=concrete, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (02a738f3): "Each step you import becomes a memory…"
+
+### I1-5 — The quoted-name test accepted a literal found anywhere in four Dart files
+- Trigger: a developer renames a button whose label also exists on another screen → the test still passes and the guide quotes a name the screen no longer shows
+- Scores: trigger=plausible, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: each quoted name is mapped to one Dart file; a quote missing from the map fails the test
+- Override: —
+- Outcome: guard added (02a738f3); a twin of the same literal inside one file is not told apart
+
+## Integrated review, round 2 — 2026-12-08, reviewed at 02a738f3 (the fix only)
+
+### I2-1 — The reworded storage bullet said the import "goes on importing the steps"; it stops once the account is over its storage
+- Trigger: a Free user imports a trip whose photos exceed the storage and the counter ends above the limit (thumbnail bytes, or parallel downloads) → the next post is refused, the run stops and the result says the storage is full, while the guide said the import goes on
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10) by the table
+- Revisit when: —
+- Guard: —
+- Override: orchestrator, to flag to the owner: fixed all the same, as the second attempt of the unit that fixes I1-2 (Fix now, D6). The sentence was that unit's own output and did not yet meet its goal; the change is one bullet and its pinning test.
+- Outcome: fixed (cacc166c)
+
+## Integrated review, round 3 — 2026-12-08, reviewed at cacc166c (the fix only)
+
+No findings.
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | The two pages, their content module, routes, media route and tests | Opus | S5 | 1 | no | yes | I1-1, I1-2, I1-3, I1-4, I1-5 |
+| U2 | Deployment notes, launch checks, README and env example | Sonnet | — | 2 | no | no (a compose service name) | — |
+| FIX1 | Integrated-review fixes I1-1 … I1-5 | Opus | S5 | 2 | no | yes | I2-1 |
+
+Checks: full Python suite at 0e01ed2b, 9410 passed, 39 skipped; the fix unit's page,
+site and legal tests passed at cacc166c. No Flutter change.
+
+In U1 the implementer listed three statements about Polarsteps where the plan had
+four; the fourth ("free to download, with in-app purchases") was dropped for lack of
+a source and the plan was updated.
