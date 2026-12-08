@@ -60,6 +60,19 @@ class ProjectsScreen extends StatefulWidget {
 class _ProjectsScreenState extends State<ProjectsScreen> {
   final _nameCtrl = TextEditingController();
 
+  /// Bumped when something that can change the trial notice's status happened
+  /// out of the trip list's sight: a page pushed above this one was closed, or
+  /// an import finished. Part of the notice's refresh key (#718).
+  int _epoch = 0;
+
+  /// Opens [location] above this screen (which stays mounted) and, on the way
+  /// back, tells the notice to read its status again: the plan may have
+  /// changed there.
+  Future<void> _push(String location) async {
+    await context.push(location);
+    if (mounted) setState(() => _epoch++);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -173,12 +186,12 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
             IconButton(
               icon: const Icon(Icons.admin_panel_settings_outlined),
               tooltip: 'Admin dashboard',
-              onPressed: () => context.push('/admin'),
+              onPressed: () => _push('/admin'),
             ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
             tooltip: 'Settings',
-            onPressed: () => context.push('/settings'),
+            onPressed: () => _push('/settings'),
           ),
           // Avatar (Google users)
           if (auth.user?.avatarUrl.isNotEmpty == true)
@@ -240,9 +253,12 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 // ── Trial running, or adding paused (#718) ────────────────
                 // The notice depends on the trip count: read again when a
                 // delete, create or import changes it.
+                // The epoch covers what leaves the count unchanged: a replace
+                // import, a plan bought on a page pushed above this one.
                 Selector<ProjectsNotifier, int?>(
                   selector: (_, n) => n.isLoading ? null : n.projects.length,
-                  builder: (_, count, _) => TrialNoticeSlot(refreshKey: count),
+                  builder: (_, count, _) => TrialNoticeSlot(
+                      refreshKey: count == null ? null : (count, _epoch)),
                 ),
                 // ── Unconfirmed recovery key (Decision 16) ────────────────
                 RecoveryKeyBanner(service: encryption),
@@ -428,7 +444,9 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                                     );
                                     if (result != null && context.mounted) {
                                       // result is the imported trip's id
-                                      // (#681 D12).
+                                      // (#681 D12). A replace can change a
+                                      // trip's size, not the trip count.
+                                      setState(() => _epoch++);
                                       context.go(Uri(
                                               path: '/view',
                                               queryParameters: ProjectRef

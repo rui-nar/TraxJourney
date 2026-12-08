@@ -15,6 +15,9 @@ import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/projects_notifier.dart';
 import 'package:traxjourney_client/src/projects/projects_screen.dart';
 import 'package:traxjourney_client/src/projects/projects_service.dart';
+import 'package:traxjourney_client/src/projects/upload/trip_file.dart';
+
+import 'trip_file_fixture.dart';
 
 class _EmptyProjects extends ProjectsService {
   @override
@@ -32,12 +35,34 @@ class _OneTrip extends ProjectsService {
   Future<void> delete(String tripId) async {}
 }
 
+/// An import that succeeds and leaves the trip list as it was (a replace).
+class _ReplacingNotifier extends ProjectsNotifier {
+  _ReplacingNotifier() : super(_OneTrip());
+
+  @override
+  Future<({TripFile file, String defaultName, String extension})?>
+      pickProjectFile() async => (
+            file: MemoryTripFile([1]),
+            defaultName: 'Trip',
+            extension: 'traxj'
+          );
+
+  @override
+  Future<String?> uploadProjectFile({
+    required TripFile file,
+    required String name,
+    String? extension,
+    ImportConflictChoice? onConflict,
+  }) async =>
+      't1';
+}
+
 /// How many times the screen asked `/me`; [me] is what it answers next.
 int _meCalls = 0;
 Map<String, dynamic> _me = {};
 
 Future<ProjectsNotifier> _pump(WidgetTester tester, Map<String, dynamic> me,
-    {ProjectsService? projects}) async {
+    {ProjectsService? projects, ProjectsNotifier? using}) async {
   _meCalls = 0;
   _me = me;
   api = ApiClient(
@@ -48,7 +73,7 @@ Future<ProjectsNotifier> _pump(WidgetTester tester, Map<String, dynamic> me,
             headers: {'content-type': 'application/json'});
       }));
   addTearDown(() => api = ApiClient());
-  final notifier = ProjectsNotifier(projects ?? _EmptyProjects());
+  final notifier = using ?? ProjectsNotifier(projects ?? _EmptyProjects());
   await notifier.load();
   final auth = AuthNotifier(AuthService());
   auth.updateUser({
@@ -58,7 +83,17 @@ Future<ProjectsNotifier> _pump(WidgetTester tester, Map<String, dynamic> me,
     'auth_provider': 'local',
   });
   final router = GoRouter(routes: [
-    GoRoute(path: '/', builder: (_, _) => const ProjectsScreen()),
+    GoRoute(
+        path: '/',
+        builder: (_, _) => const ProjectsScreen(),
+        // Under '/', so the screen stays mounted after an import's go('/view').
+        routes: [
+          GoRoute(path: 'view', builder: (_, _) => const Text('imported')),
+        ]),
+    GoRoute(
+        path: '/settings',
+        builder: (ctx, _) => TextButton(
+            onPressed: () => ctx.pop(), child: const Text('settings page'))),
     GoRoute(
         path: '/settings/plan',
         builder: (ctx, _) => TextButton(
@@ -149,6 +184,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(_meCalls, 2);
     expect(find.textContaining('Adding is paused'), findsNothing);
+  });
+
+  testWidgets('Settings, then back: the status is read again (I2-1)',
+      (tester) async {
+    await _pump(tester, over);
+    expect(find.textContaining('Adding is paused'), findsOneWidget);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(_meCalls, 1);
+
+    _me = inside; // changed plan over there
+    await tester.tap(find.text('settings page'));
+    await tester.pumpAndSettle();
+    expect(_meCalls, 2);
+    expect(find.textContaining('Adding is paused'), findsNothing);
+  });
+
+  testWidgets('a replace import that keeps the trip count reads again (I2-1)',
+      (tester) async {
+    await _pump(tester, over, using: _ReplacingNotifier());
+    expect(_meCalls, 1);
+    _me = inside;
+
+    final button = find.textContaining('Choose .');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Import'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('imported'), findsOneWidget);
+    expect(_meCalls, 2);
   });
 
   testWidgets('shows nothing on a self-hosted server', (tester) async {
