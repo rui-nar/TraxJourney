@@ -217,6 +217,7 @@ typedef VideoPreviewSettings = ({
   bool faded,
   int height,
   String format,
+  bool brandMark,
 });
 
 /// What the consent step interrupted, to resume once accepted. The plan
@@ -436,6 +437,17 @@ class VideoRequestNotifier extends ChangeNotifier {
 
   /// The `format` sent: only to a server that lists it.
   String? get _formatOut => canChooseFormat ? format : null;
+
+  /// The dialog's "Show the TraxJourney mark" choice; on each time the dialog
+  /// opens (BRAND_MARK_PLAN D4).
+  bool brandMark = true;
+
+  /// The mark can be turned off: the server's plan says this account may.
+  /// An older server doesn't say, and never gets the choice.
+  bool get canChooseBrandMark => plan?.brandMarkRemovable == true;
+
+  /// The mark is shown unless the account may remove it and did.
+  bool get _brandMarkOut => !canChooseBrandMark || brandMark;
   QuotaError? quotaError;
   String? errorMessage;
   int? jobId;
@@ -512,6 +524,7 @@ class VideoRequestNotifier extends ChangeNotifier {
             faded: _contextOut != null,
             height: h,
             format: _formatOut ?? kVideoFormatDefault,
+            brandMark: _brandMarkOut,
           );
   }
 
@@ -655,6 +668,14 @@ class VideoRequestNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Shows or hides the TraxJourney mark; ignored when the account may not
+  /// remove it.
+  void setBrandMark(bool v) {
+    if (!canChooseBrandMark) return;
+    brandMark = v;
+    notifyListeners();
+  }
+
   /// Fetches the plan of both scopes for the current settings, keeps it and
   /// a resolution it allows. Throws what the request throws. Sends the
   /// selection's days whenever there is a selection, never `days`, the
@@ -735,6 +756,7 @@ class VideoRequestNotifier extends ChangeNotifier {
           overviewContext: _contextOut,
           tripBounds: _tripBoundsOut,
           format: _formatOut,
+          brandMark: _brandMarkOut,
           geometry: _scopedGeometry,
           client: client);
       _geometry = null;
@@ -864,6 +886,7 @@ class VideoRequestNotifier extends ChangeNotifier {
           overviewContext: _contextOut,
           tripBounds: _tripBoundsOut,
           format: _formatOut,
+          brandMark: _brandMarkOut,
           geometry: _scopedGeometry,
           client: client);
     } catch (e) {

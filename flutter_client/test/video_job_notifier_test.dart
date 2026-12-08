@@ -2362,7 +2362,8 @@ void main() {
 
     /// A current server's plan listing both formats; [older] leaves out
     /// `formats`. Previews are done at once; the video is 40.
-    Future<http.Response> Function(http.Request) server({bool older = false}) =>
+    Future<http.Response> Function(http.Request) server(
+            {bool older = false, bool? removable}) =>
         (req) async {
           final path = req.url.path;
           if (isPlan(req)) {
@@ -2370,6 +2371,7 @@ void main() {
               ...planJson(),
               'resolutions': [720, 1080],
               if (!older) 'formats': ['wide', 'mobile'],
+              'brand_mark_removable': ?removable,
             });
           }
           if (path.endsWith('/video/preview')) return _json(201, {'job_id': 9});
@@ -2481,6 +2483,72 @@ void main() {
       expect(sent.where((r) => r.method == 'POST'), hasLength(4));
       for (final r in sent.where((r) => r.method == 'POST')) {
         expect(body(r).containsKey('format'), isFalse, reason: '${r.url}');
+      }
+    });
+
+    test('the plan says whether the mark can be turned off; absent means no',
+        () {
+      expect(VideoPlan.fromJson({'brand_mark_removable': true}).brandMarkRemovable,
+          isTrue);
+      expect(
+          VideoPlan.fromJson({'brand_mark_removable': false}).brandMarkRemovable,
+          isFalse);
+      expect(VideoPlan.fromJson(const {}).brandMarkRemovable, isFalse);
+    });
+
+    test('turning the mark off sends brand_mark false, and only then',
+        () async {
+      final n = notifier(server(removable: true));
+      await n.loadPlan();
+      expect(n.canChooseBrandMark, isTrue);
+      expect(n.brandMark, isTrue);
+
+      await n.preview();
+      await n.submit();
+      expect(body(sent.lastWhere(isPreviewCreate)).containsKey('brand_mark'),
+          isFalse);
+      expect(body(sent.singleWhere(isCreate)).containsKey('brand_mark'),
+          isFalse);
+
+      final off = notifier(server(removable: true));
+      await off.loadPlan();
+      off.setBrandMark(false);
+      await off.preview();
+      expect(body(sent.lastWhere(isPreviewCreate))['brand_mark'], isFalse);
+      await off.submit();
+      expect(body(sent.singleWhere(isCreate))['brand_mark'], isFalse);
+      expect(body(sent.singleWhere(isPlan)).containsKey('brand_mark'), isFalse);
+    });
+
+    test('changing the mark makes a shown preview out of date', () async {
+      final n = notifier(server(removable: true));
+      await n.loadPlan();
+      await n.preview();
+      expect(n.previewOutOfDate, isFalse);
+
+      n.setBrandMark(false);
+      expect(n.previewOutOfDate, isTrue);
+      await n.preview();
+      expect(n.previewOutOfDate, isFalse);
+      n.setBrandMark(true);
+      expect(n.previewOutOfDate, isTrue);
+    });
+
+    test('a plan that does not allow it offers no choice and sends none',
+        () async {
+      for (final removable in [false, null]) {
+        final n = notifier(server(removable: removable));
+        await n.loadPlan();
+        expect(n.canChooseBrandMark, isFalse);
+        n.setBrandMark(false);
+        expect(n.brandMark, isTrue);
+
+        await n.preview();
+        await n.submit();
+        for (final r in sent.where((r) => r.method == 'POST')) {
+          expect(body(r).containsKey('brand_mark'), isFalse,
+              reason: '${r.url}');
+        }
       }
     });
   });

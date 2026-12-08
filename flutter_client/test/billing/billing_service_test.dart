@@ -279,6 +279,14 @@ void main() {
       expect(s.currentForPurchase, 'tier_1');
     });
 
+    test('brand_mark_removable is read as sent, null when absent', () {
+      bool? read(Map<String, dynamic> j) =>
+          BillingStatus.fromJson({'plan': 'free', ...j}).brandMarkRemovable;
+      expect(read({'brand_mark_removable': true}), isTrue);
+      expect(read({'brand_mark_removable': false}), isFalse);
+      expect(read({}), isNull);
+    });
+
     test('isPaid in the four combinations of trial and subscription', () {
       bool paid(bool trialGrants, String status, String plan) =>
           BillingStatus.fromJson({
