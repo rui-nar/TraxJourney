@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../billing/plan_widgets.dart' show dayAndMonthOf;
 import '../core/design_tokens.dart';
 import 'admin_service.dart';
 
@@ -954,18 +955,27 @@ class _PlanChip extends StatelessWidget {
   final bool isComped;
   final String subscriptionStatus;
 
+  /// When the trial that grants [plan] ends, unix seconds; 0 when the plan does
+  /// not come from a trial (#718).
+  final double trialEndsAt;
+
   const _PlanChip({
     required this.plan,
     required this.planName,
     required this.isComped,
     required this.subscriptionStatus,
+    this.trialEndsAt = 0,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final onTrial = !isComped &&
+        trialEndsAt * 1000 > DateTime.now().millisecondsSinceEpoch;
     final tooltip = isComped
         ? 'Granted by an admin (override) — not a paid subscription.'
+        : onTrial
+            ? 'Trial — no payment method, nothing is charged when it ends.'
         : plan == 'free'
             ? 'No paid subscription.'
             : 'Paid subscription — status: $subscriptionStatus.';
@@ -988,7 +998,11 @@ class _PlanChip extends StatelessWidget {
               const SizedBox(width: 4),
             ],
             Text(
-              isComped ? '$planName · Granted' : planName,
+              isComped
+                  ? '$planName · Granted'
+                  : onTrial
+                      ? '$planName · Trial until ${dayAndMonthOf(trialEndsAt)}'
+                      : planName,
               style: TextStyle(
                 color: isComped
                     ? theme.colorScheme.onSecondaryContainer
@@ -1026,6 +1040,7 @@ class _PlanCell extends StatelessWidget {
           planName: planName,
           isComped: isComped,
           subscriptionStatus: status,
+          trialEndsAt: (user['trial_ends_at'] as num?)?.toDouble() ?? 0,
         ),
         if (stripeUrl != null && stripeUrl.isNotEmpty)
           Tooltip(
