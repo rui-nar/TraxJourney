@@ -119,6 +119,9 @@ class _AdminScreenState extends State<AdminScreen> {
 
   // ── Log level state (issue #208) ────────────────────────────────────────────
   Map<String, dynamic>? _logLevel;
+  // Funnel report (issue #715); null when the call failed (e.g. 404 on an
+  // older server), which hides the card.
+  Map<String, dynamic>? _funnel;
   bool _applyingLogLevel = false;
   String _selectedLevel = 'INFO';
   // Minutes for the next override to apply; 0 is the "Indefinite" sentinel
@@ -162,11 +165,17 @@ class _AdminScreenState extends State<AdminScreen> {
       final results = await Future.wait([
         widget.service.getStats(),
         widget.service.getLogLevel(),
+        // The funnel is optional: a failure must not fail the screen.
+        widget.service
+            .getFunnel()
+            .then<Map<String, dynamic>?>((v) => v)
+            .catchError((_) => null),
       ]);
       if (mounted) {
         setState(() {
-          _stats = results[0];
+          _stats = results[0]!;
           _logLevel = results[1];
+          _funnel = results[2];
           _selectedLevel = (_logLevel?['override_level'] ??
               _logLevel?['env_level'] ??
               'INFO') as String;
@@ -564,6 +573,14 @@ class _AdminScreenState extends State<AdminScreen> {
                 child: _buildLogLevel(context),
               ),
               const SizedBox(height: 16),
+              if (_funnel != null) ...[
+                _SectionCard(
+                  title: 'Funnel',
+                  icon: Icons.filter_alt_outlined,
+                  child: _FunnelTable(funnel: _funnel!),
+                ),
+                const SizedBox(height: 16),
+              ],
               _SectionCard(
                 title: 'Users',
                 icon: Icons.people_outline,
@@ -1199,6 +1216,105 @@ class _ErrorView extends StatelessWidget {
           FilledButton(onPressed: onRetry, child: const Text('Retry')),
         ],
       ),
+    );
+  }
+}
+
+// ── Funnel (issue #715) ───────────────────────────────────────────────────────
+
+/// One row per weekly sign-up cohort. A closed week shows each step's count
+/// and its percentage of sign-ups; a pending week says "in progress" instead
+/// of a percentage; a closed week with no sign-ups shows no percentage.
+class _FunnelTable extends StatelessWidget {
+  final Map<String, dynamic> funnel;
+
+  const _FunnelTable({required this.funnel});
+
+  static const _lateNote = 'Counted late: posters, deleted accounts and '
+      'trips, and early paid starts may be undercounted.';
+
+  Widget _stepCell(ThemeData theme, Map<String, dynamic> c, String step) {
+    final count = (c[step] as num?)?.toInt() ?? 0;
+    final rate = c['${step}_rate'] as num?;
+    final pending = c['pending'] == true;
+    final note = step == 'signed_up'
+        ? null
+        : pending
+        ? 'in progress'
+        : (rate == null ? null : '${(rate * 100).round()}%');
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('$count'),
+          if (note != null)
+            Text(note,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cohorts = ((funnel['cohorts'] as List?) ?? [])
+        .cast<Map<String, dynamic>>();
+    final windowDays = funnel['window_days'];
+    if (cohorts.isEmpty) return const Text('No data.');
+
+    final header = theme.textTheme.labelMedium;
+    final rows = <TableRow>[
+      TableRow(children: [
+        Text('Week of', style: header),
+        Text('Sign-ups', style: header),
+        Text('First trip', style: header),
+        Text('Exported', style: header),
+        Text('Paid', style: header),
+      ]),
+      for (final c in cohorts)
+        TableRow(children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${c['week_start']}'),
+                if (c['late'] == true)
+                  Text('late',
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(color: kWarning)),
+              ],
+            ),
+          ),
+          _stepCell(theme, c, 'signed_up'),
+          _stepCell(theme, c, 'first_trip'),
+          _stepCell(theme, c, 'exported'),
+          _stepCell(theme, c, 'paid'),
+        ]),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Each account is followed for $windowDays days from its sign-up. '
+          'Percentages are of sign-ups and appear once the week is closed.',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 12),
+        Table(
+          columnWidths: const {0: FlexColumnWidth(1.4)},
+          children: rows,
+        ),
+        if (cohorts.any((c) => c['late'] == true)) ...[
+          const SizedBox(height: 8),
+          Text(_lateNote,
+              style: theme.textTheme.bodySmall?.copyWith(color: kWarning)),
+        ],
+      ],
     );
   }
 }

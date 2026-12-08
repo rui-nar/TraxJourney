@@ -170,6 +170,9 @@ _EXTRA_FEATURES = {
         "Memories, encounters, journal",
         "Share links",
     ],
+    TIER_1: ["Exports without the TraxJourney mark"],
+    TIER_2: ["Exports without the TraxJourney mark"],
+    TIER_3: ["Exports without the TraxJourney mark"],
 }
 
 #: Advertised lines with no code behind them, which the owner has approved as
@@ -214,6 +217,8 @@ class Limits:
             "max_projects": self.max_projects,
             "max_storage_bytes": self.max_storage_bytes,
             "max_trip_days": self.max_trip_days,
+            "max_videos_per_month": self.max_videos_per_month,
+            "max_video_height": self.max_video_height,
         }
 
 

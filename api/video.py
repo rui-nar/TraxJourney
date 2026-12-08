@@ -75,9 +75,11 @@ from api.project_access import resolve_trip
 from models.db import get_session
 from models.project_db import DBVideoJob
 from src.billing.entitlements import (
+    brand_mark_removable,
     ensure_video_quota,
     limits_for,
     plan_for,
+    plan_state,
     preview_slot_frees_at,
     previews_in_last_hour,
     quotas_enforced,
@@ -143,6 +145,16 @@ def _size_fields(height: int, format: str) -> dict:
     width, frame_height = frame_size(height, format)
     return {"height": frame_height, "width": width,
             **({"format": format} if format != "wide" else {})}
+
+
+def _brand_mark_fields(sess, requester: int, brand_mark: bool) -> dict:
+    """The stored request's ``brand_mark`` key (#713): ``False`` only when
+    *requester* asked for it and may remove the mark, nothing otherwise, so
+    a video with the mark stores what it stored before. An opt-out the
+    requester may not make is overridden, not refused (Decision 5)."""
+    if brand_mark or not brand_mark_removable(sess, requester):
+        return {}
+    return {"brand_mark": False}
 
 #: Previews one requester may start in a rolling hour (VIDEO_PREVIEW_PLAN D6).
 PREVIEWS_PER_HOUR = 10
@@ -248,6 +260,9 @@ class VideoRequest(_OptionsBody):
     length_s: Optional[VideoLength] = None
     height: VideoHeight = 720
     decrypted_geometry: Optional[Dict[int, str]] = None
+    # The end card's "Made with" line (#713). False is honoured only for an
+    # account that may remove it, and overridden otherwise (Decision 5).
+    brand_mark: bool = True
 
 
 class ClipOut(BaseModel):
@@ -328,6 +343,9 @@ class VideoPlanOut(ScopeFiguresOut):
     both_scopes: bool = Field(
         True, description="selection_days is understood and answered in `selection` "
                           "(docs/plans/VIDEO_PLAN_ONCE_PLAN.md D8)")
+    brand_mark_removable: bool = Field(
+        description="The requester may send `brand_mark: false` to leave the end card's "
+                    "TraxJourney mark out (#713); otherwise it is drawn whatever is sent")
     selection: Optional[SelectionFiguresOut] = Field(
         None, description="The figures of selection_days; null without it")
 
@@ -373,10 +391,12 @@ def _ensure_height(sess, requester: int, height: Optional[int]) -> None:
     """402 when *height* is above the requester's plan (D10)."""
     allowed = _max_height(sess, requester)
     if height is not None and height > allowed:
+        state = plan_state(sess, requester)
         raise QuotaExceeded(
             f"Your plan makes videos up to {allowed}p. Upgrade for {height}p.",
-            plan=plan_for(sess, requester), limit=allowed, used=allowed,
-            needed=height, resource="video_height")
+            plan=state.plan, limit=allowed, used=allowed,
+            needed=height, resource="video_height",
+            subscribed=state.subscribed, account_id=requester)
 
 
 def _quota(sess, requester: int) -> QuotaOut:
@@ -761,6 +781,7 @@ def plan_video(
         _ensure_height(sess, requester, body.height)
         quota = _quota(sess, requester)
         allowed = _max_height(sess, requester)
+        removable = brand_mark_removable(sess, requester)
 
         def scope(scope_options: VideoOptions) -> tuple[dict, Optional[Timeline]]:
             geometry, missing, _ = _consent(project, body.decrypted_geometry, scope_options,
@@ -792,6 +813,7 @@ def plan_video(
         consent_required=[],
         quota=quota,
         resolutions=[h for h in HEIGHTS if h <= allowed],
+        brand_mark_removable=removable,
         selection=selection,
     )
 
@@ -815,7 +837,8 @@ def create_video_job(
 
     The row's ``request_json`` is :meth:`VideoOptions.to_request` with the
     timeline's own length — a real-time one is computed (D10) — plus the
-    size and camera. With ``days``, only the selected days' encrypted
+    size, the camera and, when the requester may turn it off and did,
+    ``"brand_mark": false`` (#713). With ``days``, only the selected days' encrypted
     activities need consent, and only their lines are written (D9); with
     the faded rest of the trip, the whole trip's. A ``trip_bounds`` the
     framing needs is written to the job's ``bounds.json`` beside the
@@ -837,9 +860,10 @@ def create_video_job(
                                        quota=_quota(sess, requester), available=True,
                                        trip_bounds=trip_bounds)
         timeline = _timeline(project, options, geometry, bounds)
+        mark = _brand_mark_fields(sess, requester, body.brand_mark)
 
     request = {**replace(options, length_s=timeline.total_s).to_request(),
-               **_size_fields(body.height, body.format), "camera": body.camera}
+               **_size_fields(body.height, body.format), "camera": body.camera, **mark}
     with get_session() as sess:
         # The lock serialises this requester's concurrent POSTs: the quota
         # count below sees every job a racing request committed.
@@ -938,9 +962,10 @@ def create_video_preview_job(
                                        trip_bounds=trip_bounds,
                                        extra={"previews_left": _previews_left(sess, requester)})
         timeline = _timeline(project, options, geometry, bounds)
+        mark = _brand_mark_fields(sess, requester, body.brand_mark)
 
     request = {**replace(options, length_s=timeline.total_s).to_request(),
-               "camera": body.camera, **_size_fields(body.height, body.format)}
+               "camera": body.camera, **_size_fields(body.height, body.format), **mark}
     with get_session() as sess:
         # As for a video: the lock serialises this requester's concurrent
         # POSTs, so the count below sees every preview a racing one committed.

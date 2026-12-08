@@ -242,6 +242,22 @@ def plan_for(sess, user_info_id: int, now: float | None = None) -> str:
     return plan_state(sess, user_info_id, now).plan
 
 
+def brand_mark_removable(sess, user_info_id: int, now: float | None = None) -> bool:
+    """May this account export without the TraxJourney mark (#713, Decision 2)?
+
+    Billing off ⇒ yes, like every other limit. Otherwise only a paid plan of the
+    account's own counts, whatever a trial adds: an override to a paid plan, or
+    a subscription. A trial alone does not, and an override to Free does not
+    even over a live subscription. Not tied to ``quotas_enforced()``: the mark
+    is a plan feature, not a quota.
+    """
+    if not billing_enabled():
+        return True
+    state = plan_state(sess, user_info_id, now)
+    return state.plan != FREE and (not state.from_trial
+                                   or state.subscribed_plan != FREE)
+
+
 def limits_for_user(sess, user_info_id: int, now: float | None = None) -> Limits:
     """Effective limits for a user — unlimited when billing is disabled."""
     if not billing_enabled():
@@ -288,6 +304,7 @@ def ensure_project_quota(sess, user_info_id: int, now: float | None = None) -> N
             "Upgrade to create more.",
             plan=plan, limit=limit, used=used, needed=used + 1,
             resource="projects", subscribed=state.subscribed,
+            account_id=user_info_id,
         )
 
 
@@ -307,6 +324,7 @@ def ensure_storage_quota(
             "Upgrade for more space, or delete some photos.",
             plan=plan, limit=limit, used=used, needed=used + incoming_bytes,
             resource="storage", subscribed=state.subscribed,
+            account_id=user_info_id,
         )
 
 
@@ -444,6 +462,7 @@ def ensure_video_quota(sess, user_info_id: int, now: float | None = None) -> Non
             "month. Upgrade to make more.",
             plan=plan, limit=limit, used=used, needed=used + 1,
             resource="videos", subscribed=state.subscribed,
+            account_id=user_info_id,
         )
 
 
@@ -509,7 +528,31 @@ def ensure_trip_span_quota(
             f"covers {limit}. Upgrade for longer trips.",
             plan=plan, limit=limit, used=used, needed=prospective,
             resource="trip_days", subscribed=state.subscribed,
+            account_id=owner_id,
         )
+
+
+def quota_body(exc: QuotaExceeded) -> dict:
+    """The fields of a 402 ``quota_exceeded`` body, without ``request_id``.
+
+    One builder for the refusal handler and for anything else that reports a
+    limit in the same shape (#716), so the two cannot drift. ``subscribed`` and
+    ``account_id`` appear only when the raiser said them.
+    """
+    body = {
+        "detail": str(exc),
+        "code": "quota_exceeded",
+        "resource": exc.resource,
+        "plan": exc.plan,
+        "limit": exc.limit,
+        "used": exc.used,
+        "needed": exc.needed,
+    }
+    if exc.subscribed is not None:
+        body["subscribed"] = exc.subscribed
+    if exc.account_id is not None:
+        body["account_id"] = exc.account_id
+    return body
 
 
 def plan_display_name(plan: str) -> str:

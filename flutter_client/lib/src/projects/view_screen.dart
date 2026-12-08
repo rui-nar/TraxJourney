@@ -27,6 +27,7 @@ import 'elevation_chart.dart';
 import 'facets/project_facet_providers.dart';
 import 'map_panel.dart';
 import 'people_screen.dart';
+import 'photos_left_out_banner.dart';
 import 'project_add_fab.dart';
 import 'project_notifier.dart';
 import 'project_service.dart';
@@ -104,6 +105,14 @@ class ViewProjectNotifier extends ProjectNotifier {
     // isElevationLoaded is already true above so the chart renders from the
     // low-res profile /meta carries; the inherited upgrade replaces it in
     // place, notifying through the same camera-idle gate.
+  }
+
+  /// Reload [ref] after the import screen closes, and poll for the photos it
+  /// queued, as the import screen does for the app-wide notifier — which this
+  /// screen does not use (#716, I1-2).
+  void reloadAfterImport(ProjectRef ref) {
+    loadView(ref);
+    startPhotoPolling(ref);
   }
 }
 
@@ -531,6 +540,11 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
                 ],
               );
             },
+          ),
+          // ── Photos an import left out (#716) ─────────────────────────────
+          PhotosLeftOutBanner(
+            notifier: notifier,
+            reloadAfterImport: notifier.reloadAfterImport,
           ),
           // ── Degraded-route upgrade banner (issue #207) ───────────────────
           Selector<ViewProjectNotifier, bool>(

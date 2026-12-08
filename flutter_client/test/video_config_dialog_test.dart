@@ -79,9 +79,11 @@ Map<String, dynamic> _plan(
         List<int> res = const [720],
         Map<String, dynamic> quota = _quotaOne,
         bool olderServer = false,
-        List<String>? formats}) =>
+        List<String>? formats,
+        bool? brandMarkRemovable}) =>
     {
       'formats': ?formats,
+      'brand_mark_removable': ?brandMarkRemovable,
       'available': available,
       'length_s': 60,
       'legs': 4,
@@ -2047,6 +2049,87 @@ void main() {
       expect(find.text('2 clips'), findsOneWidget, reason: 'real counts');
       usable('preview made');
       expect(find.byKey(kVideoPlanLoadingKey), findsNothing);
+    });
+  });
+
+  group('the TraxJourney mark (BRAND_MARK_PLAN U4)', () {
+    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0l'
+        'EQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    const label = 'Show the TraxJourney mark';
+
+    Map<String, dynamic> body(http.Request r) =>
+        jsonDecode(r.body) as Map<String, dynamic>;
+
+    Future<http.Response> Function(http.Request) server(bool? removable) =>
+        (req) async {
+          final path = req.url.path;
+          if (path.endsWith('/plan')) {
+            return _json(200, _plan(brandMarkRemovable: removable));
+          }
+          if (path.endsWith('/video/preview')) return _json(201, {'job_id': 9});
+          if (path.endsWith('/video/preview/9/bytes')) {
+            return http.Response.bytes(png, 200,
+                headers: {'content-type': 'image/webp'});
+          }
+          if (path.endsWith('/video/preview/9')) {
+            return _json(200, {'status': 'done'});
+          }
+          return _json(201, {'job_id': 60});
+        };
+
+    Future<void> tapText(WidgetTester tester, String text) async {
+      await tester.ensureVisible(find.text(text));
+      await tester.tap(find.text(text));
+      await _frames(tester);
+    }
+
+    Future<void> fastWait(Duration _) =>
+        Future<void>.delayed(const Duration(milliseconds: 50));
+
+    Future<void> create(WidgetTester tester) async {
+      final f = find.widgetWithText(FilledButton, 'Create video');
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await _frames(tester);
+    }
+
+    testWidgets('no switch when the plan says no or says nothing',
+        (tester) async {
+      for (final removable in [false, null]) {
+        await open(tester, server(removable));
+        expect(find.text(label), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('the switch is on by default and, left on, sends nothing',
+        (tester) async {
+      await open(tester, server(true), wait: fastWait);
+      expect(find.text(label), findsOneWidget);
+      expect(
+          tester
+              .widget<SwitchListTile>(find.widgetWithText(SwitchListTile, label))
+              .value,
+          isTrue);
+      await tapText(tester, 'Preview');
+      await create(tester);
+      for (final r in sent.where((r) => r.method == 'POST')) {
+        expect(body(r).containsKey('brand_mark'), isFalse, reason: '${r.url}');
+      }
+    });
+
+    testWidgets('turned off, both the preview and the video say so',
+        (tester) async {
+      await open(tester, server(true), wait: fastWait);
+      await tapText(tester, label);
+      await tapText(tester, 'Preview');
+      await create(tester);
+      final posts = sent.where((r) =>
+          r.method == 'POST' && !r.url.path.endsWith('/plan')).toList();
+      expect(posts, hasLength(2));
+      for (final r in posts) {
+        expect(body(r)['brand_mark'], isFalse, reason: '${r.url}');
+      }
     });
   });
 

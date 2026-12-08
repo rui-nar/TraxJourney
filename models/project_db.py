@@ -1007,6 +1007,43 @@ class DBShareMemoryContent(sqlmodel.SQLModel, table=True):
     created_at: str = sqlmodel.Field(default="")  # ISO-8601 UTC
 
 
+class DBPhotoFetch(sqlmodel.SQLModel, table=True):
+    """A memory photo fetched from a URL in the background that is still
+    running (``queued``), that a plan left out (``left_out``), or that was
+    left out and is being fetched again (``retrying``) (#716, Decision 3,
+    review U2R1-1). Nothing else: a first fetch that stores its photo, finds
+    it a duplicate or fails for any other reason deletes its row; a retry
+    that fails is left out again. The statuses are described in
+    ``src/utils/photo_fetches.py``.
+
+    One row per (memory, URL as posted): posting
+    the URL again replaces the row (delete + insert). ``account_id`` is whose
+    storage the photo would use, the trip owner's. ``bytes`` is the size of a
+    photo left out for storage; NULL when only the route itself refused it.
+    ``created_at`` is when the row took its status.
+    """
+
+    __tablename__ = "photo_fetch"
+    __table_args__ = (
+        UniqueConstraint("memory_id", "url_hash",
+                         name="uq_photo_fetch_memory_id_url_hash"),
+        # AUTOINCREMENT: a replaced row's id must never be handed to the next
+        # one, or the task that was given it would finish the new row (#716
+        # R3-1). Mirrors migration d2a7c4e9b815. No effect on Postgres.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Optional[int] = sqlmodel.Field(default=None, primary_key=True)
+    project_id: int = sqlmodel.Field(foreign_key="project.id", index=True)
+    memory_id: int = sqlmodel.Field(foreign_key="memory.id")
+    account_id: int = sqlmodel.Field(foreign_key="userinfo.id")
+    # SHA-256 hex of the URL as posted.
+    url_hash: str
+    status: str  # queued | left_out | retrying
+    bytes: Optional[int] = sqlmodel.Field(default=None)
+    created_at: float = sqlmodel.Field(default_factory=time.time)
+
+
 class DBStravaCache(sqlmodel.SQLModel, table=True):
     """Per-user cache of the raw Strava activity list.
 

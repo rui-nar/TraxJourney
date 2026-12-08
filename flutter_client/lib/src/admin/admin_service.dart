@@ -71,6 +71,13 @@ class AdminService {
   Future<Map<String, dynamic>> getLogLevel() async =>
       await api.get('/api/admin/log-level') as Map<String, dynamic>;
 
+  /// Sign-up funnel per weekly cohort, newest first: `{window_days,
+  /// cohorts: [{week_start, signed_up, first_trip, exported, paid, pending,
+  /// late, first_trip_rate, exported_rate, paid_rate}]}` (issue #715). Throws
+  /// [ApiException] (404) against a server that predates the route.
+  Future<Map<String, dynamic>> getFunnel({int weeks = 12}) async =>
+      await api.get('/api/admin/funnel?weeks=$weeks') as Map<String, dynamic>;
+
   /// Apply a live log-level override (no restart required). [durationMinutes]
   /// null applies it indefinitely — until manually reverted or a restart.
   /// Throws [ApiException] (422) for an unknown level or an out-of-range

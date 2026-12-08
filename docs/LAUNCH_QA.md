@@ -55,6 +55,12 @@ Trip ZIP import and the GPX share sheet on web and Android are checked separatel
 | B10 | Buy a plan during the trial (Stripe on web, Play on Android, App Store on iOS): every paid plan has its buy button, the bought plan becomes the current card, and a plan weaker than the trial's changes nothing until the trial ends | | | | |
 | B11 | Trial end with more than one trip: shorten the trial on val (set `ends_at` of the account's `plan_grant` row in the past, or sign up with `TRIAL_DAYS=1`), with `BILLING_ENFORCE_QUOTAS` on. The account is on Free, every trip stays viewable, shareable and exportable, adding is refused with a message that names the reason, and deleting down to the Free limits, or buying a plan, lifts it | | | | |
 | B12 | The trial e-mails arrive (three days before the end, and at the end), say nothing is charged, and the "ended" one says adding is paused only when it is | | n/a | n/a | n/a |
+| B13 | A Polarsteps import that fills storage (#716). On val, with `BILLING_ENFORCE_QUOTAS` on, use an account whose storage is nearly full (lower `FREE_MAX_STORAGE_MB`, or upload photos first, so that only a few more fit) and import a trip with more photos than fit. The import screen stays open with progress while photos are being fetched, then says how many memories were added and how many photos were left out, with no raw exception text, and opens the upgrade sheet once. When the account meets its trip or storage limit while memories are being created, the run stops: later steps are not started and are counted as not imported | | | | |
+| B14 | Complete the import after B13 (#716). Buy a plan (or delete photos to make room), reopen the import screen, choose the same Polarsteps trip: "Complete the import" is offered. Run it: the left-out photos arrive, no step that was not imported before is imported by it (those stay selected for the Import button), and nothing is duplicated (no second memory, no second copy of a photo). Afterwards the action and the summary of left-out photos are gone | | | | |
+| B15 | The banner on the trip screen (#716). After B13, close the import screen and open the trip: it says how many photos from the import were left out, with "Complete the import" and "See plans". Sign in as a viewer of the trip (not an editor): no banner. After B14 the banner is gone | | | | |
+| B16 | A companion refused on an owner's trip (#716). Share a trip with a companion; make the owner's plan full (storage or trip length). The companion adds a memory: a dialog says the trip's owner has reached a limit of their plan and only they can change it, with no plan picker and no "your plan" wording. The memory dialog keeps its text | | | | |
+| B17 | Refused saves keep their input (#716). On an account over its plan, try to create a memory, a transport segment and a person, and to move the trip's dates outwards in the trip settings. Each opens the upgrade sheet once, with no red error banner; the memory and segment dialogs stay open with what was typed; the trip dates go back to the ones the trip had | | | | |
+| B18 | Recommended plan after a refused video (#716). On Free, ask for a 1080p video: it is refused and the upgrade sheet recommends Tier 1 (the cheapest plan with 1080p), not the most expensive | | | | |
 
 ## End-to-end encryption
 
@@ -84,6 +90,22 @@ For E2, record which pair of platforms was used in the notes.
 | C8 | Offline: open a saved trip with no network | | | | |
 | C9 | "Open in TraxJourney" for a `.gpx` from Mail and Files (declared in `Info.plist` and `AndroidManifest.xml`, never verified; moved from #559) | n/a | n/a | | |
 | C10 | "Update required" opens the store: on val, set `MIN_CLIENT_VERSION` above the build, reopen the app, tap "Get the update"; Play opens on the app's listing, the App Store on the app's page (not a search: `kAppStoreId` is set). Set it back to `0.0.0` (#634) | n/a | n/a | | |
+
+## Exports and the TraxJourney mark
+
+The mark (`Made with TraxJourney · traxjourney.com`) is on by default and a paid account can turn it off per export (#713). A Free account is never offered the switch, and a trial counts as Free here. The map credit is always printed and has no switch. Use a Free account and a paid one (a subscriber, not a trial) on a server with `BILLING_ENABLED` on. The share image is drawn in the client, so the Free rows there check what the client offers.
+
+| Id | Check | Web Chrome | Web Safari/Firefox | Android | iOS |
+|---|---|---|---|---|---|
+| X1 | Poster, Free account: the dialog has no "Show the TraxJourney mark" switch; the poster has the mark and `© Mapbox © OpenStreetMap` at the bottom right | | | | |
+| X2 | Poster, paid account: the switch is there and on; with it on the mark and the credit are printed; with it off only the credit is | | | | |
+| X3 | Poster, light and dark theme, with a title card dragged into the bottom-right corner: the footer is legible on both, and the title card is moved clear of it | | | | |
+| X4 | Video, Free account: no switch; the end card has the mark above the credit | | | | |
+| X5 | Video, paid account: the switch is there and on; with it off the end card has the credit only. Turning it on or off marks an existing preview out of date | | | | |
+| X6 | Video in the mobile (portrait) format: both footer lines fit inside the end card and are legible | | | | |
+| X7 | Share image (PNG export and social share), Free account: no switch; the image has the mark at the left and `© Esri` at the right, along the bottom of the map | | | | |
+| X8 | Share image, paid account: the switch is there and on; with it off only `© Esri` is printed. With the elevation chart included, the strip sits above the chart and does not cover its axis | | | | |
+| X9 | Free account on val: the paid plan cards list "Exports without the TraxJourney mark". On a self-hosted server with billing off the switch is offered to everyone | | | | |
 
 ## Home page
 

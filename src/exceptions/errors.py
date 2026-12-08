@@ -45,7 +45,8 @@ class QuotaExceeded(TraxJourneyException):
 
     def __init__(self, message: str, *, plan: str, limit: int | None,
                  used: int, resource: str, needed: int | None = None,
-                 subscribed: bool | None = None):
+                 subscribed: bool | None = None,
+                 account_id: int | None = None):
         super().__init__(message)
         self.plan = plan
         self.limit = limit
@@ -60,6 +61,11 @@ class QuotaExceeded(TraxJourneyException):
         # during a trial ``plan`` is not what the account pays for. None when
         # the raiser does not say; the 402 then leaves the field out.
         self.subscribed = subscribed
+        # The account whose plan was measured (#716): the trip owner's for trip
+        # data, the caller's for a new trip or a video. The client compares it
+        # with its own id to tell a limit it can lift from someone else's. None
+        # when the raiser does not say; the 402 then leaves the field out.
+        self.account_id = account_id
 
 
 class AccountDeletionRefused(TraxJourneyException):

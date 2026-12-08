@@ -344,9 +344,10 @@ def test_render_preview_frames_the_requested_target_size(db, tmp_path, monkeypat
     seen = {}
     real = renderer._preview_frame_renderer
 
-    def spy(timeline, target_size, camera, title, tile_fetcher=None):
-        seen["target"], seen["camera"] = target_size, camera
-        seen["frames"] = real(timeline, target_size, camera, title, tile_fetcher)
+    def spy(timeline, target_size, camera, title, tile_fetcher=None, *, brand_mark):
+        seen["target"], seen["camera"], seen["brand_mark"] = target_size, camera, brand_mark
+        seen["frames"] = real(timeline, target_size, camera, title, tile_fetcher,
+                              brand_mark=brand_mark)
         return seen["frames"]
 
     monkeypatch.setattr(renderer, "_preview_frame_renderer", spy)
@@ -356,6 +357,8 @@ def test_render_preview_frames_the_requested_target_size(db, tmp_path, monkeypat
         out_path=tmp_path / "p.webp", geometry=None, progress=lambda f, s: None,
         tile_fetcher=fake_tile)
     assert seen["target"] == (1920, 1080) and seen["camera"] == "fixed"
+    # A request without brand_mark draws the mark (#713).
+    assert seen["brand_mark"] is True and seen["frames"].overlay.brand_mark is True
     frames = seen["frames"]
     video = camera_path(frames.timeline, 30, (1920, 1080), "fixed")
     for k, shot in enumerate(frames.shots):
