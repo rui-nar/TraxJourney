@@ -22,7 +22,8 @@ _SHELL = "<!doctype html><html><body>spa shell</body></html>"
 ORIGIN = "https://trax.example"
 ROBOTS = "x-robots-tag"
 NOINDEX = "noindex, nofollow"
-INDEXABLE_PATHS = ["/privacy", "/terms", "/favicon.png", "/icons/Icon-512.png"]
+INDEXABLE_PATHS = ["/polarsteps-alternative", "/import-from-polarsteps", "/privacy", "/terms",
+                   "/favicon.png", "/icons/Icon-512.png"]
 
 
 @pytest.fixture(autouse=True)
@@ -163,7 +164,8 @@ def test_both_on_sitemap_is_well_formed_and_absolute(spa_client, monkeypatch):
     assert resp.headers["content-type"].startswith("application/xml")
     ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
     locs = [e.text for e in ET.fromstring(resp.content).findall("s:url/s:loc", ns)]
-    assert locs == [f"{ORIGIN}/", f"{ORIGIN}/privacy", f"{ORIGIN}/terms"]
+    assert locs == [f"{ORIGIN}/", f"{ORIGIN}/polarsteps-alternative",
+                    f"{ORIGIN}/import-from-polarsteps", f"{ORIGIN}/privacy", f"{ORIGIN}/terms"]
     assert spa_client.head("/sitemap.xml").status_code == 200
 
 

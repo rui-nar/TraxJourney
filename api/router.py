@@ -87,7 +87,11 @@ from src.billing.usage import reconcile_all_usage
 from src.utils.photo_fetches import sweep as sweep_photo_fetches
 from src.utils.logging import configure_logging, env_level, get_logger, request_id_var
 from src.web_pages import site
-from src.web_pages.render import render_home
+from src.web_pages.render import (
+    render_home,
+    render_polarsteps_alternative,
+    render_polarsteps_import_guide,
+)
 from src.utils.metrics import (
     JOB_EVENT_MASK,
     STALE_WRITES,
@@ -758,14 +762,45 @@ async def sitemap_xml():
         headers={"Cache-Control": _NO_CACHE})
 
 
+def _shell_or_404():
+    """What a server that does not opt in has always answered: the web shell,
+    or 404 without a web build."""
+    if os.path.isdir(_web_dir):
+        return _shell_response()
+    raise StarletteHTTPException(status_code=404)
+
+
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 async def home_page():
     if site.marketing_enabled():
         return HTMLResponse(render_home(), headers=site.page_headers())
-    # What a server that does not opt in has always answered.
-    if os.path.isdir(_web_dir):
-        return _shell_response()
-    raise StarletteHTTPException(status_code=404)
+    return _shell_or_404()
+
+
+# The Polarsteps pages (issue #711): marketing pages like `/`.
+@app.api_route("/polarsteps-alternative", methods=["GET", "HEAD"], include_in_schema=False)
+async def polarsteps_alternative_page():
+    if site.marketing_enabled():
+        return HTMLResponse(render_polarsteps_alternative(), headers=site.page_headers())
+    return _shell_or_404()
+
+
+@app.api_route("/import-from-polarsteps", methods=["GET", "HEAD"], include_in_schema=False)
+async def polarsteps_import_guide_page():
+    if site.marketing_enabled():
+        return HTMLResponse(render_polarsteps_import_guide(), headers=site.page_headers())
+    return _shell_or_404()
+
+
+# The pages' optional screenshots. `path` so that the route owns the whole
+# prefix: a name with a slash is a 404 here, never the SPA shell. The name is
+# looked up in a fixed list, never joined into a path.
+@app.api_route("/site-media/{name:path}", methods=["GET", "HEAD"], include_in_schema=False)
+async def site_media(name: str):
+    path = site.media_path(name)
+    if path is None:
+        raise StarletteHTTPException(status_code=404)
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": _NO_CACHE})
 
 
 if os.path.isdir(_web_dir):
