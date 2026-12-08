@@ -12,6 +12,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from src.brand import APP_NAME, REPO_URL
 from src.web_pages import site
+from src.web_pages.home_content import home_context
 
 _env = Environment(
     loader=FileSystemLoader(Path(__file__).parent / "templates"),
@@ -46,4 +47,4 @@ def render_home() -> str:
     """Render the marketing home page (issue #710)."""
     return _env.get_template("home.html.jinja2").render(
         origin=site.public_origin(), path="/",
-        redirect_script=site.REDIRECT_SCRIPT)
+        redirect_script=site.REDIRECT_SCRIPT, **home_context())
