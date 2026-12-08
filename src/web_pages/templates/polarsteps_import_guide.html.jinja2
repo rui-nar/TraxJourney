@@ -56,9 +56,8 @@
   <div class="wrap prose">
     <h2 id="what">What comes across</h2>
     <ul class="points">
-      <li>Each published step becomes a memory with its name, its text, its date, its
-      place and its photos, in their order. Steps you have not published are not
-      listed.</li>
+      <li>Each step you import becomes a memory with its name, its text, its date, its
+      place and its photos, in their order.</li>
       <li>Photos come across at the size Polarsteps shows them, which can be smaller
       than the files you took.</li>
       <li>Videos, and the route Polarsteps recorded, do not come across. You can add your
@@ -120,8 +119,9 @@
     {{ shot("choose-steps") }}
     <p>The screen then waits while the photos are fetched. <span class="ui">Close</span>
     leaves them fetching, and they appear on the trip when they are ready. At the end
-    it says how many memories were added, which steps were not imported and why, and
-    how many photos were left out.</p>
+    it says how many memories were added, how many steps were not imported and why,
+    and how many photos were left out. <span class="ui">Details</span> lists the steps
+    that failed with an error.</p>
     <p>If your Polarsteps session has ended, the screen says
     <span class="ui">Your Polarsteps session expired</span>. Copy the cookie again,
     paste it there and press <span class="ui">Reconnect &amp; resume</span>: your
@@ -147,10 +147,12 @@
     <p>When an import meets a limit:</p>
     <ul class="points">
       <li>A step whose date would make the trip, from its first day to its last, longer
-      than your plan allows is skipped. The other steps are imported, and the skipped
-      ones are listed as outside the days your plan covers.</li>
-      <li>An import that fills your photo storage stops there and says so. The photos it
-      could not keep are counted as left out.</li>
+      than your plan allows is skipped. The other steps are imported, and the result
+      says how many were skipped as outside the days your plan covers.</li>
+      <li>When an import reaches your photo storage limit, a photo that does not fit is
+      not kept. The photos it could not keep are counted as left out. If your account
+      ends up holding more than its storage, the import stops there and the result
+      says how many steps were not imported. Those steps stay selected.</li>
       <li>The number of trips is checked when you create the trip, not during the
       import.</li>
       <li>Both can be completed later, after choosing a bigger plan, or for storage after
