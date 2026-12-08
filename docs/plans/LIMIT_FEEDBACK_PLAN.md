@@ -14,14 +14,15 @@ during the trial's last days, or after it. Today, when that happens:
 
 - Photos fetched from a URL are accepted with 202 and then dropped in a
   background task when storage is full. The only trace is a server log line;
-  the app counts them as imported.
+  the app counts them as imported. Nothing tells the app when the background
+  fetches have finished, either: it polls for three minutes and hopes.
 - A Polarsteps import shows a refused step as the raw text
   `ApiException(402): {"detail": …}`, tries every remaining step anyway, and
   offers no upgrade.
 - Creating a memory, a journal entry, a transport segment, a person or an
   encounter, importing a GPX file and editing trip dates can all be refused
-  with a 402 since #718; none opens the upgrade sheet. A refused segment or
-  date edit is effectively silent, and a refused date edit leaves the new
+  with a 402 since #718; none opens the upgrade sheet. A refused segment
+  closes its dialog and loses the input; a refused date edit leaves the new
   dates on screen.
 - A companion refused on someone else's trip is told "your plan covers …"
   and offered a purchase that cannot lift the owner's limit (#718 R3-1).
@@ -36,153 +37,212 @@ moment to explain what a paid plan adds.
 - 402 body (`api/router.py:355–375`): `detail`, `code: "quota_exceeded"`,
   `resource`, `plan`, `limit`, `used`, `needed`, `subscribed` (when known).
   Nothing says whose account was measured. `video_height`
-  (`api/video.py:372–379`) omits `subscribed`.
+  (`api/video.py:372–379`) omits `subscribed`. Every message is written in
+  the second person to the payer ("your plan covers …", "Upgrade …").
 - Whose plan: the trip owner's for trip data (`ensure_can_add`,
   `ensure_trip_days_quota`, memory photos, avatars); the caller's for a new
-  trip, for videos, and for journal photo storage (`api/journal.py:165–172`).
-- Background skip: `api/memories.py:822–828` and `api/journal.py:251–256`
-  catch `QuotaExceeded`, log, return. No record a client can read.
-  `photo_order_json` (`api/photo_order.py`) stores `hashes` and `sources`
-  beside the order, under a compare-and-set `epoch`.
+  trip and for videos.
+- `POST /api/memories/{id}/photos/from-url` (`api/memories.py:888–910`)
+  checks access and `ensure_can_add`, answers 202, and queues
+  `_download_photo_from_url` (`:783–832`) as a `BackgroundTask` (60 s
+  timeout each). The storage check runs only there, in
+  `_save_photo_files`; a `QuotaExceeded` is logged and dropped (`:822–828`).
+  A memory POST is never refused for storage headroom: only when the account
+  already holds more than its plan, or for trip length.
+- The app's photo polling (`ProjectNotifier.startPhotoPolling`,
+  `project_notifier.dart:3030–3056`) is a fixed 3 s × 60 timer on a
+  photos-only endpoint; its comment says there is no pending-count signal.
 - Polarsteps import (client): `polarsteps_import_notifier.dart` posts each
   step's memory, then its photos to `…/photos/from-url`, 8 steps in
-  parallel. A failed step keeps `e.toString()` as its reason (`:438–441`);
-  photo post failures are swallowed into a "some photos missing" count. A
-  step whose memory exists is `already_imported` and cannot be selected
-  again; its photos can be re-fetched one step at a time with "Re-sync
-  photos" (`resyncStepPhotos`, merge mode: hashes dedupe, so re-posting every
-  photo is safe). `sync_import_notifier.dart` (the pending-sync dialog) keeps
-  the raw string for a refused memory and never checks its photo uploads'
-  status.
+  parallel; the screen pops when no step failed. A failed step keeps
+  `e.toString()` as its reason (`:438–441`). A step whose memory exists is
+  `already_imported` and cannot be selected again; its photos can be
+  re-fetched one step at a time with "Re-sync photos" (`resyncStepPhotos`,
+  merge mode: content hashes dedupe, so re-posting every photo is safe).
+  `sync_import_notifier.dart` (the pending-sync dialog) keeps the raw string
+  for a refused memory, never checks its photo uploads' status, and keeps
+  going after a refusal.
 - Upgrade sheet: `showUpgradeSheet(context, QuotaError)` →
   `showPlanPicker`; `QuotaError.fromApiException` parses the body.
   `PlanLimits.covers` (`billing_service.dart:36–44`) knows `projects`,
   `storage`, `trip_days` only; the catalogue's `limits` omit the video
   limits.
-- `ProjectQuotaMixin.recordQuotaRefusal` / `takeQuotaError`
-  (`project_quota_mixin.dart`) is how raw uploads hand a refusal to a dialog;
-  only the memory and journal dialogs and the people screen take it. The CRUD
-  mixins put the message in `error` instead.
-- The Immich album upgrade already does what this plan wants for one flow: a
-  stopped job with a reason, a banner with Resume and "Upgrade your plan"
-  (`album_upgrade_screen.dart:339–352`).
+- `ProjectQuotaMixin.recordQuotaRefusal` / `takeQuotaError` is how raw
+  uploads hand a refusal to a dialog: the memory and journal dialogs and the
+  people screen take it once, after their own work, and open the sheet. The
+  CRUD mixins put the message in `error` instead; the dialogs show
+  `notifier.error ?? 'Failed to save …'`.
 
 ## Decisions
 
 1. **The refusal says whose limit it is.** `QuotaExceeded` carries the
    measured account's id; every `ensure_*` and `ensure_can_add` already
    receives it. The 402 body gains `account_id`. The client compares it with
-   its own id (`ApiClient.tokenUserId`): equal or absent → the caller's own
-   limit. *Rules out* threading the caller through every check to compute a
-   boolean on the server. The id is the trip owner's, which a member of the
+   its own id (`ApiClient.tokenUserId`, the same id space: the Polarsteps
+   notifier already compares it with a trip's `owner_id`): equal or absent →
+   the caller's own limit. The id is the trip owner's, which a member of the
    trip already receives as `owner_id`.
 
-2. **A refusal on someone else's account is explained, not sold.** When
-   `account_id` is another account, the client shows a short dialog — "This
-   trip's owner has reached a limit of their plan. Only they can change it."
-   with the server's `detail` beneath — and no plan picker. (#718 R3-1.)
+2. **A refusal on someone else's account is explained, not sold, in words
+   the client writes.** When `account_id` is another account, the client
+   shows a dialog with no plan picker: "This trip's owner has reached a
+   limit of their plan. Only they can change it.", and one neutral line it
+   composes from `resource`, `limit` and `used` ("Their plan covers 3 trips;
+   the account has 5." / "Their plan's photo storage is full." / "Their plan
+   covers trips of up to 100 days."). The server's `detail` — written to the
+   payer — is not shown to a non-payer, here or in an import summary (R1-5).
 
-3. **A skipped background photo is counted where the client already looks.**
-   The photo list record (`photo_order_json`) gains `left_out`, a count of
-   fetches dropped for storage since the list was last (re)synchronised. The
-   memory and journal-entry payloads expose it as `photos_left_out`; the
-   Polarsteps steps listing exposes it per imported step. It is incremented
-   in the same compare-and-set write the list uses, and reset to 0 by a
-   re-sync (`…/photos/resync`, both modes) — after which the client re-posts
-   every photo, and whatever is still refused is counted afresh. *Rules out*
-   a table of fetch attempts: more schema and a sweep, for a number.
-   Only the storage refusal is counted; a fetch that failed for another
-   reason (dead URL) is not "left out by the plan" and stays a log line.
-   Journal entries get the count but no re-sync (there is none today); it is
-   cleared when a later fetch for that entry stores a photo.
+3. **Background photo fetches are recorded, in a table of their own.**
+   `photo_fetch` (`id`, `project_id`, `memory_id`, `account_id` — whose
+   storage —, `status`, `created_at`). The from-url route inserts a row
+   `queued` and passes its id to the background task. The task, at its end:
+   stored or duplicate or failed for any other reason → deletes its row;
+   refused for storage → sets `left_out`. So the table holds only what is
+   still running and what a plan left out. A `queued` row older than five
+   minutes is a task that died with the process; readers ignore it and the
+   daily sweep removes it.
+   - A re-sync of a memory (`…/photos/resync`, both modes) deletes that
+     memory's rows first: the client then re-posts every photo, and the
+     outcome of this round replaces the last. An old task that finishes
+     afterwards finds no row and records nothing, so nothing is counted
+     twice (R1-8).
+   - Deleting a memory or a trip, and deleting an account, delete the rows.
+   *Rules out* a counter inside `photo_order_json`: every existing writer of
+   that record rebuilds it from four literal keys and would erase it (R1-2),
+   and the trip payload that carries it is cached (R1-7).
+   Journal entries are left out: no first-party client fetches journal
+   photos by URL (R1-11).
 
-4. **A Polarsteps import stops at the first plan refusal.** On a
-   `quota_exceeded` for a step's memory, the run ends: steps not yet started
-   are not attempted; steps in flight finish. The result says, in words, how
-   many memories were added, how many steps were not imported and why (the
-   server's `detail`), and — once the photo polling settles — how many photos
-   were left out. The raw exception text is never shown: any refusal reads
-   through `apiErrorMessage`.
+4. **One read tells the app where an import stands.**
+   `GET /api/projects/{trip_id}/photo-fetches` (any member of the trip):
+   `pending` and `left_out` for the trip, the same two per memory, and —
+   when `left_out > 0` and the storage account still has no room — `quota`,
+   an object with the fields of a 402 body (`resource: "storage"`, `plan`,
+   `limit`, `used`, `needed`, `subscribed`, `account_id`, `detail`), built by
+   the same code that builds the refusal. Not cached. This gives the app the
+   "have the fetches finished" signal it never had, and a `QuotaError` for a
+   limit that was met in the background (R1-1, R1-3).
 
-5. **"Complete the import" is one action.** After an import that left
-   something out, and on any later visit to the import screen for that trip
-   while imported steps report `photos_left_out > 0`, the screen offers
-   "Complete the import": it re-syncs (merge) every step with photos left
-   out, then imports the steps that were not imported. Both are already
-   idempotent (step-id match for memories, content hash for photos), so
-   nothing is duplicated. It is offered after the upgrade sheet closes,
-   whether or not a purchase was made; it is not started automatically
-   (a purchase may still be settling). *Rules out* a persisted import job on
-   the server: the two idempotent calls make the screen itself resumable.
+5. **A fetch is refused at the door when there is plainly no room.** The
+   from-url route also runs the storage check for one byte before answering:
+   an account already at or over its storage limit gets a synchronous 402
+   instead of a 202 that is certain to be dropped. The few photos that tip
+   an account over while in flight are what Decision 3 records.
 
-6. **One path from a refusal to the upgrade sheet inside a trip.** Every
-   `ProjectNotifier` operation that receives a `quota_exceeded` records it
-   with `recordQuotaRefusal` and sets no `error`. One listener widget,
-   mounted with the trip screens, takes the recorded refusal and opens the
-   sheet (or the dialog of Decision 2) over whatever is showing. The memory
-   and journal dialogs and the people screen stop taking it themselves.
-   Flows outside `ProjectNotifier` (trip list, Strava import, video, GPX
-   dialog, Polarsteps import, photo upgrade) call `maybeShowUpgradeSheet`
-   directly. *Rules out* a global hook in `ApiClient`: it cannot know the
-   screen, and seven call sites already open the sheet themselves.
+6. **A Polarsteps import stops at an account-level refusal, and groups the
+   rest.** A `quota_exceeded` with `resource` `projects` or `storage` — on a
+   memory or on a photo — ends the run: nothing further is started; what is
+   in flight finishes. A `trip_days` refusal does not end the run (each step
+   is judged on its own date; later steps inside the covered span still
+   fit): those steps are grouped under one line. The import screen no longer
+   closes while the trip has fetches `pending`: it shows progress from
+   Decision 4's read, polled every three seconds for up to five minutes, then
+   the result in words — memories added, steps not imported (with the
+   grouped reason), photos left out — then the upgrade sheet (own account)
+   or the owner dialog. Raw exception text is never shown: wording comes
+   from `QuotaError` for the payer, from Decision 2 for anyone else, and
+   from `apiErrorMessage` for other errors.
+   The pending-sync dialog (`sync_import_notifier`) follows the same stop
+   rule and checks its uploads' status.
 
-7. **A refused trip-date edit is rolled back.** The optimistic dates return
-   to what the server holds before the sheet opens.
+7. **"Complete the import" is one action, offered where the user is.**
+   - On the import screen: after a run that left something out, and on any
+     later visit while Decision 4's read reports `left_out > 0` for the
+     trip. It re-syncs (merge) every memory with photos left out, then
+     imports the steps not yet imported — both idempotent (step id for
+     memories, content hash for photos). It is offered after the sheet
+     closes, whether or not a purchase was made; never started
+     automatically.
+   - On the trip screen: when a trip loads, and when its photo polling ends,
+     the app reads Decision 4's endpoint; `left_out > 0` shows a banner —
+     "N photos from your import were left out: photo storage is full." with
+     "Complete the import" (opens the import screen for the trip) and, for
+     the payer, "See plans". The same read ends the photo polling early when
+     `pending` reaches 0.
+   *Rules out* a persisted import job: the two idempotent calls and the
+   fetch table make the screens themselves resumable.
 
-8. **The recommended plan covers video needs.** The catalogue's `limits`
-   gain `max_videos_per_month` and `max_video_height`; `PlanLimits.covers`
-   handles `videos` and `video_height`; the `video_height` refusal carries
-   `subscribed`.
+8. **Each dialog handles its own refusal, the way the photo uploads already
+   do.** In every `ProjectNotifier` create/update path, a `quota_exceeded`
+   goes to `recordQuotaRefusal` and sets no `error`. The dialog that made
+   the call takes it after the call returns: a refusal → the dialog stays
+   open with its input, shows no error banner, and opens the sheet (or the
+   owner dialog) once; any other failure → the banner as today. One shared
+   helper holds that branch for the memory, journal, segment, person and
+   encounter dialogs, the GPX import dialog, the trip settings screen and
+   the photo-upgrade screen. *Rules out* one listener mounted with the trip
+   screens: the dialogs pop their own routes, several refusals in one save
+   would stack sheets, and screens opened by deep link have no trip screen
+   beneath them (R1-4, R1-9).
 
-9. **Out of scope, recorded:** journal photos are stored against the
-   author's storage while the over-plan check on the same route looks at the
-   owner (two accounts judge one upload); the album-upgrade banner keeps its
-   own "Upgrade your plan" route. Each gets an issue.
+9. **A refused trip-date edit is rolled back** to the dates the server
+   holds, before the sheet opens. A refused segment keeps its dialog open.
+
+10. **The recommended plan covers video needs.** The catalogue's `limits`
+    gain `max_videos_per_month` and `max_video_height`; `PlanLimits.covers`
+    handles `videos` and `video_height`; the `video_height` refusal carries
+    `subscribed`.
+
+11. **Out of scope, recorded as issues:** journal photos are stored against
+    the author's storage while the over-plan check on the same route looks
+    at the owner; the album-upgrade banner keeps its own "Upgrade your plan"
+    route; the pending-sync dialog posts memories without a Polarsteps step
+    id, so "Complete the import" cannot reach them.
 
 ## Review envelope
 
 REVIEW.md defaults apply, with these additions:
 
-- Old clients ignore the new fields. A new client against an older server
-  sees no `account_id` (treated as its own limit), no `photos_left_out`
-  (treated as 0: "Complete the import" is offered only for steps that failed
-  in the current run) and no video limits (today's recommendation).
-- `photo_order_json` written by this version is read by the same version
-  only; a roll-back to the previous server must still read a record that has
-  `left_out` (unknown keys are ignored there — U2 verifies this in the
-  reader, or the plan changes).
-- Concurrency: several background fetches for one memory finish at once; the
-  count uses the list's existing compare-and-set.
-- No new trust boundary. `account_id` is visible only to a caller who
-  already passed the route's access check.
+- Background fetches outlive the request, the import run and the import
+  screen; a re-sync can start while earlier fetches are still queued; the
+  API process can restart with fetches queued. All three are inside the
+  envelope (Decision 3).
+- Several fetches for one memory finish at once: each updates its own row.
+- Old clients ignore the new fields and never call the new endpoint; a new
+  client against an older server gets 404 from it and behaves as today
+  (three-minute polling, no banner, "Complete the import" only for steps
+  refused in the current run), sees no `account_id` (its own limit) and no
+  video limits.
+- Roll-back: the previous server ignores the table; the migration's
+  downgrade drops it. Counts are lost on roll-back; accepted.
+- Every member of a trip can read the fetch summary, and so learns that the
+  owner's storage is full — the same thing a 402 on that trip already tells
+  them. No new trust boundary.
+- A screen opened by deep link without the trip screen beneath it handles
+  its own refusals (Decision 8); the banner of Decision 7 is shown only on
+  the trip screen and the import screen.
 
 ## Boundaries crossed
 
+- **Schema:** one new table, `photo_fetch`, one Alembic migration on the
+  head left by #718 (`c8e1a4d7f2b6`). No existing table changes.
 - **API contract (F4), additive:** `account_id` on the 402 body;
-  `subscribed` on the `video_height` refusal; `photos_left_out` on memory,
-  journal-entry and Polarsteps-step payloads; two keys in the catalogue's
+  `subscribed` on the `video_height` refusal; a new route,
+  `GET /api/projects/{trip_id}/photo-fetches`; two keys in the catalogue's
   `limits`.
-- **Stored data:** one new key, `left_out`, inside `photo_order_json`. No
-  migration; absent means 0.
-- **Behaviour:** a Polarsteps import no longer attempts the remaining steps
-  after a plan refusal.
+- **Behaviour changes:** `…/photos/from-url` answers 402 instead of 202 when
+  the storage account has no room at all (an older client counts that photo
+  as missing, as it does any failed photo post); a Polarsteps import stops at
+  an account-level refusal; the import screen waits for pending fetches.
 
 ## Conventions
 
-- No refusal is shown as raw exception text; `apiErrorMessage` /
-  `QuotaError.detail` are the only sources of wording.
+- No refusal is shown as raw exception text.
+- Wording shown to someone who is not the payer is composed by the client
+  (Decision 2), never the server's `detail`.
 - Python tests run in the `vlo-pytest` container; Flutter tests in the
   Flutter test container. No `flutter build`.
 - User-visible commits carry an English `Release-Note:` trailer.
+- After any rebase or merge of `main`: `alembic heads` shows one head.
 
 ## Open decisions
 
-- **O1 — wording** of the owner-limit dialog and the import summary: owner
-  to confirm on validation.
-- **O2 — stop at first refusal** (Decision 4) rather than import what still
-  fits (a step with no photos could fit when storage is the limit):
-  orchestrator default; simpler to explain, and "Complete the import"
-  finishes it after the upgrade.
+- **O1 — wording** of the owner dialog, the import result and the banner:
+  owner to confirm on validation.
+- **O2 — the import screen waits** for background fetches (up to five
+  minutes, with progress and a "Close" that leaves them running) instead of
+  closing at once: orchestrator default; without it the result cannot say
+  what was left out.
 
 ## Execution units
 
@@ -198,13 +258,15 @@ REVIEW.md defaults apply, with these additions:
   (`Limits.as_dict`); `tests/test_quota_account_id.py` (new); existing tests
   that assert the exact 402 body or the exact `limits` dict, only to add the
   new keys.
-- **Context:** Decisions 1, 8. `subscribed` (added by #718: the constructor
+- **Context:** Decisions 1, 10. `subscribed` (added by #718: the constructor
   argument, the `ensure_*` call sites, the handler's "only when set" rule)
   is the example to follow field for field.
 - **Do:**
   1. `QuotaExceeded(..., account_id: int | None = None)`; every raiser in
      Scope passes the id it measured.
-  2. `_quota_handler` adds `account_id` when set.
+  2. `_quota_handler` adds `account_id` when set. Move the building of the
+     body's quota fields into one function (`quota_body(exc) -> dict`,
+     without `request_id`) that U2 reuses.
   3. `_ensure_height` passes `subscribed` and `account_id` (the requester).
   4. `Limits.as_dict` adds `max_videos_per_month`, `max_video_height`.
 - **Acceptance:** `tests/test_quota_account_id.py`: for each resource
@@ -216,52 +278,75 @@ REVIEW.md defaults apply, with these additions:
   tests/test_over_plan.py tests/test_quota_enforcement.py
   tests/test_video_quota.py tests/test_billing_plans.py
   tests/test_billing_api.py -q` passes; `pytest --collect-only -q` collects.
-- **Not in scope:** which account each check measures (unchanged).
-
-#### U2 — Count the photos a plan left out
-
-- **Goal:** A background photo fetch dropped for storage is counted on its
-  memory or journal entry, visible in the payloads, and reset by a re-sync.
-- **Scope:** `api/photo_order.py`; `api/memories.py` (the background fetch,
-  the photo-list write, `resync_photos`, the memory payload);
-  `api/journal.py` (the background fetch, the entry payload);
-  `api/polarsteps.py` (the steps listing); the serializer that builds memory
-  and journal payloads if it lives elsewhere; `tests/test_photos_left_out.py`
-  (new).
-- **Context:** Decision 3. `hashes` in `photo_order_json` and its helpers
-  (`has_hash`, the write in `_write_memory_photo`, `api/memories.py:725–740`)
-  are the example of a value kept beside the order under the same epoch.
-  `tests/test_over_plan.py`'s fixture (file-backed SQLite, recorders for the
-  background fetch) and `tests/test_memory_photo_resync.py` are the examples
-  for tests; here the background function is called directly with a fake
-  fetch.
-- **Do:**
-  1. `photo_order.py`: read and write `left_out` (int, absent = 0); a
-     helper that increments it under the list's compare-and-set, retrying on
-     an epoch conflict the way the photo write does. Confirm the reader
-     ignores unknown keys (roll-back safety) and say so in a test.
-  2. Memory background fetch: on `QuotaExceeded`, increment, keep the log
-     line. Journal background fetch: the same; on a stored photo, reset the
-     entry's count to 0.
-  3. `resync_photos` (merge and replace) resets the memory's count to 0.
-  4. Payloads: `photos_left_out` on a memory and on a journal entry; on each
-     `already_imported` step with a `memory_id` in
-     `GET /api/polarsteps/trips/{id}/steps`.
-- **Acceptance:** `tests/test_photos_left_out.py`: a fetch refused for
-  storage → count 1, nothing stored, payload shows 1; three concurrent
-  refused fetches for one memory → 3; a duplicate or a failed download → 0;
-  re-sync merge and replace → 0; a journal fetch refused → 1, a later stored
-  fetch → 0; the steps listing carries the count; a record without the key
-  reads as 0; a record with the key is read correctly by the order/hashes
-  readers. `pytest tests/test_photos_left_out.py tests/test_memories_photo_order.py
-  tests/test_memory_photo_resync.py tests/test_over_plan.py tests/test_polarsteps*.py -q`
-  passes.
-- **Escalate if:** the journal entry has no photo-list record to hold the
-  count (then the count needs a column and a migration — stop and report).
-- **Not in scope:** counting other failure reasons; a re-sync for journal
-  entries.
+- **Not in scope:** which account each check measures; any message text.
 
 ### Wave 2
+
+#### U2 — Record background photo fetches and report them
+
+- **Goal:** The server knows which URL fetches are still running and which a
+  plan left out, says so in one read, and refuses a fetch at the door when
+  there is no room at all.
+- **Scope:** `models/project_db.py` (the new model);
+  `alembic/versions/<new>_add_photo_fetch.py`; `src/photos/photo_fetches.py`
+  (new: create, finish, summary, sweep; or beside the existing photo
+  helpers if `src/photos/` does not exist — follow the tree);
+  `api/memories.py` (`queue_photo_from_url`, `_download_photo_from_url`,
+  `resync_photos`, memory delete); `api/projects.py` (the new route; trip
+  delete if rows are not removed by the memory delete path);
+  `src/auth/account_deletion.py`; `api/router.py` (registering the daily
+  sweep beside the existing sweeps, only if the route module does not own
+  its own scheduling); `tests/test_photo_fetches.py` (new); existing tests
+  only where the from-url route's new 402 or the owned-tables test require
+  it.
+- **Context:** Decisions 3, 4, 5. `PlanGrant` and its migration
+  `c8e1a4d7f2b6` (#718) are the example for a small table, its naming and
+  its account-deletion entry (`tests/test_account_deletion_owned_tables.py`
+  enforces it). `tests/test_over_plan.py`'s fixture (file-backed SQLite,
+  the background fetch replaced by a recorder) is the example for route
+  tests; here the background function is also called directly with a fake
+  download. `quota_body` from U1 builds the `quota` object. The poster
+  sweep (`tests/test_poster_sweep.py`) is the example for a sweep.
+- **Do:**
+  1. Model and migration (Decision 3). Indexes on `project_id` and
+     `memory_id`.
+  2. `queue_photo_from_url`: after access and `ensure_can_add`, run the
+     storage check for one byte against the account the photo is stored for
+     (Decision 5); insert the `queued` row; pass its id to the task.
+  3. `_download_photo_from_url`: on every exit path, finish the row —
+     delete it, or `left_out` on `QuotaExceeded`. A missing row (deleted by
+     a re-sync) is not an error. The function keeps working when called
+     without a row id.
+  4. `resync_photos`: delete the memory's rows before anything else, in
+     both modes. Memory delete, trip delete and account deletion remove the
+     rows.
+  5. `summary(sess, project_id, now)` → the shape of Decision 4, ignoring
+     `queued` rows older than five minutes; `quota` built by running the
+     storage check for one byte for the recorded account and passing the
+     caught `QuotaExceeded` through `quota_body`; absent when it passes.
+  6. `GET /api/projects/{trip_id}/photo-fetches`: same access rule as
+     reading the trip; `Cache-Control: no-store`.
+  7. Daily sweep: delete `queued` rows older than a day.
+- **Acceptance:** `tests/test_photo_fetches.py`: a queued fetch → `pending`
+  1; stored → gone; duplicate → gone; download failure → gone; storage
+  refusal in the task → `left_out` 1 with a `quota` whose `account_id` is
+  the owner's, also when a companion asks; three concurrent refused fetches
+  for one memory → 3; a re-sync (merge, replace) → 0, and an old task
+  finishing afterwards changes nothing; an account with no room → the route
+  answers 402 and inserts nothing; `quota` absent once the account has room
+  while `left_out` stays; a stale `queued` row is not counted and the sweep
+  removes it; memory, trip and account deletion remove rows; a viewer can
+  read the summary, a stranger gets what reading the trip gives them;
+  upgrade → downgrade → upgrade of the migration on a database with data.
+  `pytest tests/test_photo_fetches.py tests/test_over_plan.py
+  tests/test_memory_photo_resync.py tests/test_memories_photo_order.py
+  tests/test_alembic_migrations.py tests/test_account_deletion_owned_tables.py -q`
+  passes; `alembic heads` shows one head; `pytest --collect-only -q`
+  collects.
+- **Escalate if:** an existing test encodes "a from-url post is accepted
+  with 202 when storage is full".
+- **Not in scope:** journal photo fetches; other failure reasons; the
+  Immich paths.
 
 #### U3 — Client billing core: whose limit, video limits, the owner dialog
 
@@ -269,127 +354,156 @@ REVIEW.md defaults apply, with these additions:
   account, recommends a plan for video needs, and explains an owner's limit
   without selling.
 - **Scope:** `flutter_client/lib/src/billing/billing_service.dart`,
-  `upgrade_sheet.dart`, `plan_picker.dart`; tests under
-  `flutter_client/test/billing/`.
-- **Context:** Decisions 1, 2, 8. `subscribed` on `QuotaError` (parsed when
-  present, null when absent) is the example for `accountId`.
-  `plan_picker_test.dart`'s `_FakeBilling` and `_refusal()` are the test
-  helpers.
+  `upgrade_sheet.dart`, `plan_picker.dart`, one new file
+  `owner_limit_dialog.dart`; tests under `flutter_client/test/billing/`.
+- **Context:** Decisions 1, 2, 10. `subscribed` on `QuotaError` is the
+  example for `accountId`. `plan_picker_test.dart`'s `_FakeBilling` and
+  `_refusal()` are the test helpers.
 - **Do:**
-  1. `QuotaError.accountId` (`int?`); `bool isOwnAccount(int? myId)` — true
-     when `accountId` is null or equals `myId`.
-  2. `PlanLimits`: `maxVideosPerMonth`, `maxVideoHeight` (nullable, absent on
-     an older server); `covers` handles `videos` and `video_height`; fix the
-     stale doc comment on `QuotaError`.
-  3. `showUpgradeSheet` returns `Future<bool>` (true when the user was sent
-     to a purchase); when the refusal is not about the signed-in account
-     (`api.tokenUserId`), it shows the dialog of Decision 2 and returns
-     false. `maybeShowUpgradeSheet` keeps its contract.
-- **Acceptance:** tests: parsing with and without `account_id`;
-  `isOwnAccount` in the three cases; `covers` for the two video resources,
-  with and without the limits; the cheapest covering plan for a 1080p
-  refusal on Free; the owner dialog shown (and no picker) for another
-  account's refusal; the picker for one's own. `flutter analyze` clean;
-  `flutter test test/billing` passes.
+  1. `QuotaError.accountId` (`int?`), `QuotaError.fromJson(Map)` (so a
+     summary's `quota` object parses like a 402 body), `bool
+     isOwnAccount(int? myId)` — true when `accountId` is null or equals
+     `myId`.
+  2. `ownerLimitLine(QuotaError)` → the neutral line of Decision 2 for each
+     resource (a fallback sentence for an unknown one);
+     `showOwnerLimitDialog`.
+  3. `PlanLimits`: `maxVideosPerMonth`, `maxVideoHeight` (nullable); `covers`
+     handles `videos` and `video_height`; fix the stale doc comment on
+     `QuotaError`.
+  4. `showUpgradeSheet` returns `Future<bool>` (true when the user was sent
+     to a purchase); for a refusal that is not about the signed-in account
+     (`api.tokenUserId`) it shows the owner dialog and returns false.
+     `maybeShowUpgradeSheet` keeps its contract.
+- **Acceptance:** tests: parsing with and without `account_id`, from an
+  exception and from a map; `isOwnAccount` in the three cases; the owner
+  line for each resource, none containing "your plan"; `covers` for the two
+  video resources, with and without the limits; the cheapest covering plan
+  for a 1080p refusal on Free; the owner dialog (no picker, no server
+  `detail`) for another account's refusal; the picker for one's own.
+  `flutter analyze` clean; `flutter test test/billing` passes.
 - **Not in scope:** any call site outside `billing/`.
 
 ### Wave 3
 
-#### U4 — Every refusal inside a trip opens the sheet
+#### U4 — Every refused save inside a trip opens the sheet
 
-- **Goal:** Creating or changing trip data that a plan refuses opens the
-  upgrade sheet, whichever dialog is in front; a refused date edit is rolled
-  back.
+- **Goal:** Creating or changing trip data that a plan refuses keeps the
+  dialog and its input, shows no error banner, and opens the upgrade sheet
+  once; a refused date edit is rolled back.
 - **Scope:** `flutter_client/lib/src/projects/project_quota_mixin.dart`,
   `project_memory_crud_mixin.dart`, `project_journal_crud_mixin.dart`,
   `project_segment_crud_mixin.dart`, `project_people_crud_mixin.dart`,
-  `project_notifier.dart` (`setTripDates` only), one new widget file
-  `quota_refusal_listener.dart`, `app_screen.dart` and the trip-view screen
-  (mounting the listener only), `memory_dialog.dart`, `journal_dialog.dart`,
-  `people_screen.dart` (removing their own `takeQuotaError` handling),
-  `gpx_import_dialog.dart`, `flutter_client/lib/src/photos/photo_upgrade_screen.dart`;
-  their tests.
-- **Context:** Decisions 6, 7. `recordQuotaRefusal` / `takeQuotaError` and
-  `memory_dialog.dart:290` are the existing hand-off; the listener replaces
-  the taking side. `SaveErrorBanner` usage stays for every other error.
+  `project_notifier.dart` (`setTripDates` only), `memory_dialog.dart`,
+  `journal_dialog.dart`, `segment_dialog.dart`, `person_form_dialog.dart`,
+  `encounter_dialog.dart`, `people_screen.dart`, `gpx_import_dialog.dart`,
+  `project_settings_screen.dart` (the date edit's call site),
+  `flutter_client/lib/src/photos/photo_upgrade_screen.dart`; one new file
+  for the shared helper beside `save_error_banner.dart`; their tests.
+- **Context:** Decisions 8, 9. `memory_dialog.dart:280–291` (take the
+  recorded refusal once, after the dialog's own work, then
+  `maybeShowUpgradeSheet`) is the pattern being generalised.
   `test/billing/upload_quota_test.dart` is the example test for the mixin.
 - **Do:**
   1. In each CRUD mixin's create and update paths, a `quota_exceeded`
      `ApiException` goes to `recordQuotaRefusal` and returns failure without
-     setting `error`; every other error is unchanged.
-  2. `QuotaRefusalListener`: listens to the `ProjectNotifier`; when a
-     refusal is recorded, takes it and calls `maybeShowUpgradeSheet` on the
-     root navigator, once per refusal, never while a sheet it opened is still
-     up.
-  3. Mount it where the trip editor and the trip view build; remove the
-     three dialogs' own handling.
-  4. `setTripDates`: keep the previous dates; on failure restore them and
-     notify; a quota refusal is recorded as in step 1.
-  5. `gpx_import_dialog.dart`: a `quota_exceeded` body opens the sheet
-     through `maybeShowUpgradeSheet` and is not listed among the file's
-     errors. `photo_upgrade_screen.dart`: take the recorded refusal after a
-     refused replace and open the sheet.
+     setting `error`. `addSegment` / `updateSegment` get a result the dialog
+     can read (follow how `createMemory` reports failure).
+  2. The helper: given the notifier and a fallback message, after a failed
+     save — a recorded refusal → open the sheet through
+     `maybeShowUpgradeSheet` and return null (no banner); otherwise return
+     `notifier.error ?? fallback`. Use it in the five dialogs; a refused
+     save never pops the dialog. The memory and journal dialogs keep
+     opening exactly one sheet when several photo uploads of one save are
+     refused.
+  3. `setTripDates`: keep the previous dates; on failure restore them and
+     notify; the settings screen awaits it and uses the helper.
+  4. `gpx_import_dialog.dart`: a `quota_exceeded` body opens the sheet and
+     is not listed among the file's errors. `photo_upgrade_screen.dart`:
+     after its replace loop, take the recorded refusal once and open the
+     sheet.
 - **Acceptance:** widget/notifier tests: for memory, journal entry, segment,
   person and encounter create (and memory/journal update for trip length) a
   402 `quota_exceeded` → one sheet, no error banner, the dialog still open
-  with its input intact; a non-quota error → banner as before, no sheet; two
-  refusals in a row → two sheets, not stacked; photo upload refusals in the
-  memory and journal dialogs still open exactly one sheet; a refused date
-  edit shows the old dates; the GPX dialog and the photo-upgrade screen each
-  open the sheet. The existing test `gpx_import_dialog_test.dart:996`
-  changes with the behaviour: say so in the report. `flutter analyze` clean;
-  `flutter test` passes.
-- **Not in scope:** the Polarsteps and sync imports (U5).
-
-#### U5 — Polarsteps import: stop, say what was left out, complete
-
-- **Goal:** A Polarsteps import that meets a plan limit stops, says what was
-  not imported, offers the upgrade, and can be completed without
-  duplicates.
-- **Scope:** `flutter_client/lib/src/projects/polarsteps_import_notifier.dart`,
-  `polarsteps_import_screen.dart`, `sync_import_notifier.dart`,
-  `sync_import_dialog.dart`; the memory and Polarsteps-step model classes
-  (the `photos_left_out` field only); their tests.
-- **Context:** Decisions 4, 5. `_resumeAction` (the reconnect-then-resume
-  pattern, notifier `:113, 226–255`) is the example for an action offered
-  after an interruption; `resyncStepPhotos` (merge) is the call "Complete the
-  import" repeats per step; `polarsteps_import_batch_failure_test.dart` and
-  `projects/polarsteps_resync_test.dart` are the test examples;
-  `strava_import_notifier.dart:28–34` is the example of a notifier exposing
-  `quotaError` / `takeQuotaError`.
-- **Do:**
-  1. A `quota_exceeded` on a step's memory POST: record the `QuotaError`,
-     stop scheduling further batches, let in-flight steps finish; steps not
-     attempted are kept as "not imported" (still selected), not as failures
-     with a reason string. Any other failure keeps a readable reason through
-     `apiErrorMessage`.
-  2. A `quota_exceeded` on a photo POST is recorded the same way (no further
-     photo posts for that step); other photo failures count as today.
-  3. After the run and the photo polling, read `photos_left_out` from the
-     trip's memories for the steps of this run.
-  4. Screen: the summary of Decision 4; then the upgrade sheet or owner
-     dialog (U3); then, when something was left out, a "Complete the import"
-     action (Decision 5) — also shown when the steps listing reports
-     `photos_left_out > 0` for imported steps. It runs merge re-syncs
-     sequentially, then imports the not-imported steps through the normal
-     path (so a second refusal behaves like the first).
-  5. `sync_import_notifier.dart`: a refused memory maps to `quotaError` like
-     the Strava half; photo uploads check their status and a 402 is recorded,
-     not dropped; `sync_import_dialog.dart` opens the sheet for either.
-- **Acceptance:** notifier and widget tests with a mock client: storage
-  refused on the third of ten steps → at most the in-flight batch is
-  attempted, the summary counts added / not imported, no raw exception text
-  anywhere, one sheet; a companion's refusal → the owner dialog; memories
-  reporting `photos_left_out` → the summary names the photo count and
-  "Complete the import" appears; completing calls re-sync (merge) for exactly
-  those steps and posts the not-imported steps, and a second run with the
-  limit lifted ends with nothing left out; an older server (no
-  `photos_left_out`, no `account_id`) → the flow works with what the run
-  itself saw; the sync dialog opens the sheet for a refused memory and for a
-  refused photo upload. `flutter analyze` clean; `flutter test` passes.
-- **Not in scope:** changing batch size, re-sync modes or the server.
+  with its input intact; a non-quota error → banner as before, no sheet; a
+  refusal on another account → the owner dialog; three refused photo
+  uploads in one memory save → one sheet; a refused date edit shows the old
+  dates and one sheet, also when the settings screen is the only route; the
+  GPX dialog and the photo-upgrade screen each open one sheet. The existing
+  test `gpx_import_dialog_test.dart:996` changes with the behaviour: say so
+  in the report. `flutter analyze` clean; `flutter test` passes.
+- **Not in scope:** the Polarsteps and sync imports; photo polling (U5).
 
 ### Wave 4
+
+#### U5 — Imports: stop, wait, say what was left out, complete
+
+- **Goal:** A Polarsteps import that meets a plan limit stops, waits for
+  its photos, says what was not imported, offers the upgrade, and can be
+  completed without duplicates; the trip screen says so too.
+- **Scope:** `flutter_client/lib/src/projects/polarsteps_import_notifier.dart`,
+  `polarsteps_import_screen.dart`, `sync_import_notifier.dart`,
+  `sync_import_dialog.dart`, `project_notifier.dart`
+  (`startPhotoPolling` and one new read of the fetch summary only),
+  `flutter_client/lib/src/api/` (one method for the new endpoint, where the
+  project calls live), one new widget file `photos_left_out_banner.dart`,
+  `app_screen.dart` and the trip-view screen (mounting the banner only);
+  their tests.
+- **Context:** Decisions 4, 6, 7. `_resumeAction` (notifier `:113,
+  226–255`) is the example for an action offered after an interruption;
+  `resyncStepPhotos` (merge) is the call "Complete the import" repeats per
+  memory; `TrialNotice` / `TrialNoticeSlot` (#718, `billing/trial_notice.dart`)
+  is the example for a quiet banner fed by one read, silent on failure;
+  `polarsteps_import_batch_failure_test.dart` and
+  `projects/polarsteps_resync_test.dart` are the test examples;
+  `strava_import_notifier.dart:28–34` is the example of a notifier exposing
+  `quotaError` / `takeQuotaError`. U3's `QuotaError.fromJson`,
+  `isOwnAccount`, `ownerLimitLine`.
+- **Do:**
+  1. Notifier: classify a step's failure — account-level quota
+     (`projects`/`storage`, on the memory or on a photo post): record the
+     `QuotaError`, start nothing further, let in-flight work finish;
+     `trip_days`: record once, mark the step "outside the days the plan
+     covers", continue; anything else: a readable reason through
+     `apiErrorMessage`. Steps never started stay selected, with no failure
+     entry.
+  2. After the run: poll the fetch summary (3 s, up to 5 min, cancellable)
+     while `pending > 0`; expose progress; then `left_out` and its `quota`.
+     A 404 (older server) skips the wait.
+  3. Screen: progress while waiting, with "Close" (leaves fetches running);
+     the result in words (Decision 6); then one sheet or owner dialog, from
+     the recorded refusal or from the summary's `quota`; then "Complete the
+     import" when steps were not imported or `left_out > 0` — also on
+     entering the screen when the summary says so. Completing: merge
+     re-syncs, sequentially, for the memories with photos left out; then
+     the normal import of the steps not imported.
+  4. `ProjectNotifier`: photo polling reads the summary each tick and stops
+     when `pending` is 0 (keeps today's limit as the ceiling; a 404 keeps
+     today's behaviour); the last summary is exposed.
+  5. `PhotosLeftOutBanner` on the trip screens (Decision 7): read on trip
+     load and when polling ends; silent on failure; payer → "See plans" and
+     "Complete the import"; anyone else → the owner line and "Complete the
+     import" hidden unless they may edit.
+  6. `sync_import_notifier.dart`: an account-level refusal on a memory or a
+     photo upload stops the loop and maps to `quotaError`; uploads check
+     their status; `sync_import_dialog.dart` opens the sheet.
+- **Acceptance:** notifier and widget tests with a mock client: the account
+  already over plan → the first batch is refused, nothing further starts,
+  the result counts steps not imported, no raw exception text anywhere, one
+  sheet; storage running out during the photos (202s, then the summary
+  reports `left_out` 4 with a `quota`) → the screen waits while `pending`,
+  then says 4 photos were left out, one sheet, "Complete the import";
+  completing calls re-sync (merge) for exactly those memories and imports
+  the not-imported steps; a second summary with nothing left out removes
+  the action and the banner; `trip_days` refusals → the run continues and
+  the steps are grouped under one line; a companion → the owner dialog and
+  no `detail` text; an older server (404 on the summary, no `account_id`) →
+  the flow completes with what the run itself saw; the trip screen's banner
+  appears from the summary and its polling stops at `pending` 0; the sync
+  dialog stops at the first account-level refusal and opens one sheet.
+  `flutter analyze` clean; `flutter test` passes.
+- **Not in scope:** batch size, re-sync modes, the server.
+
+### Wave 5
 
 #### U6 — Documents
 
@@ -397,11 +511,12 @@ REVIEW.md defaults apply, with these additions:
   user sees at a limit.
 - **Scope:** `docs/BILLING.md`; `docs/LAUNCH_QA.md`.
 - **Context:** all Decisions; the "Over the plan" section of `BILLING.md`.
-- **Do:** `BILLING.md`: `account_id`, `photos_left_out` and its reset, the
-  import's stop-and-complete behaviour, the owner dialog, the video limits in
-  the catalogue, the two out-of-scope items of Decision 9. `LAUNCH_QA.md`:
-  checks for a Polarsteps import that fills storage (summary, sheet, upgrade,
-  complete, no duplicates), a companion refused on an owner's trip, a
+- **Do:** `BILLING.md`: `account_id`; the fetch table, its summary route
+  and the door check; the import's stop, wait and complete behaviour; the
+  owner dialog; the video limits in the catalogue; the three out-of-scope
+  items of Decision 11. `LAUNCH_QA.md`: checks for a Polarsteps import that
+  fills storage (waits, result, sheet, upgrade, complete, no duplicates;
+  the banner on the trip screen), a companion refused on an owner's trip, a
   refused memory / segment / date edit, a 1080p refusal's recommended plan.
 - **Acceptance:** `pytest tests/test_docs_layout.py
   tests/test_text_files_are_utf8.py tests/test_no_legacy_brand.py -q`.
@@ -409,11 +524,14 @@ REVIEW.md defaults apply, with these additions:
 ## Definition of done
 
 - No plan refusal is shown as raw text or lost: each opens the upgrade sheet
-  for the account it concerns, or tells a companion the limit is the
-  owner's.
-- A photo dropped for storage is counted, shown, and fetched by "Complete
-  the import" once there is room, with no duplicate memory or photo.
-- A Polarsteps import stops at the first plan refusal and says what it did
-  not import.
-- A refused trip-date edit leaves the old dates on screen.
-- The full Python suite, `flutter analyze` and `flutter test` pass.
+  for the account it concerns, or tells a companion — in words not written
+  to the payer — that the limit is the owner's.
+- A photo dropped for storage is recorded, reported on the import screen and
+  the trip screen, and fetched by "Complete the import" once there is room,
+  with no duplicate memory or photo.
+- A Polarsteps import stops at an account-level refusal, waits for its
+  photos, and says what it did not import.
+- A refused save keeps its dialog and input; a refused date edit leaves the
+  old dates on screen.
+- One Alembic head; the full Python suite, `flutter analyze` and
+  `flutter test` pass.
