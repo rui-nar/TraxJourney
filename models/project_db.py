@@ -1009,16 +1009,18 @@ class DBShareMemoryContent(sqlmodel.SQLModel, table=True):
 
 class DBPhotoFetch(sqlmodel.SQLModel, table=True):
     """A memory photo fetched from a URL in the background that is still
-    running (``queued``) or that a plan left out (``left_out``) (#716,
-    Decision 3). Nothing else: a fetch that stores its photo, finds it a
-    duplicate or fails for any other reason deletes its row.
+    running (``queued``), that a plan left out (``left_out``), or that was
+    left out and is being fetched again (``retrying``) (#716, Decision 3,
+    review U2R1-1). Nothing else: a first fetch that stores its photo, finds
+    it a duplicate or fails for any other reason deletes its row; a retry
+    that fails is left out again. The statuses are described in
+    ``src/utils/photo_fetches.py``.
 
-    One row per (memory, URL): posting the URL again replaces the row (delete
-    + insert, ``src/utils/photo_fetches.py``). ``account_id`` is whose storage
-    the photo would use, the trip owner's. ``bytes`` is the size of a photo
-    left out for storage; NULL when the route itself refused the fetch.
-    ``created_at`` is when the row took its status; readers ignore a
-    ``queued`` row after an hour and a ``left_out`` one after thirty days.
+    One row per (memory, URL without its query string and fragment): posting
+    the URL again replaces the row (delete + insert). ``account_id`` is whose
+    storage the photo would use, the trip owner's. ``bytes`` is the size of a
+    photo left out for storage; NULL when only the route itself refused it.
+    ``created_at`` is when the row took its status.
     """
 
     __tablename__ = "photo_fetch"
@@ -1035,9 +1037,9 @@ class DBPhotoFetch(sqlmodel.SQLModel, table=True):
     project_id: int = sqlmodel.Field(foreign_key="project.id", index=True)
     memory_id: int = sqlmodel.Field(foreign_key="memory.id")
     account_id: int = sqlmodel.Field(foreign_key="userinfo.id")
-    # SHA-256 hex of the URL as posted.
+    # SHA-256 hex of the URL without its query string and fragment.
     url_hash: str
-    status: str  # queued | left_out
+    status: str  # queued | left_out | retrying
     bytes: Optional[int] = sqlmodel.Field(default=None)
     created_at: float = sqlmodel.Field(default_factory=time.time)
 

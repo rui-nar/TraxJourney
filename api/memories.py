@@ -793,22 +793,34 @@ def _download_photo_from_url(
     fetch_id: Optional[int] = None,
 ) -> None:
     """Fetch *url* and place it in the memory. With *fetch_id*, the
-    ``photo_fetch`` row the route wrote is finished on every exit (#716):
-    ``left_out`` when storage refused the photo, deleted otherwise."""
-    refusal: Optional[QuotaExceeded] = None
+    ``photo_fetch`` row the route wrote is finished on every exit with what
+    the download came to (#716, ``photo_fetches.finish``); an exception is a
+    failure."""
+    outcome = photo_fetches.FAILED
     try:
-        refusal = _fetch_and_place_photo(memory_id, url, user_id, project_id, order, epoch, rerank)
+        outcome = _fetch_and_place_photo(memory_id, url, user_id, project_id, order, epoch, rerank)
     finally:
         if fetch_id is not None:
-            photo_fetches.finish(fetch_id, refusal)
+            photo_fetches.finish(fetch_id, outcome)
+
+
+def _memory_has_photo(memory_id: int, content_hash: str) -> bool:
+    """Whether the memory lists a photo carrying *content_hash*."""
+    with get_session() as sess:
+        mem_row = sess.get(DBMemory, memory_id)
+        return mem_row is not None and has_hash(
+            load_state(mem_row.photo_order_json),
+            [p for p in json.loads(mem_row.photos_json or "[]") if p], content_hash,
+        )
 
 
 def _fetch_and_place_photo(
     memory_id: int, url: str, user_id: str, project_id: Optional[int],
     order: Optional[int], epoch: Optional[int], rerank: bool,
-) -> Optional[QuotaExceeded]:
-    """The download itself. Returns the storage refusal that kept the photo
-    out, None on every other outcome."""
+):
+    """The download itself. Returns ``photo_fetches.STORED`` when the memory
+    holds the photo afterwards (placed, or already there), the storage
+    refusal that kept it out, or ``photo_fetches.FAILED``."""
     try:
         # The client picks this URL: fetch it only from a public address
         # (src/utils/safe_fetch), capped like a direct upload.
@@ -818,31 +830,26 @@ def _fetch_and_place_photo(
             "Photo download failed for memory: memory_id=%s project_id=%s user_id=%s url=%s",
             memory_id, project_id, user_id, url,
         )
-        return
+        return photo_fetches.FAILED
     # A memory never stores the same downloaded photo twice (issue #566): a
     # repeated import fetches it, finds its hash and stores nothing. This
     # check, outside the lock, only spares the quota check and the writes;
     # the one at placement is authoritative.
     content_hash = hashlib.sha256(content).hexdigest()
-    with get_session() as sess:
-        mem_row = sess.get(DBMemory, memory_id)
-        duplicate = mem_row is not None and has_hash(
-            load_state(mem_row.photo_order_json),
-            [p for p in json.loads(mem_row.photos_json or "[]") if p], content_hash,
-        )
+    duplicate = _memory_has_photo(memory_id, content_hash)
     if duplicate and rerank and order is not None:
         # A re-sync (issue #565) puts the photo the memory has at the
         # download's rank instead. Should it be gone by the time the lock is
         # held, the download is placed like any photo the memory lacks.
         try:
             if _rerank_memory_photo(memory_id, content_hash, order, epoch):
-                return
+                return photo_fetches.STORED
         except PhotoWriteConflict:
             _log.error("Photo re-sync for memory %s not applied: its photo list kept changing", memory_id)
-            return
+            return photo_fetches.FAILED
     elif duplicate:
         _log.info("Skipped photo download for memory %s: it already has this photo", memory_id)
-        return
+        return photo_fetches.STORED
     uuid_str = str(uuid_lib.uuid4())
     # Same quota rule as a direct upload, but this runs in a background task —
     # there is no request left to answer 402 on, so it just declines to store.
@@ -853,10 +860,17 @@ def _fetch_and_place_photo(
         _log.info("Skipped photo download for user %s: storage quota reached", user_id)
         return exc
     try:
-        _write_memory_photo(memory_id, uuid_str, order, epoch, owner_dir=user_id, content_hash=content_hash)
+        placed = _write_memory_photo(memory_id, uuid_str, order, epoch, owner_dir=user_id,
+                                     content_hash=content_hash)
     except PhotoWriteConflict:
         _log.error("Photo download for memory %s not placed: its photo list kept changing", memory_id)
-    return None
+        return photo_fetches.FAILED
+    # Not placed: the memory is gone, a re-import replaced its photos, or a
+    # concurrent download placed the same photo first — only that last one
+    # leaves the memory holding it.
+    if placed or _memory_has_photo(memory_id, content_hash):
+        return photo_fetches.STORED
+    return photo_fetches.FAILED
 
 
 class PhotoFromUrlIn(BaseModel):

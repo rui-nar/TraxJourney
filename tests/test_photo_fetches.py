@@ -365,6 +365,122 @@ def test_a_repost_that_is_stored_removes_the_record(env):
     assert _counts(env.summary()) == (0, 0)
 
 
+# ── A left-out photo posted again (review U2R1-1) ─────────────────────────────
+
+def _left_out_once(env, url="http://ps/0.jpg"):
+    """*url*'s photo refused for storage in the background; returns its size."""
+    _full_but_one_byte(env)
+    env.photos[url] = raw = _jpeg()
+    env.post(url)
+    env.run(len(env.queued) - 1)
+    return len(prepare_photo(raw))
+
+
+def test_a_fresh_retry_is_pending_and_keeps_the_size(env):
+    stored = _left_out_once(env)
+
+    env.post("http://ps/0.jpg")
+
+    (row,) = _rows(env.engine)
+    assert (row.status, row.bytes) == ("retrying", stored)
+    s = env.summary()
+    assert _counts(s) == (1, 0)
+    assert s["memories"] == {str(env.memory): {"pending": 1, "left_out": 0}}
+    assert "quota" not in s
+
+
+def test_a_retry_whose_download_fails_is_still_left_out(env):
+    stored = _left_out_once(env)
+    env.post("http://ps/0.jpg")
+    del env.photos["http://ps/0.jpg"]  # the CDN fails this time
+
+    env.run(1)
+
+    (row,) = _rows(env.engine)
+    assert (row.status, row.bytes) == ("left_out", stored)
+    s = env.summary()
+    assert _counts(s) == (0, 1)
+    assert s["quota"]["resource"] == "storage"
+    assert s["quota"]["needed"] == _LIMIT_BYTES - 1 + stored
+
+
+def test_a_retry_that_never_finishes_reads_as_left_out_and_outlives_the_daily_sweep(env):
+    stored = _left_out_once(env)
+    env.post("http://ps/0.jpg")  # and the API restarts: the task never runs
+    now = time.time()
+
+    with Session(env.engine) as sess:
+        s = photo_fetches.summary(sess, 1, now=now + 2 * 3600)
+    assert _counts(s) == (0, 1)
+    assert s["quota"]["needed"] == _LIMIT_BYTES - 1 + stored
+
+    assert photo_fetches.sweep(now=now + 25 * 3600) == 0
+    assert [r.status for r in _rows(env.engine)] == ["retrying"]
+    # It expires like a left-out row, after thirty days.
+    with Session(env.engine) as sess:
+        assert _counts(photo_fetches.summary(sess, 1, now=now + 31 * 86400)) == (0, 0)
+    assert photo_fetches.sweep(now=now + 31 * 86400) == 1
+
+
+def test_a_retry_that_is_stored_leaves_no_record(env):
+    _left_out_once(env)
+    env.post("http://ps/0.jpg")
+    _set_usage(env.engine, 0)
+
+    env.run(1)
+
+    assert _rows(env.engine) == []
+    assert _counts(env.summary()) == (0, 0)
+
+
+def test_a_retry_refused_again_is_left_out_with_the_new_size(env):
+    old_size = _left_out_once(env)
+    env.photos["http://ps/0.jpg"] = bigger = _jpeg_of_size(80)
+    new_size = len(prepare_photo(bigger))
+    assert new_size != old_size
+    env.post("http://ps/0.jpg")
+
+    env.run(1)
+
+    (row,) = _rows(env.engine)
+    assert (row.status, row.bytes) == ("left_out", new_size)
+    assert _counts(env.summary()) == (0, 1)
+
+
+def test_a_refusal_at_the_door_keeps_the_known_size(env):
+    stored = _left_out_once(env)
+    _second_trip(env.engine)
+
+    assert env.post("http://ps/0.jpg").status_code == 402
+
+    (row,) = _rows(env.engine)
+    assert (row.status, row.bytes) == ("left_out", stored)
+
+
+def test_urls_differing_only_in_query_string_share_one_row(env):
+    env.post("http://ps/0.jpg?sig=a&t=1")
+    env.post("http://ps/0.jpg?sig=b&t=2#frag")
+    assert len(_rows(env.engine)) == 1
+    # The download still fetches the URL as posted.
+    args, _ = env.queued[1]
+    assert args[1] == "http://ps/0.jpg?sig=b&t=2#frag"
+
+    env.post("http://ps/1.jpg?sig=a&t=1")
+    assert len(_rows(env.engine)) == 2
+
+
+def _jpeg_of_size(side: int) -> bytes:
+    """A noisy JPEG, larger than ``_jpeg()``'s."""
+    import random
+    rnd = random.Random(side)
+    img = Image.new("RGB", (side, side))
+    img.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256))
+                 for _ in range(side * side)])
+    buf = io.BytesIO()
+    img.save(buf, "JPEG")
+    return buf.getvalue()
+
+
 @pytest.mark.parametrize("old_outcome", ["refused", "stored"])
 def test_an_old_task_whose_row_was_replaced_changes_nothing(env, old_outcome):
     """Also when that row was the only one in the table: the replacement must
