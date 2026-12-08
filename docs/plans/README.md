@@ -12,6 +12,7 @@ the plan.
 
 | Plan | Issues | Delivered in |
 |---|---|---|
+| [ADMIN_FUNNEL_PLAN](ADMIN_FUNNEL_PLAN.md) | #715 | in delivery |
 | [BACKUP_SELECTOR_PLAN](BACKUP_SELECTOR_PLAN.md) | #625 | PR #627 |
 | [BILLING_STORES_PLAN](BILLING_STORES_PLAN.md) | #482 #581 | in delivery |
 | [CLIENT_STATE_MAP_PLAN](CLIENT_STATE_MAP_PLAN.md) | #418 #294 #379 #278 #397 #478 #401 | PRs #564, #571 |
