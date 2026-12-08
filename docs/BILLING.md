@@ -100,6 +100,136 @@ reports real numbers, and nobody is blocked. Flip the second only once you have
 looked at what existing accounts actually use — otherwise everyone who grew
 past 500 MB before the limits existed is locked out the moment you deploy.
 
+## Trial
+
+A new account starts on a trial of a paid plan, with no payment method and
+nothing charged when it ends (#718). It is a server-side grant, not a purchase:
+it behaves the same on web, Android and iOS, and the stores, Stripe and the
+14-day withdrawal logic never see it. (Stripe's own `trialing` subscription
+status, and store-native trials, are unrelated and not used.)
+
+**What is granted.** One `plan_grant` row per account (`source = "trial"`,
+`plan`, `starts_at`, `ends_at`, and the two notice stamps). The unique
+constraint on `(user_info_id, source)` is what makes it once per account: a
+trial that is over is never restarted. Dates come from the server clock only.
+Deleting the account deletes its grants.
+
+**When.** At the moment the account is created, in the three sign-up paths:
+e-mail registration, Google and Apple sign-in, and only while billing is on.
+Not for the legacy password sign-in of an account that has no profile yet, not
+for the seeded admin, and not for accounts that existed before the trial
+shipped. A failure to write the grant never fails the sign-up: it is logged at
+ERROR and the account starts on Free.
+
+**The two settings.** Read per call, like the other billing settings, so a
+change is a container restart:
+
+```
+TRIAL_PLAN=tier_2   # tier_1, tier_2 or tier_3; blank = tier_2
+TRIAL_DAYS=14       # blank = 14
+```
+
+`TRIAL_DAYS=0` (or less, or anything that is not a whole number), or a
+`TRIAL_PLAN` that is not a paid plan, **switches trials off**: nobody new gets
+one and no notice is sent. Trials already running keep running to their
+`ends_at`, because the grant is stored. The notice sweep logs one WARNING per
+hour while trials that are running or ended within 7 days still owe a notice
+and trials are off, so switching them off is never silent.
+
+**The plan in force.** `plan_state` / `plan_for` in `src/billing/entitlements.py`
+decide, in this order: billing off gives the top plan; an admin override wins
+outright; otherwise the stronger of the plan the governing subscription grants
+and any grant with `starts_at <= now < ends_at`. A grant therefore never lowers
+a paid plan, and a plan bought during a stronger trial takes over when the
+trial ends. During a trial with no subscription `plan` is the trial's plan and
+`status` is `"none"`.
+
+**What `/api/billing/me` adds.** All additive: `trial` (`{plan, plan_name,
+ends_at}` while it runs, else `null`), `trial_grants_plan` (the plan in force
+comes from the trial), `trial_ended_at` (unix seconds, `0` when there is no
+ended trial), `subscribed_plan` (what the account pays for, `free` when
+nothing; during a trial it can be weaker than `plan`), `over_plan` and
+`over_plan_reasons` (see [Over the plan](#over-the-plan)). A 402 from a quota
+check gains `subscribed` (a live subscription exists in any store), so the
+client knows whether to start a checkout or a plan change. With billing off
+none of this is shown.
+
+**E-mails.** `sweep_trial_notices` (`src/billing/trial_notices.py`) runs hourly
+in the API process, at most once per message per account: one three days
+before the end and one at the end. Each is stamped on the grant row and
+committed before it is sent, so a crash loses a notice and never sends it
+twice. An account with no e-mail address, or one that already pays for a plan
+at least as strong as the trial's (a live subscription or an admin override), is
+stamped and not mailed. An ended trial first seen more than 7 days after its
+end is stamped and not mailed, so a server that was down does not send stale
+news. The messages are English, say nothing is charged, and link to
+`/settings/plan`. The "ended" message says adding is paused only when quotas
+are enforced and the account is over the plan in force after the trial, and
+names the reasons.
+
+**Admin view.** The user list and the statistics resolve the plan through the
+same rule as `plan_for`, and report `trial_ends_at` (`0` unless the trial is
+what grants the plan). The chip reads "Tier 2 · Trial until <date>".
+
+**Quotas not enforced.** With `BILLING_ENFORCE_QUOTAS` unset a trial is granted
+and shown, but nothing is refused before or after it: the existing "measured,
+not enforced" mode.
+
+**Self-hosted.** With billing off nothing is granted, shown, refused or mailed.
+
+## Over the plan
+
+An account that holds more than its plan allows cannot add data; it can do
+everything else (#718). The rule does not care what put the account there: a
+trial that ended, a subscription that ended, a downgrade, or limits that were
+lowered. Nothing is deleted. It only applies while `BILLING_ENFORCE_QUOTAS` is
+on.
+
+**The rule.** `over_plan.reasons` (`src/billing/over_plan.py`) lists, in this
+order, the limits of the plan in force that the trip owner is over:
+
+- `projects`: owns more trips than the plan allows;
+- `storage`: stores more bytes than the plan allows;
+- `trip_days`: the trip being added to (or, with no trip given, any trip the
+  owner holds) is longer than the plan allows.
+
+A value exactly on a limit is inside the plan. `ensure_can_add` raises the 402
+`quota_exceeded` for the first reason, with `needed = used`, so the upgrade
+sheet recommends the plan that covers what the account already holds. Each
+reason has its own wording (trips, photo storage, the length of this trip), and
+none tells the user to remove trips when trips are not the reason. `/me`
+(`over_plan_reasons`) and the "ended" e-mail call the same function, so the
+three cannot disagree. Without a trip, only the account-level reasons apply: a
+person is not refused because some other trip is long.
+
+**Routes it covers** (the ones that create trip or account data, checked
+before anything is written or any background task is queued; the owner is the
+trip's owner, so a companion adding to an over-plan owner's trip is refused):
+
+- memories: create, and the photo upload, from-URL and resync routes;
+- journal: create, and the photo upload and from-URL routes;
+- activities: create, GPX import, GPX tracks import, and the Strava sync;
+- transport segments: create;
+- people: create and avatar upload (account level);
+- encounters: create;
+- the JSON trip import and the ZIP import when they create a new trip. A new
+  trip is also refused by the trip-count limit.
+
+**What stays allowed.** Reading; every edit and delete (deleting is how an
+account gets back inside its plan); sharing, invites, comments, likes, groups,
+activity splits, photo replacement, the Immich upgrade job, exports, posters
+and videos (videos have their own monthly limit). Restoring is not adding: an
+import in replace mode onto an existing trip is exempt from this check, so an
+account over its plan can still restore a trip from its own backup. It stays
+under the checks that were already there (storage for the incoming bytes, and
+the trip-length check that stops a replacement from making the trip longer).
+
+Deleting down to the plan's limits, or buying a plan that covers what the
+account holds, lifts the refusal at once: nothing is flagged or stored.
+
+Known gap: the client offers the upgrade sheet for some of these refusals only;
+the others show the server's message (#716).
+
 ## Stripe setup
 
 1. **Products and prices** — run the provisioner against the account:
@@ -1239,4 +1369,31 @@ and needs the server to hear of it runs against **production**.
 ## Not in scope yet
 
 - Feature gates beyond trip count, storage, trip length and videos.
+- Store-native trials and offer codes (Stripe `trial_period_days`, App Store
+  introductory offers, Play free-trial phases): the trial is one server-side
+  grant instead (see [Trial](#trial)).
+- Trials for accounts that existed before the trial shipped, and an admin
+  control to grant or end a trial.
+- Tying a trial to a person: a second account gets a second trial.
 - Dunning and receipt emails (Stripe sends its own for now).
+
+### Owner steps for the trial
+
+1. Decide the trial's plan and length. The defaults are `tier_2` for 14 days;
+   set `TRIAL_PLAN` and `TRIAL_DAYS` in the server's environment to change
+   them, and `TRIAL_DAYS=0` to switch trials off.
+2. Decide whether production enforces quotas (`BILLING_ENFORCE_QUOTAS`). The
+   over-plan pause takes effect only with it on; with it off, accounts whose
+   trial ended lose nothing. Read [Over the plan](#over-the-plan) first: with
+   enforcement on, an existing account that is already over its plan can no
+   longer add data either.
+3. Confirm that existing accounts get no trial (the default) and that a second
+   account gets a second trial (accepted).
+4. Read and approve the trial wording in `legal/terms.html` (section 7, "Trial"
+   and "Going over a limit"; the page is still marked DRAFT), and confirm that
+   `legal/privacy.html` covers service e-mails about the account's plan.
+5. Raise the trial with App Review (App Store and Google Play): neither
+   store's published rules were confirmed to accept a trial that is not a
+   store offer. `TRIAL_DAYS=0` switches it off if a store objects.
+6. Run the trial checks in [LAUNCH_QA.md](LAUNCH_QA.md) (B9 to B12) before the
+   release that ships it.
