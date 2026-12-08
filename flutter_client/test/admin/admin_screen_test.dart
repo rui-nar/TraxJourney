@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:traxjourney_client/src/admin/admin_screen.dart';
+import 'package:traxjourney_client/src/api/client.dart';
 import 'package:traxjourney_client/src/admin/admin_service.dart';
 import 'package:traxjourney_client/src/core/design_tokens.dart';
 
@@ -103,6 +104,15 @@ class _FakeAdminService extends AdminService {
 
   @override
   Future<Map<String, dynamic>> getLogLevel() async => logLevelState;
+
+  Object? funnelError;
+  List<Map<String, dynamic>> funnelCohorts = [];
+
+  @override
+  Future<Map<String, dynamic>> getFunnel({int weeks = 12}) async {
+    if (funnelError != null) throw funnelError!;
+    return {'window_days': 21, 'cohorts': funnelCohorts};
+  }
 
   @override
   Future<Map<String, dynamic>> setLogLevel(String level,
@@ -362,6 +372,7 @@ void main() {
     // Two link buttons now: Alice's row in the Users table + this search row.
     expect(find.byIcon(Icons.open_in_new), findsNWidgets(2));
 
+    await tester.ensureVisible(find.byIcon(Icons.open_in_new).last);
     await tester.tap(find.byIcon(Icons.open_in_new).last);
     await tester.pumpAndSettle();
     expect(openedUrl, 'https://dashboard.stripe.com/test/customers/cus_2');
@@ -480,6 +491,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.widgetWithText(OutlinedButton, 'Make admin'), findsOneWidget);
+    await tester.ensureVisible(find.widgetWithText(OutlinedButton, 'Make admin'));
     await tester.tap(find.widgetWithText(OutlinedButton, 'Make admin'));
     await tester.pumpAndSettle();
 
@@ -501,6 +513,7 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.widgetWithText(OutlinedButton, 'Remove admin'));
     await tester.tap(find.widgetWithText(OutlinedButton, 'Remove admin'));
     await tester.pumpAndSettle();
 
@@ -729,5 +742,89 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(svc.emailSentSubject, isNull);
+  });
+
+  // ── Funnel (issue #715) ──────────────────────────────────────────────────────
+
+  group('funnel', () {
+    Map<String, dynamic> cohort(String week,
+            {int signedUp = 4,
+            bool pending = false,
+            bool late = false,
+            num? rate = 0.5}) =>
+        {
+          'week_start': week,
+          'signed_up': signedUp,
+          'first_trip': 2,
+          'exported': 1,
+          'paid': 1,
+          'pending': pending,
+          'late': late,
+          'first_trip_rate': pending ? null : rate,
+          'exported_rate': pending ? null : (rate == null ? null : 0.25),
+          'paid_rate': pending ? null : (rate == null ? null : 0.3333),
+        };
+
+    testWidgets('a closed week shows counts and rounded percentages',
+        (tester) async {
+      final svc = _FakeAdminService()..funnelCohorts = [cohort('2026-11-02')];
+      await _pump(tester, AdminScreen(service: svc));
+      expect(find.text('Funnel'), findsOneWidget);
+      expect(find.text('2026-11-02'), findsOneWidget);
+      expect(find.text('50%'), findsOneWidget);
+      expect(find.text('25%'), findsOneWidget);
+      expect(find.text('33%'), findsOneWidget);
+      expect(find.text('in progress'), findsNothing);
+    });
+
+    testWidgets('a pending week shows counts and "in progress", no percentage',
+        (tester) async {
+      final svc = _FakeAdminService()
+        ..funnelCohorts = [cohort('2026-12-01', pending: true)];
+      await _pump(tester, AdminScreen(service: svc));
+      expect(find.text('in progress'), findsNWidgets(3));
+      expect(find.textContaining('%'), findsNothing);
+    });
+
+    testWidgets('a late week shows a note naming what may be low',
+        (tester) async {
+      final svc = _FakeAdminService()
+        ..funnelCohorts = [cohort('2026-10-05', late: true)];
+      await _pump(tester, AdminScreen(service: svc));
+      expect(find.text('late'), findsOneWidget);
+      final note = find.textContaining('posters');
+      expect(note, findsOneWidget);
+      final text = (tester.widget(note) as Text).data!;
+      expect(text, contains('deleted accounts and trips'));
+      expect(text, contains('paid starts'));
+    });
+
+    testWidgets('a closed week with no sign-ups shows no percentage',
+        (tester) async {
+      final svc = _FakeAdminService()
+        ..funnelCohorts = [cohort('2026-09-07', signedUp: 0, rate: null)];
+      await _pump(tester, AdminScreen(service: svc));
+      expect(find.text('2026-09-07'), findsOneWidget);
+      expect(find.textContaining('%'), findsNothing);
+      expect(find.text('in progress'), findsNothing);
+    });
+
+    testWidgets('a failing funnel call leaves the screen working, no card',
+        (tester) async {
+      final svc = _FakeAdminService()..funnelError = Exception('boom');
+      await _pump(tester, AdminScreen(service: svc));
+      expect(find.text('Funnel'), findsNothing);
+      expect(find.text('Overview'), findsOneWidget);
+      expect(find.text('Logging'), findsOneWidget);
+    });
+
+    testWidgets('a 404 funnel call leaves the screen working, no card',
+        (tester) async {
+      final svc = _FakeAdminService()
+        ..funnelError = ApiException(404, 'Not Found');
+      await _pump(tester, AdminScreen(service: svc));
+      expect(find.text('Funnel'), findsNothing);
+      expect(find.text('Overview'), findsOneWidget);
+    });
   });
 }
