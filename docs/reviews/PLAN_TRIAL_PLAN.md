@@ -128,13 +128,37 @@ No Fix now decision: the plan review stops here (§6).
 - Override: —
 - Outcome: open
 
+## Unit review U1 — 2026-12-08, reviewed at 5a74d145 (diff from 02e33741)
+
+DELIVERY.md §5 point 3 (a migration and stored data). Triage approved by the
+orchestrator under the owner's delegation of 2026-12-07; decided straight
+from the REVIEW.md §5 table, with no triager run.
+
+### U1R1-1 — `over_plan.reasons` with the default plan measures a billing-off account against Tier 3's storage limit, not as unlimited
+- Trigger: a future caller invokes `reasons(sess, owner_id)` without checking billing first, on a self-hosted server holding more than 50 GB → a pause that Decision 10 says must not exist. No current or planned caller does (U3, U4 and U5 all gate first)
+- Scores: trigger=theoretical, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: —
+
+### U1R1-2 — `resolve_plan`'s `from_trial` depends on row order when two live grants of different sources tie on plan
+- Trigger: once #717 adds a referral grant, an account with a live trial and a live referral grant of the same plan gets `from_trial` true or false by row order. Nothing creates a non-trial grant today
+- Scores: trigger=theoretical, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Reject (D11)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: — (noted on #717 for whoever adds a second grant source)
+
 ## Delivery
 
 Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
 
 | Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
 |---|---|---|---|---|---|---|---|
-| U1 | Grants and the plan in force | Opus | S4 | | | | |
+| U1 | Grants and the plan in force | Opus | S4 | 1 | no | yes | U1R1-1, U1R1-2 (both rejected) |
 | U2 | Start the trial at sign-up | Opus | S5 | | | | |
 | U3 | An over-plan account cannot add data | Opus | S5 | | | | |
 | U4 | `/me` and the admin view report the trial | Opus | S4 | | | | |
