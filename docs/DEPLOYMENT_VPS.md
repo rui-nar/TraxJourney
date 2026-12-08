@@ -310,8 +310,8 @@ works. A file that is not a readable PNG is left out. Adding or removing a file
 needs no code change and no restart (it is looked up on each request), and
 each can be added in either way:
 
-- By a volume, with no rebuild: in `docker-compose.yml`, under the `api`
-  service's `volumes`, add `- ./site-media:/app/assets/site` and put the files
+- By a volume, with no rebuild: in `docker-compose.yml`, under the
+  `traxjourney` service's `volumes`, add `- ./site-media:/app/assets/site` and put the files
   in `site-media/` next to the compose file. The image's own `assets/site/`
   holds nothing but a `.gitkeep`, which the volume hides.
 - In the image: put the files in `assets/site/` of the repository (the image
