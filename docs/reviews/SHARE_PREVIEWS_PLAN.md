@@ -246,3 +246,27 @@ Triage approved by the orchestrator under the owner's delegation of
 ## Unit review U1, round 2 — 2026-12-08, reviewed at 4d2852ad (the fix only)
 
 No findings.
+
+## Integrated review, round 1 — 2026-12-08, reviewed at e93438fb (branch against main)
+
+No findings.
+
+Envelope question for the owner: is the correct drawing of Arabic and Hebrew trip
+names on the card inside the envelope? DejaVu Sans carries those glyphs, so
+`drawable_name` keeps such a name, and joining and right-to-left order then depend
+on the Pillow build having Raqm and FriBiDi. No test draws such a name. Not triaged;
+listed in the delivery report.
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+
+## Delivery
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Preview image route, card drawing, cache and eviction | Opus | S5 | 1 + fix commit | no | yes | U1R1-1, U1R1-2 (fixed), U1R1-3 (deferred, #737) |
+| U2 | Preview tags on the share page | Opus | S5 | 1 | no | yes | — |
+| U3 | "Create your own trip" button on the guest banner | Sonnet | — | 1 | no | yes | — |
+| U4 | Privacy policy sentence, deployment note, launch QA rows | Sonnet | — | 1 | no | yes | — |
+
+Plan round 3's fixes were not re-reviewed (round cap); the unit review of U1 and
+the integrated review covered the code built from them.
