@@ -17,6 +17,7 @@ import 'nationality_field.dart';
 import 'note_field_actions.dart';
 import 'project_notifier.dart';
 import 'save_error_banner.dart';
+import 'save_refusal.dart';
 import 'social_links_field.dart';
 
 /// Show the create/edit person dialog. Returns the person id on success (the new
@@ -124,8 +125,7 @@ class _PersonFormDialogState extends State<PersonFormDialog> {
           residence: (residence == null || residence.isEmpty) ? null : residence,
         );
         if (!ok) {
-          setState(() =>
-              _saveError = widget.notifier.error ?? 'Failed to save person');
+          await _showSaveFailure();
           return;
         }
       } else {
@@ -139,8 +139,7 @@ class _PersonFormDialogState extends State<PersonFormDialog> {
           residence: (residence == null || residence.isEmpty) ? null : residence,
         );
         if (id == null) {
-          setState(() =>
-              _saveError = widget.notifier.error ?? 'Failed to save person');
+          await _showSaveFailure();
           return;
         }
       }
@@ -149,6 +148,15 @@ class _PersonFormDialogState extends State<PersonFormDialog> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  /// A plan refusal opens the sheet with no banner, anything else shows the
+  /// banner. Either way the dialog stays open with its input (#716).
+  Future<void> _showSaveFailure() async {
+    if (!mounted) return;
+    final message = await saveFailureMessage(
+        context, widget.notifier, 'Failed to save person');
+    if (mounted) setState(() => _saveError = message);
   }
 
   @override

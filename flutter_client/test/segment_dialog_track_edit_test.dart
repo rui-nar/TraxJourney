@@ -48,7 +48,7 @@ class _RecordingNotifier extends ProjectNotifier {
   Object? resolveError;
 
   @override
-  Future<void> updateSegment(
+  Future<bool> updateSegment(
     String segId, {
     required String segmentType,
     required String label,
@@ -62,6 +62,7 @@ class _RecordingNotifier extends ProjectNotifier {
     String? routeMode,
   }) async {
     updatedRouteModes.add(routeMode);
+    return true;
   }
 
   @override

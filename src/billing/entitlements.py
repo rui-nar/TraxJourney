@@ -304,6 +304,7 @@ def ensure_project_quota(sess, user_info_id: int, now: float | None = None) -> N
             "Upgrade to create more.",
             plan=plan, limit=limit, used=used, needed=used + 1,
             resource="projects", subscribed=state.subscribed,
+            account_id=user_info_id,
         )
 
 
@@ -323,6 +324,7 @@ def ensure_storage_quota(
             "Upgrade for more space, or delete some photos.",
             plan=plan, limit=limit, used=used, needed=used + incoming_bytes,
             resource="storage", subscribed=state.subscribed,
+            account_id=user_info_id,
         )
 
 
@@ -460,6 +462,7 @@ def ensure_video_quota(sess, user_info_id: int, now: float | None = None) -> Non
             "month. Upgrade to make more.",
             plan=plan, limit=limit, used=used, needed=used + 1,
             resource="videos", subscribed=state.subscribed,
+            account_id=user_info_id,
         )
 
 
@@ -525,7 +528,31 @@ def ensure_trip_span_quota(
             f"covers {limit}. Upgrade for longer trips.",
             plan=plan, limit=limit, used=used, needed=prospective,
             resource="trip_days", subscribed=state.subscribed,
+            account_id=owner_id,
         )
+
+
+def quota_body(exc: QuotaExceeded) -> dict:
+    """The fields of a 402 ``quota_exceeded`` body, without ``request_id``.
+
+    One builder for the refusal handler and for anything else that reports a
+    limit in the same shape (#716), so the two cannot drift. ``subscribed`` and
+    ``account_id`` appear only when the raiser said them.
+    """
+    body = {
+        "detail": str(exc),
+        "code": "quota_exceeded",
+        "resource": exc.resource,
+        "plan": exc.plan,
+        "limit": exc.limit,
+        "used": exc.used,
+        "needed": exc.needed,
+    }
+    if exc.subscribed is not None:
+        body["subscribed"] = exc.subscribed
+    if exc.account_id is not None:
+        body["account_id"] = exc.account_id
+    return body
 
 
 def plan_display_name(plan: str) -> str:

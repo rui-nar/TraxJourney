@@ -6,6 +6,7 @@ import '../api/client.dart' show apiErrorReason;
 import '../map/great_circle.dart';
 import 'location_picker_dialog.dart';
 import 'project_notifier.dart';
+import 'save_refusal.dart';
 import 'segment_track_editor_page.dart';
 import '../crypto/encrypted_display.dart';
 
@@ -410,8 +411,9 @@ class _SegmentDialogState extends State<SegmentDialog> {
     }
 
     String resolveSegId = '';
+    bool saved;
     if (widget.editSegment != null) {
-      await widget.notifier.updateSegment(
+      saved = await widget.notifier.updateSegment(
         widget.editSegment!['id'] as String,
         segmentType: _segmentType,
         label: label,
@@ -436,9 +438,23 @@ class _SegmentDialogState extends State<SegmentDialog> {
         date: dateStr,
         trainNumber: trainNum,
       );
+      saved = resolveSegId.isNotEmpty;
     }
 
     if (!mounted) return;
+
+    if (!saved) {
+      // A plan refusal keeps the dialog open with its input and opens the
+      // sheet (#716). Any other failure closes it as before: the trip screen
+      // shows the notifier's error.
+      final message = await saveFailureMessage(
+          context, widget.notifier, 'Failed to save segment');
+      if (message == null) {
+        if (mounted) setState(() => _saving = false);
+        return;
+      }
+      if (!mounted) return;
+    }
 
     if (needsResolve && resolveSegId.isNotEmpty) {
       final messenger = ScaffoldMessenger.of(context);

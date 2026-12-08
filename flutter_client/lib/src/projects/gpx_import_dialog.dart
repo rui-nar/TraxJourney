@@ -25,6 +25,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 
 import '../api/client.dart';
+import '../billing/billing_service.dart';
+import '../billing/upgrade_sheet.dart';
 import '../core/design_tokens.dart';
 import '../core/picked_file_bytes.dart';
 import '../core/project_ref.dart';
@@ -211,10 +213,12 @@ class _GpxImportDialogState extends State<GpxImportDialog> {
     if (response == null || !mounted) return;
 
     if (response.statusCode != 200) {
+      final quota = _quotaRefusal(response);
       setState(() {
         _stage = _Stage.pick;
-        _applyErrorBody(response);
+        if (quota == null) _applyErrorBody(response);
       });
+      await maybeShowUpgradeSheet(context, quota);
       return;
     }
 
@@ -372,6 +376,12 @@ class _GpxImportDialogState extends State<GpxImportDialog> {
     }
   }
 
+  /// A plan refusal (#716) is not something wrong with the file: it opens the
+  /// upgrade sheet and is not listed among the file's errors.
+  QuotaError? _quotaRefusal(http.Response response) =>
+      QuotaError.fromApiException(
+          ApiException(response.statusCode, response.body));
+
   void _applyErrorBody(http.Response response) {
     if (response.statusCode == 403) {
       _genericError =
@@ -385,8 +395,8 @@ class _GpxImportDialogState extends State<GpxImportDialog> {
         _serverErrors = errors.map((e) => e.toString()).toList();
         return;
       }
-      // A plan limit (402) and a refused "Import all" (400) answer with the
-      // message itself.
+      // A refused "Import all" (400) — and a 402 that is not a plan refusal —
+      // answer with the message itself.
       if (detail is String && detail.isNotEmpty) {
         _serverErrors = [detail];
         return;
@@ -439,10 +449,12 @@ class _GpxImportDialogState extends State<GpxImportDialog> {
           name: _nameController.text.trim()));
       return;
     }
+    final quota = _quotaRefusal(response);
     setState(() {
       _stage = _Stage.review;
-      _applyErrorBody(response);
+      if (quota == null) _applyErrorBody(response);
     });
+    await maybeShowUpgradeSheet(context, quota);
   }
 
   /// Import every track of the file at once. Takes the file and nothing else:
@@ -472,11 +484,13 @@ class _GpxImportDialogState extends State<GpxImportDialog> {
       ));
       return;
     }
+    final quota = _quotaRefusal(response);
     setState(() {
       _stage = _Stage.choose;
       _importingAll = false;
-      _applyErrorBody(response);
+      if (quota == null) _applyErrorBody(response);
     });
+    await maybeShowUpgradeSheet(context, quota);
   }
 
   Future<void> _pickDate() async {

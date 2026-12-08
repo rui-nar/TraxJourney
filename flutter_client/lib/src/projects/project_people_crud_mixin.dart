@@ -74,7 +74,7 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
       await reloadDetailsOnly(ref);
       return (res as Map)['id'] as int?;
     } on Exception catch (e) {
-      error = errorMessage(e);
+      if (!recordQuotaException(e)) error = errorMessage(e);
       notifyListeners();
       return null;
     }
@@ -107,7 +107,7 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
       await reloadDetailsOnly(ref);
       return true;
     } on Exception catch (e) {
-      error = errorMessage(e);
+      if (!recordQuotaException(e)) error = errorMessage(e);
       notifyListeners();
       return false;
     }
@@ -251,7 +251,7 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
               !(item['item_type'] == 'encounter' &&
                 item['encounter']?['id']?.toString() == tempId))
           .toList());
-      error = errorMessage(e);
+      if (!recordQuotaException(e)) error = errorMessage(e);
       notifyListeners();
       return false;
     }
@@ -288,7 +288,7 @@ mixin ProjectPeopleCrudMixin on ChangeNotifier, ProjectQuotaMixin {
       await reloadDetailsOnly(ref);
       return true;
     } on Exception catch (e) {
-      error = errorMessage(e);
+      if (!recordQuotaException(e)) error = errorMessage(e);
       notifyListeners();
       return false;
     }

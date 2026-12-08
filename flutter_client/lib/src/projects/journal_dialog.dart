@@ -7,6 +7,7 @@ import '../core/picked_file_bytes.dart';
 import 'location_picker_dialog.dart';
 import 'project_journal_crud_mixin.dart' show generateJournalClientToken;
 import 'project_notifier.dart';
+import 'save_refusal.dart';
 import '../crypto/encrypted_display.dart';
 import '../crypto/encryption.dart';
 import '../crypto/encryption_locked_banner.dart' show EncryptionBlockedNote;
@@ -193,8 +194,7 @@ class _JournalDialogState extends State<JournalDialog> {
           keepStoredDescription: _descEnvelope != null,
         );
         if (!ok) {
-          setState(() => _saveError =
-              widget.notifier.error ?? 'Failed to save journal entry');
+          await _showSaveFailure();
           return;
         }
         for (final p in _pendingPhotos) {
@@ -215,8 +215,7 @@ class _JournalDialogState extends State<JournalDialog> {
           clientToken: _createClientToken,
         );
         if (!ok) {
-          setState(() => _saveError =
-              widget.notifier.error ?? 'Failed to save journal entry');
+          await _showSaveFailure();
           return;
         }
         if (_pendingPhotos.isNotEmpty) {
@@ -254,6 +253,16 @@ class _JournalDialogState extends State<JournalDialog> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  /// The entry itself was not saved: a plan refusal opens the sheet with no
+  /// banner, anything else shows the banner. Either way the dialog stays open
+  /// with its input (#716).
+  Future<void> _showSaveFailure() async {
+    if (!mounted) return;
+    final message = await saveFailureMessage(
+        context, widget.notifier, 'Failed to save journal entry');
+    if (mounted) setState(() => _saveError = message);
   }
 
   String _photoThumbUrl(String journalId, String uuid) =>

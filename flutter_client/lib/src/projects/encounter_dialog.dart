@@ -14,6 +14,7 @@ import 'note_field_actions.dart';
 import 'people_search.dart';
 import 'person_form_dialog.dart';
 import 'project_notifier.dart';
+import 'save_refusal.dart';
 
 bool _isAsciiLetter(String ch) => RegExp(r'^[A-Za-z]$').hasMatch(ch);
 
@@ -290,8 +291,12 @@ class _EncounterDialogState extends State<EncounterDialog> {
               insertAfterIndex: widget.insertAfterIndex,
             );
       if (!ok) {
-        setState(() =>
-            _saveError = widget.notifier.error ?? 'Failed to save encounter');
+        // A plan refusal opens the sheet with no banner, anything else shows
+        // the banner. Either way the dialog stays open with its input (#716).
+        if (!mounted) return;
+        final message = await saveFailureMessage(
+            context, widget.notifier, 'Failed to save encounter');
+        if (mounted) setState(() => _saveError = message);
         return;
       }
       if (mounted) navigator.pop();

@@ -311,8 +311,159 @@ not making the trip longer and for the incoming bytes.
 Deleting down to the plan's limits, or buying a plan that covers what the
 account holds, lifts the refusal at once: nothing is flagged or stored.
 
-Known gap: the client offers the upgrade sheet for some of these refusals only;
-the others show the server's message (#716).
+### What the user sees at a refusal
+
+#716. Every refusal above reaches the user as the upgrade sheet or, when the
+limit is not theirs, as an explanation. Nothing is shown as raw exception text.
+
+**Whose limit it is.** The 402 body carries `account_id`, the account the
+check measured: the trip owner's for trip data, the caller's for a new trip and
+for videos. The client compares it with the signed-in account.
+
+- The caller's own account (or no `account_id`, as from an older server): the
+  upgrade sheet, with the plan recommended from `needed`.
+- Another account, typically a companion adding to the owner's trip: the
+  **owner dialog**, with no plan picker, since a purchase by the companion
+  cannot lift the owner's limit. It says the trip's owner has reached a limit
+  of their plan and that only they can change it, then one line composed by the
+  client from `resource`, `limit` and `used` ("Their plan covers 3 trips; the
+  account has 5."). The server's `detail` is written to the payer, so it is
+  never shown to anyone else.
+
+**Where it opens.** Creating or changing a memory, a journal entry, a transport
+segment, a person or an encounter, importing a GPX file, and editing the
+trip's dates all open the sheet or the owner dialog once. The dialog stays open
+with its input and shows no error banner. A refused date edit is rolled back to
+the dates the server holds.
+
+**Video limits.** The catalogue's `limits` carry `max_videos_per_month` and
+`max_video_height` beside the three older ones, and the `video_height` refusal
+carries `subscribed`. The client can therefore recommend the cheapest plan that
+covers a refused video; a refused 1080p render on Free recommends Tier 1.
+
+#### Photos fetched from a URL
+
+`POST /api/memories/{id}/photos/from-url` answers 202 and downloads later, so
+the response cannot say what became of the photo. The `photo_fetch` table
+(`models/project_db.py`, `src/utils/photo_fetches.py`) keeps one row per
+memory and URL, and a row exists only while the fetch is running or a plan
+left the photo out. The key is the URL exactly as posted, hashed with SHA-256
+(`url_hash`); two URLs that differ only in their query string are two rows.
+
+| Status | Meaning | Counts as | Ends |
+|---|---|---|---|
+| `queued` | a first fetch is running | pending for one hour | row deleted when it ends, however it ends (stored, duplicate, failed), or `left_out` when storage refuses the photo; swept after one day |
+| `left_out` | a plan kept the photo out | left out for thirty days | deleted when a later post stores the photo; swept after thirty days |
+| `retrying` | a left-out URL was posted again and is running | pending while fresh (one hour), left out after | deleted when the photo is stored; `left_out` again if the retry is refused or fails, or if it goes stale |
+
+- **Refused in the background.** When the download finds storage full, the row
+  becomes `left_out` and keeps the size of the photo that did not fit
+  (`bytes`, from the refusal's `needed - used`).
+- **Refused by the route.** A from-url post that the route itself refuses with
+  a plan refusal (the account or the trip is over its plan) is recorded as
+  `left_out` before the 402 goes out, in a transaction of its own so that the
+  refusal does not undo it. The refusal brings no size of its own: the record
+  keeps the size of the `left_out` or `retrying` row it replaces, and has none
+  when there was no such row or it had no size. The route writes this
+  record, and the `queued` one, on the request path.
+- **Posting again.** A post replaces that URL's row by a delete and an insert,
+  so a re-sync never counts a photo twice. A row's id is never reused
+  (`sqlite_autoincrement`), so a task that finishes after its row was replaced
+  finds its id gone and records nothing. A `queued` post over a `left_out` or
+  `retrying` row becomes `retrying` and keeps its size; a failed retry
+  therefore never makes a missing photo look fetched.
+- **Cleanup.** Deleting a memory, a trip or an account deletes its rows. A
+  daily sweep (03:45 UTC, `photo_fetch_sweep`) deletes `queued` rows older than
+  a day and `left_out` or `retrying` rows older than thirty days; readers
+  ignore them before that.
+
+`GET /api/projects/{trip_id}/photo-fetches` (any member of the trip, never
+cached) reports it:
+
+```json
+{"pending": 0, "left_out": 4,
+ "memories": {"123": {"pending": 0, "left_out": 4}},
+ "quota": {"detail": "…", "code": "quota_exceeded", "resource": "storage",
+           "plan": "free", "limit": 500, "used": 500, "needed": 504,
+           "account_id": 7}}
+```
+
+`memories` lists only memories with a non-zero count. `quota` is present when
+`left_out` is above zero: it has the fields of a 402 body, built by the same
+code (`quota_body`) for the first refusal of the over-plan check on the trip,
+then of the storage check for the largest size recorded on the left-out rows
+(one byte when none has a size). It is absent when both pass, which means the
+account now has room for what was left out. `pending` is how the app knows the
+background fetches have finished.
+
+#### Importing from Polarsteps
+
+- **It stops at an account-level refusal.** A `quota_exceeded` with any
+  `resource` but `trip_days`, on a memory or on a photo, ends the run: nothing
+  further is started and what is in flight finishes. Steps never started stay
+  selected.
+- **It continues past `trip_days`.** Each step is judged on its own date, so
+  later steps inside the covered span still fit. Refused steps are grouped
+  under one line, "outside the days your plan covers".
+- **It waits for the photos.** The import screen stays open while the summary
+  reports `pending`, polling every three seconds for up to five minutes. It
+  then says what happened: memories added, steps not imported with the reason,
+  photos left out, and "Some photos are still being fetched" if the five
+  minutes ran out. "Close" leaves the fetches running. Then it opens the sheet
+  or the owner dialog. An older server answers 404 on the summary: the screen
+  does not wait and reports what the run itself saw.
+- **"Complete the import"** is offered after a run that left something out,
+  and on a later visit once the Polarsteps trip is chosen again while the
+  summary reports `left_out` above zero. It reloads the steps listing (which is
+  what ties a step to the memory it became), keeping the user's selection,
+  re-syncs in merge mode every step whose memory has photos left out. After an
+  import on the same screen, it then imports the selected steps not yet
+  imported: those the run failed or never started. On a later visit, where no
+  import has run on the screen, the selection is only the pre-selection of
+  every new step, so it imports no step and creates no memory; those steps stay
+  selected for the Import button. Both are idempotent (step id for memories,
+  content hash for photos), so completing never duplicates. It
+  is never started automatically; if the reload fails nothing starts and the
+  action stays.
+- **The trip screen** reads the summary when a trip loads and when its photo
+  polling ends; the polling also stops once `pending` reaches 0. When
+  `left_out` is above zero, a banner says how many photos were left out and why,
+  with "Complete the import" and, for the payer, "See plans". It is shown only
+  to those who may edit the trip, and goes away when the rows do.
+- The pending-sync dialog follows the same stop rule and checks the status of
+  its photo uploads.
+
+Every trip member can read the summary and so learns that the owner's storage
+is full; a 402 on that trip already tells them.
+
+**Rolling back.** The previous server ignores the table, and the migration's
+downgrade drops it. The counts are lost; accepted. A new client against an
+older server gets 404 from the summary and behaves as before: three-minute
+polling, no banner, no `account_id` (read as its own limit) and no video
+limits.
+
+#### Known limits
+
+Out of scope of #716, to be tracked as issues:
+
+- journal photos are stored against the author's storage, while the over-plan
+  check on the same route looks at the owner;
+- the album-upgrade banner keeps its own "Upgrade your plan" route;
+- the pending-sync dialog posts memories without a Polarsteps step id, so
+  "Complete the import" cannot reach them.
+
+Also known:
+
+- A trip Replace import removes memories without cleaning up their
+  `photo_fetch` rows. They are ignored once their memory is gone and expire
+  after thirty days.
+- A trip that is already longer than the plan covers refuses every imported
+  step with `trip_days`, and the import does not stop early: each step is
+  tried and refused.
+- The from-url route writes its record on the request path, not in the
+  background, so a slow or failing write slows or fails the post itself. (When
+  the write of a `left_out` record fails, it is logged and the 402 still goes
+  out.)
 
 ## Stripe setup
 
@@ -417,7 +568,8 @@ reports the tier you bought.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /api/billing/plans` | none | Plan catalogue for the pricing UI. `purchasable` is true only for a paid plan on a deployment with billing on; the landing page quotes its hosted price from the cheapest purchasable plan and shows none otherwise. `store_products` names each paid plan's App Store and Play product ids |
+| `GET /api/billing/plans` | none | Plan catalogue for the pricing UI. `purchasable` is true only for a paid plan on a deployment with billing on; the landing page quotes its hosted price from the cheapest purchasable plan and shows none otherwise. `store_products` names each paid plan's App Store and Play product ids. Each plan's `limits` include `max_videos_per_month` and `max_video_height` |
+| `GET /api/projects/{trip_id}/photo-fetches` | trip member | Background photo fetches still running and left out, with the refusal that applies ([Photos fetched from a URL](#photos-fetched-from-a-url)) |
 | `GET /api/billing/me` | user | Plan, limits, usage, and the account's subscriptions in every store ([What `/me` adds](#what-me-and-plans-add)) |
 | `POST /api/billing/checkout` | user | → Stripe Checkout URL; body carries the `plan` to buy. 409 `subscribed_elsewhere` while a subscription of another store is live |
 | `POST /api/billing/change-plan` | user | → Stripe URL that *moves* a live subscription to another `plan`. 409 `managed_in_store` when the governing subscription is not Stripe's |
@@ -437,10 +589,14 @@ A refused action returns **402** with the numbers the client needs:
 
 ```json
 {"detail": "…", "code": "quota_exceeded", "resource": "trip_days",
- "plan": "free", "limit": 10, "used": 10, "needed": 30}
+ "plan": "free", "limit": 10, "used": 10, "needed": 30,
+ "subscribed": false, "account_id": 7}
 ```
 
-`resource` is `projects`, `storage`, `trip_days`, `videos` or `video_height`.
+`subscribed` and `account_id` are present when the check knows them.
+`account_id` is the account whose limit was measured, so the client can tell
+its own limit from the trip owner's ([What the user sees at a
+refusal](#what-the-user-sees-at-a-refusal)). `resource` is `projects`, `storage`, `trip_days`, `videos` or `video_height`.
 `needed` is what the refused action would have required — the client uses it to recommend the *cheapest* tier
 that would have allowed it, rather than always pushing the most expensive.
 

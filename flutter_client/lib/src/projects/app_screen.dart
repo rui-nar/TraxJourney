@@ -32,6 +32,7 @@ import 'projects_screen.dart' show leaveUnavailableTrip;
 import 'activity_panel.dart';
 import 'panel_resize.dart';
 import 'people_screen.dart';
+import 'photos_left_out_banner.dart';
 import 'map_panel.dart';
 import 'project_add_fab.dart';
 import 'project_file.dart';
@@ -1160,6 +1161,8 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
           // Always mounted: the banner decides from the encryption state
           // whether it shows.
           const EncryptionLockedBanner(),
+          // ── Photos an import left out (#716) ─────────────────────────────
+          PhotosLeftOutBanner(notifier: context.read<ProjectNotifier>()),
           // ── Degraded-route upgrade banner (issue #207) ───────────────────
           Selector<ProjectNotifier, bool>(
             selector: (_, n) => n.degradedRouteUpgradeAvailable,
