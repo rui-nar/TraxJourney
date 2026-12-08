@@ -252,6 +252,27 @@ void main() {
         expect(find.textContaining('Adding is paused'), findsOneWidget);
       });
 
+      testWidgets('start-up: key null, then its first value, is one read',
+          (tester) async {
+        final billing = _FakeBilling(over);
+        key.value = null;
+        await tester.pumpWidget(MaterialApp(
+          theme: lightTheme,
+          home: Scaffold(
+            body: ValueListenableBuilder<int?>(
+              valueListenable: key,
+              builder: (_, k, _) => TrialNoticeSlot(
+                  service: billing, onSeePlans: () {}, refreshKey: k),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        key.value = 3; // the list arrives
+        await tester.pumpAndSettle();
+        expect(billing.calls, 1);
+        expect(find.textContaining('Adding is paused'), findsOneWidget);
+      });
+
       testWidgets('keeps the old notice when the re-read fails',
           (tester) async {
         final billing = _FakeBilling(over);
