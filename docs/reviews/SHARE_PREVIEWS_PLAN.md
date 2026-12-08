@@ -210,3 +210,39 @@ integrated review read the delivered code against Decisions 7 and 7a.
 - Guard: Decision 7a names these writers as covered by the 60 s residual instead of claiming otherwise
 - Override: —
 - Outcome: guard added (plan: Decision 7a); the missing tile refresh is #735
+
+## Unit review U1 — 2026-12-08, reviewed at 22474788 (unit/712-u1)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+
+### U1R1-1 — Revoke evicted the share caches only after waiting for the tiles' lock
+- Trigger: an owner revokes a link while the tile pre-render for that token is running → the commit removes the token but every share route keeps serving it from the 60 s caches until the pre-render ends
+- Scores: trigger=plausible, impact=security, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (4d2852ad): share caches first, then tiles; a failing tile eviction cannot skip the share eviction
+
+### U1R1-2 — The name's ellipsis fit was quadratic in the length of an unbroken word, and trip names have no length limit
+- Trigger: a registered user names a trip with tens of thousands of unbroken characters, shares it and requests the image a few dozen times unsigned → each request spends minutes under the card's lock and the API's thread pool stalls for everyone
+- Scores: trigger=plausible, impact=security (availability; scored by the reviewer as wrong-visible), detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (4d2852ad): the name is cut to 200 characters before any measuring and the fitting cut is a bisection; tests with 200,000-character names
+
+### U1R1-3 — A route that crosses the 180th meridian is drawn as a streak across the card
+- Trigger: an owner shares a trip with a trans-Pacific leg → the card spans the whole longitude range and joins the two sides with a straight line
+- Scores: trigger=concrete, impact=cosmetic, detect=user-visible, later=cheap, fix=M/local, confidence=verified
+- Decision: Defer (D8)
+- Revisit when: issue #737
+- Guard: —
+- Override: —
+- Outcome: deferred (#737)
+
+## Unit review U1, round 2 — 2026-12-08, reviewed at 4d2852ad (the fix only)
+
+No findings.
