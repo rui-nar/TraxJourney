@@ -80,3 +80,17 @@ Triage approved by the orchestrator under the owner's delegation of
 ## Round 3 — 2026-12-08, reviewed at 6be48c5c (fixes only)
 
 No findings.
+
+## Unit review U1 — 2026-12-08, reviewed at 7d6f472e (unit/715-u1)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+
+### U1R1-1 — A week is frozen the moment it closes, so an export or payment still in flight is left out for good
+- Trigger: a user who signed up late on a Sunday requests a video in the last hour of their window and it is still running when the freeze job runs → the week is frozen without them in `exported`, not marked late
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: a week closes one day after its last window ends (`FUNNEL_GRACE_DAYS`), and `late` starts one day after closing so that the poster retention is still respected; tests for the grace day and for a job finishing after the window
+- Override: —
+- Outcome: pending (fix unit on unit/715-u1)

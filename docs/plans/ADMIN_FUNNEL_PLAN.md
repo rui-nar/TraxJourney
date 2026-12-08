@@ -73,8 +73,11 @@ overwritten, and a deleted account vanishes from its week.
      payment; none is offered today — delivery escalation, U1). A plan granted by an operator and the trial are
      not payments.
 
-4. **A cohort is closed when its last account's window has ended**: week end
-   + 21 days. Until then it is `pending`: its counts are shown, its rates
+4. **A cohort is closed one day after its last account's window has
+   ended**: week end + 21 days + 1 day (`FUNNEL_GRACE_DAYS`). The day lets
+   a poster or video requested at the very end of a window finish, and a
+   payment awaiting confirmation settle, before the week is frozen
+   (U1R1-1). Steps are still counted only inside each account's 21 days. Until then it is `pending`: its counts are shown, its rates
    are not. A closed cohort with no sign-ups has no rates either.
 
 5. **A closed cohort is frozen: its totals are stored once and served from
@@ -84,13 +87,13 @@ overwritten, and a deleted account vanishes from its week.
    sign-ups in it and no row yet. This is what keeps poster use, a
    subscription's first state and deleted accounts from changing a number
    after the fact. The rows hold totals per week and nothing about an
-   account. `late` is set when a week is frozen more than two days after it
-   closed — the first run after this ships, or after an outage: its poster
+   account. `late` is set when a week is frozen more than one day after it
+   closed (poster rows of its earliest accounts start to expire then) — the first run after this ships, or after an outage: its poster
    count may be low, accounts and trips deleted since are missing, and —
    for weeks before the `store_subscription` migration (`9be3e89ea3b6`),
    whose copied rows carry the time of their last event, not their first —
    paid starts may be low (R1-2). The report says so. A closed week with
-   sign-ups that is still unfrozen two days after closing is reported
+   sign-ups that is still unfrozen one day after closing is reported
    `late` too; a week with no sign-ups is never late (R2-1). The caveat
    about paid starts holds for any week whose sign-ups predate that
    migration, late or not; the admin guide says so (R2-2).
@@ -132,7 +135,7 @@ REVIEW.md defaults apply, with these additions:
   accounts are deleted. The row names no account and no exact date; it is
   treated as a total. Listed for the owner under O1.
 - The freeze job failing while the API runs is inside the envelope: the
-  week is computed on the fly and reported `late` after two days.
+  week is computed on the fly and reported `late` after one day.
 - The operator restores an old backup: weeks frozen after the backup are
   frozen again, marked `late`. Accepted.
 - Scale: one query per step over the accounts of the weeks asked for; tens
@@ -218,7 +221,10 @@ REVIEW.md defaults apply, with these additions:
   `pending` with `null` rates; a closed week has rates; a closed week with
   no sign-ups has `null` rates and is not frozen; after `freeze_closed`,
   deleting a counted poster row and a counted account changes nothing in
-  that week's numbers; a week frozen three days after closing is `late`;
+  that week's numbers; a week frozen three days after closing is `late`; a week is still
+  `pending` 21 days after its end and closed a day later; a video requested
+  in the last hour of a window and finished after the window, before the
+  freeze, counts;
   running `freeze_closed` twice inserts once; a non-admin gets 403;
   `weeks=0` and `weeks=53` are refused; migration upgrade → downgrade →
   upgrade. `pytest tests/test_admin_funnel.py tests/test_admin.py
