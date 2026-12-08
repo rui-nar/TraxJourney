@@ -388,6 +388,53 @@ void main() {
     expect(find.byIcon(Icons.open_in_new), findsOneWidget);
   });
 
+  testWidgets('a plan that a trial grants reads "Trial until <date>" (#718)',
+      (tester) async {
+    final future = DateTime.now().add(const Duration(days: 5));
+    final ends = future.millisecondsSinceEpoch / 1000;
+    const months = [
+      'January', 'February', 'March', 'April', 'May', 'June', 'July',
+      'August', 'September', 'October', 'November', 'December',
+    ];
+    final svc = _FakeAdminService()
+      ..searchResult = [
+        {
+          'id': 60, 'email': 'new@x.com', 'display_name': 'Newcomer',
+          'encryption_tier': 'none', 'is_admin': false,
+          'plan': 'tier_2', 'plan_name': 'Tier 2', 'is_comped': false,
+          'subscription_status': 'none', 'stripe_customer_url': null,
+          'trial_ends_at': ends,
+        },
+      ];
+    await _pump(tester, AdminScreen(service: svc));
+    await tester.enterText(find.byKey(const Key('admin-search-field')), 'new');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    final local = DateTime.fromMillisecondsSinceEpoch((ends * 1000).round());
+    expect(find.text('Tier 2 · Trial until ${local.day} ${months[local.month - 1]}'),
+        findsOneWidget);
+  });
+
+  testWidgets('a trial that has ended, or none, leaves the chip as it was',
+      (tester) async {
+    final svc = _FakeAdminService()
+      ..searchResult = [
+        {
+          'id': 61, 'email': 'old@x.com', 'display_name': 'Old',
+          'encryption_tier': 'none', 'is_admin': false,
+          'plan': 'tier_2', 'plan_name': 'Tier 2', 'is_comped': false,
+          'subscription_status': 'active', 'stripe_customer_url': null,
+          'trial_ends_at': 1.0,
+        },
+      ];
+    await _pump(tester, AdminScreen(service: svc));
+    await tester.enterText(find.byKey(const Key('admin-search-field')), 'old');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Trial until'), findsNothing);
+  });
+
   // Every tier is resettable (#630): the password is not in the E2EE key chain.
   testWidgets('reset is enabled at every encryption tier',
       (tester) async {

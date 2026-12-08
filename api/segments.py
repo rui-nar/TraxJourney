@@ -29,6 +29,7 @@ from api.project_access import (
 from api.project_shared import _refresh_share_tiles, _refresh_stats_background, _repo, queue_share_tiles_refresh, queue_stats_refresh, warm_meta_cache
 from src.models.value_bounds import Lat, Lon
 from src.billing.entitlements import ensure_trip_days_quota
+from src.billing.over_plan import ensure_can_add
 from src.jobs.queue import QUEUE_RESOLVE, enqueue
 from src.jobs.route_jobs import (
     RAIL_RESOLVER_STRATEGIES,
@@ -411,6 +412,8 @@ def create_segment(
         row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
         project_row_id = row.id
+        # The trip's owner over their plan: nothing is added to it (#718).
+        ensure_can_add(sess, owner_id, project_row_id)
 
     def _insert(project) -> None:
         # Plan limit on trip length (issue #121) — a segment dated outside the

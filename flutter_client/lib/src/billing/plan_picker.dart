@@ -164,7 +164,12 @@ class _PlanPickerState extends State<PlanPicker> {
               PlanChoices(
                 plans: plans,
                 status: status,
-                currentPlan: widget.currentPlan,
+                // The refusal names the plan in force; during a trial that is
+                // not what the account pays for, and a plan it does not pay
+                // for must stay buyable (#718).
+                currentPlan: status != null && status.trialGrantsPlan
+                    ? status.currentForPurchase
+                    : widget.currentPlan,
                 subscribed: widget.subscribed,
                 recommendedId: recommended?.id,
                 busyPlan: _busyPlan,

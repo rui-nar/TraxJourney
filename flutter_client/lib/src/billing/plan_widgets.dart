@@ -267,6 +267,13 @@ const _months = [
 
 String _dayAndMonth(DateTime d) => '${d.day} ${_months[d.month - 1]}';
 
+/// "21 December" for a unix-seconds instant, in the local calendar, as the
+/// pending-plan notice words its date.
+String dayAndMonthOf(double unixSeconds) => _dayAndMonth(
+    DateTime.fromMillisecondsSinceEpoch((unixSeconds * 1000).round(),
+            isUtc: true)
+        .toLocal());
+
 /// "Ends soon" / "Payment failed" / "Granted" — the one thing about a
 /// subscription that is not obvious from its plan name.
 class PlanStatusChip extends StatelessWidget {

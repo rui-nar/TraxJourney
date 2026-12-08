@@ -412,6 +412,9 @@ async def import_project(
         if taken and on_conflict == "replace":
             # The same trip, new content: no new trip, so no limit on the
             # number of trips. Its length is checked before the commit.
+            # Restoring a trip over itself is not adding (#718, Decision 6
+            # exemption), so ensure_can_add is not asked; the span check
+            # still stops the trip getting longer.
             try:
                 replaced = _repo.replace_project(
                     sess, user_info_id, name, project, data_dir=project_shared._DATA_DIR,
@@ -639,6 +642,8 @@ async def import_project_zip(
         taken = _repo.name_taken(sess, user_info_id, name)
         if taken and on_conflict is None:
             return _name_conflict(name)
+        # A replace is not refused for an account over its plan: restoring a
+        # trip over itself is not adding (#718, Decision 6 exemption).
         if not (taken and on_conflict == "replace"):
             ensure_project_quota(sess, user_info_id)
         elif ((trip := _repo.trip_to_replace(sess, user_info_id, name)) is not None
