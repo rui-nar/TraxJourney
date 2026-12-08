@@ -8,14 +8,19 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:traxjourney_client/src/billing/billing_service.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/facets/project_facet.dart';
+import 'package:traxjourney_client/src/projects/project_quota_mixin.dart';
 import 'package:traxjourney_client/src/projects/project_segment_crud_mixin.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
 /// Minimal concrete host so the mixin can be exercised in isolation. Only the
 /// geo-overlay methods are tested; `service` is never called.
-class _Host extends ChangeNotifier with ProjectSegmentCrudMixin {
+class _Host extends ChangeNotifier
+    with ProjectQuotaMixin, ProjectSegmentCrudMixin {
+  @override
+  QuotaError? quotaError;
   @override
   ProjectRef? projectRef = const ProjectRef(id: 'p', name: 'p', role: 'owner');
   @override
