@@ -39,6 +39,8 @@ _log = logging.getLogger(__name__)
 
 #: How long before the end the reminder goes out.
 REMINDER_BEFORE_S = 3 * 86400
+# A trial no longer than this window is inside it from its first minute, so it
+# gets no reminder: the e-mail would arrive at sign-up.
 #: An ended trial first seen later than this after its end gets no e-mail: a
 #: server that was down must not mail stale news.
 STALE_AFTER_S = 7 * 86400
@@ -98,6 +100,8 @@ def _ending_message(grant_id: int, now: float) -> EmailMessage | None:
         user = sess.get(UserInfo, grant.user_info_id)
         if user is None or not user.email or _pays_for_trial_plan(sess, grant, now):
             return None
+        if grant.ends_at - grant.starts_at <= REMINDER_BEFORE_S:
+            return None
         plan_name = plan_display_name(grant.plan)
         end_date = _written_date(grant.ends_at)
         text_body, html_body = render_trial_ending_email(
@@ -128,10 +132,9 @@ def _ended_message(grant_id: int, now: float) -> EmailMessage | None:
         # The trial is over at ``now``, so the plan in force is the one after it.
         current = plan_state(sess, grant.user_info_id, now).plan
         current_name = plan_display_name(current)
-        paused = [] if not quotas_enforced() else [
-            _reason_line(r, current_name)
-            for r in over_plan.reasons(sess, grant.user_info_id, plan=current, now=now)
-        ]
+        found = [] if not quotas_enforced() else over_plan.reasons(
+            sess, grant.user_info_id, plan=current, now=now)
+        paused = [_reason_line(r, current_name) for r in found]
         plan_name = plan_display_name(grant.plan)
         text_body, html_body = render_trial_ended_email(
             display_name=user.display_name or "",
@@ -139,6 +142,8 @@ def _ended_message(grant_id: int, now: float) -> EmailMessage | None:
             end_date=_written_date(grant.ends_at),
             current_plan_name=current_name,
             paused_reasons=paused,
+            # Trip length alone pauses adding to that trip, not the account.
+            trip_length_only=[r.resource for r in found] == ["trip_days"],
             plan_url=f"{_frontend_origin()}/settings/plan",
         )
         return EmailMessage(

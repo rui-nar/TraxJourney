@@ -242,14 +242,16 @@ class BillingMeOut(BaseModel):
     )
     over_plan: bool = Field(
         default=False,
-        description="True when `over_plan_reasons` is not empty: adding data "
-                    "is refused until the account is back inside its plan",
+        description="True when `over_plan_reasons` is not empty: the account "
+                    "holds more than its plan covers",
     )
     over_plan_reasons: list[str] = Field(
         default_factory=list,
         description='Limits of the plan in force the account holds more than, '
                     'in order, among "projects", "storage" and "trip_days" '
                     '(at least one owned trip is longer than the plan allows). '
+                    '"projects" and "storage" pause every add; "trip_days" '
+                    'pauses adding to the trips that are too long. '
                     'Empty while quotas are not enforced',
     )
     subscribed_plan: str = Field(
