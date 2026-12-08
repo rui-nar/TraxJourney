@@ -15,6 +15,7 @@ import '../api/client.dart';
 import '../core/project_ref.dart';
 import 'facets/project_facet.dart';
 import 'project_data_cache.dart';
+import 'project_quota_mixin.dart';
 import 'project_service.dart';
 
 /// A server geometry answer, as [ProjectSegmentCrudMixin.fetchServerGeo]
@@ -30,7 +31,7 @@ typedef ServerGeo = ({
   int servedFrom,
 });
 
-mixin ProjectSegmentCrudMixin on ChangeNotifier {
+mixin ProjectSegmentCrudMixin on ChangeNotifier, ProjectQuotaMixin {
   // ── Abstract: project state (satisfied by ProjectNotifier fields) ──────────
   ProjectRef? get projectRef;
   /// The content facet's writer — satisfied by ProjectNotifier's.
@@ -92,6 +93,9 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
 
   // ── Segment CRUD ───────────────────────────────────────────────────────────
 
+  /// Creates a segment. Returns its id, or `''` on failure — in which case the
+  /// placeholder is rolled back and [error] is set, or a plan refusal is
+  /// recorded instead (see [recordQuotaException]).
   Future<String> addSegment({
     required String segmentType,
     required String label,
@@ -175,13 +179,16 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
       removeSegmentFromGeo('__optimistic__');
       _segmentTombstones.remove('__optimistic__'); // not a real server segment
       if (await _resyncOnConflict(e, ref)) return '';
-      error = errorMessage(e);
+      if (!recordQuotaException(e)) error = errorMessage(e);
       notifyListeners();
       return '';
     }
   }
 
-  Future<void> updateSegment(
+  /// Updates a segment. Returns `true` on success, `false` on failure (the
+  /// edit rolled back, and [error] set or a plan refusal recorded), like
+  /// [addSegment].
+  Future<bool> updateSegment(
     String segId, {
     required String segmentType,
     required String label,
@@ -195,7 +202,7 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
     String? routeMode,
   }) async {
     final ref = projectRef;
-    if (ref == null) return;
+    if (ref == null) return false;
     String? prevRouteMode;
     double? prevStartLat, prevStartLon, prevEndLat, prevEndLon;
     Map<String, dynamic>? prevSegment;  // full snapshot for rollback on error
@@ -255,6 +262,7 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
             segId, segmentType, label, startLat, startLon, endLat, endLon));
       }
       notifyListeners();
+      return true;
     } on Exception catch (e) {
       // Roll back the optimistic edit so the UI doesn't drift from the server.
       if (prevSegment != null) {
@@ -267,9 +275,10 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier {
               item,
         ]);
       }
-      if (await _resyncOnConflict(e, ref)) return;
-      error = errorMessage(e);
+      if (await _resyncOnConflict(e, ref)) return false;
+      if (!recordQuotaException(e)) error = errorMessage(e);
       notifyListeners();
+      return false;
     }
   }
 

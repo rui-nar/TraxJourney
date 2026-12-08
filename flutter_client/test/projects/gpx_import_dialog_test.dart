@@ -18,6 +18,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:traxjourney_client/src/api/client.dart';
+import 'package:traxjourney_client/src/billing/plan_picker.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/gpx_import_dialog.dart';
 
@@ -993,7 +994,10 @@ void main() {
       expect(recorder.result!.skipped, 1);
     });
 
-    testWidgets('a 402 shows its detail and leaves the choice open',
+    // #716: a plan refusal is not something wrong with the file. It used to be
+    // listed among the file's errors; it now opens the upgrade sheet once, and
+    // the choice stays open behind it.
+    testWidgets('a 402 opens one sheet, not an error, and leaves the choice open',
         (tester) async {
       final recorder = _Recorder();
       await tester.pumpWidget(_harness(
@@ -1010,8 +1014,46 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('gpx_import_all')));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('longer than your plan'), findsOneWidget);
+      expect(find.byType(PlanPicker), findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byType(GpxImportDialog),
+              matching: find.textContaining('longer than your plan')),
+          findsNothing);
       expect(find.text('Which track?'), findsOneWidget);
+      expect(recorder.result, isNull);
+
+      Navigator.of(tester.element(find.byType(PlanPicker))).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(PlanPicker), findsNothing);
+      expect(find.textContaining('longer than your plan'), findsNothing);
+      expect(find.text('Which track?'), findsOneWidget);
+    });
+
+    testWidgets('a 402 on a single track opens one sheet and keeps the review',
+        (tester) async {
+      final recorder = _Recorder();
+      await tester.pumpWidget(_harness(
+        recorder,
+        client: recorder.client(
+            import: jsonEncode({
+              'detail': 'This would make the trip longer than your plan allows.',
+              'code': 'quota_exceeded',
+              'resource': 'trip_days',
+            }),
+            importStatus: 402),
+      ));
+      await _openAndPick(tester);
+      await tester.tap(find.byKey(const ValueKey('gpx_import_confirm')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PlanPicker), findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byType(GpxImportDialog),
+              matching: find.textContaining('longer than your plan')),
+          findsNothing);
+      expect(find.text('Import this track?'), findsOneWidget);
       expect(recorder.result, isNull);
     });
 

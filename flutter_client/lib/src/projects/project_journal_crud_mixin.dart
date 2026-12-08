@@ -59,7 +59,8 @@ mixin ProjectJournalCrudMixin on ChangeNotifier, ProjectQuotaMixin {
 
   /// Creates a journal entry. Returns `true` on success, `false` on failure
   /// (in which case the optimistic placeholder is rolled back and [error] is
-  /// set) — callers must check this before treating the save as done.
+  /// set, or a plan refusal is recorded instead — see [recordQuotaException])
+  /// — callers must check this before treating the save as done.
   Future<bool> createJournal({
     required String date,
     required String geoMode,
@@ -127,14 +128,15 @@ mixin ProjectJournalCrudMixin on ChangeNotifier, ProjectQuotaMixin {
               !(item['item_type'] == 'journal' &&
                 item['journal']?['id']?.toString() == tempId))
           .toList());
-      error = _journalErrorMessage(e);
+      if (!recordQuotaException(e)) error = _journalErrorMessage(e);
       notifyListeners();
       return false;
     }
   }
 
   /// Updates a journal entry. Returns `true` on success, `false` on failure
-  /// (in which case [error] is set), like [createJournal].
+  /// (in which case [error] is set or a plan refusal recorded), like
+  /// [createJournal].
   Future<bool> updateJournal(
     String journalId, {
     required String date,
@@ -198,7 +200,7 @@ mixin ProjectJournalCrudMixin on ChangeNotifier, ProjectQuotaMixin {
       await reloadDetailsOnly(ref);
       return true;
     } on Exception catch (e) {
-      error = _journalErrorMessage(e);
+      if (!recordQuotaException(e)) error = _journalErrorMessage(e);
       notifyListeners();
       return false;
     }

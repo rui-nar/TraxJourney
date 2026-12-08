@@ -10,6 +10,7 @@ import '../core/brand.dart';
 import '../core/design_tokens.dart'
     show LineStyleKind, kMonoFontFamily, resolveTypeStyle, lineStyleName;
 import 'project_notifier.dart';
+import 'save_refusal.dart';
 import 'travel_companions_section.dart';
 import 'trip_end_days.dart';
 
@@ -439,10 +440,31 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       if (name.isNotEmpty) updatedCounters.add({'name': name, 'start': start});
     }
 
-    n.setTripDates(
+    // Awaited, and before the rest: a refused date edit (#716) puts back the
+    // dates the server holds, and the screen stays on them, saving nothing
+    // else — like a refused rename above.
+    final datesSaved = await n.setTripDates(
       _tripStart == null ? null : _toIso(_tripStart!),
       tripEndStr,
     );
+    if (!datesSaved) {
+      if (!mounted) return;
+      final message =
+          await saveFailureMessage(context, n, 'Could not save the trip dates.');
+      if (!mounted) return;
+      final ts = n.itemsFacet.tripStart;
+      final te = n.itemsFacet.tripEnd;
+      setState(() {
+        _saving = false;
+        _tripStart = ts == null ? null : DateTime.tryParse(ts);
+        _tripEnd = te == null ? null : DateTime.tryParse(te);
+      });
+      if (message != null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
+      return;
+    }
     // Only what changed goes to the server: the days whose content differs
     // from what the screen opened with, the pruned days, and the options and
     // counters when they moved.

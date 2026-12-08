@@ -15,6 +15,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../billing/upgrade_sheet.dart';
 import '../core/design_tokens.dart';
 import '../projects/project_notifier.dart';
 import 'immich_source.dart';
@@ -405,8 +406,12 @@ class _PhotoUpgradeDialogState extends State<_PhotoUpgradeDialog> {
       row.picked!.bytes,
       row.picked!.filename,
     );
+    // A replace refused on a plan limit was recorded by the notifier (#716):
+    // taken here, once, so it opens one sheet now and none later.
+    final quota = newUuid == null ? widget.notifier.takeQuotaError() : null;
     if (!mounted) return;
     setState(() => row.status = newUuid != null ? _RowStatus.applied : _RowStatus.failed);
+    await maybeShowUpgradeSheet(context, quota);
   }
 
   @override
