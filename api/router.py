@@ -78,6 +78,7 @@ from alembic.config import Config as AlembicConfig
 from models.db import checkpoint_wal, engine
 from models.project_db import _check_schema_contract
 from src.admin.bootstrap import seed_admin
+from src.admin.funnel import freeze_job as freeze_funnel_weeks
 from src.auth.credentials_crypto import credentials_keyring
 from src.backup.backup_service import backup_db
 from src.billing.trial_notices import sweep_trial_notices
@@ -239,6 +240,11 @@ async def lifespan(_app: FastAPI):
     # complete. Hourly, on a minute no other job uses.
     _scheduler.add_job(sweep_poster_jobs, "cron", minute=50,
                        id="poster_sweep", replace_existing=True)
+    # The admin funnel (#715): freeze every closed sign-up week into
+    # funnel_cohort, so its numbers stop moving. Hourly, on a minute no other
+    # job uses.
+    _scheduler.add_job(freeze_funnel_weeks, "cron", minute=45,
+                       id="funnel_freeze", replace_existing=True)
     # Immich photo-upgrade scans (issue #33, D8/D9): fail scans and stop
     # applies whose job died unseen or never started, and delete scans after
     # 30 days. Hourly, on a minute no other job uses.
