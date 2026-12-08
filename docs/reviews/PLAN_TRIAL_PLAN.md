@@ -176,6 +176,55 @@ from the REVIEW.md §5 table, with no triager run.
 - Override: —
 - Outcome: —
 
+## Integrated review, round 1 — 2026-12-08, reviewed at bae95d6d (diff against origin/main)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07; decided straight from the REVIEW.md §5 table, with no triager
+run.
+
+Envelope questions, answered by the orchestrator:
+
+- *Trials of three days or less send the reminder at sign-up.* A short trial
+  is a supported setting (LAUNCH_QA uses one): such a trial now gets no
+  reminder (fix unit F2).
+- *A plan drop while a multi-request client flow is running* (a Polarsteps
+  import, a photo re-sync across the trial's last instant): outside the
+  envelope, accepted like the storage equivalent.
+- *The replace-import exemption is not limited to restoring.* Accepted as an
+  honour rule under E2; written into Decision 6 and BILLING.md. Orchestrator
+  default, owner to confirm.
+- *A companion refused on an over-plan owner's trip gets the owner's wording
+  and a purchase offer that would not lift the refusal.* Same deferral as
+  R3-1, to #716; to be settled before `BILLING_ENFORCE_QUOTAS` is on in
+  production.
+
+### I1-1 — The trips-screen notice is read once and never refreshed
+- Trigger: an ex-trial user over plan deletes trips on the trips screen, or buys a plan and comes back → the notice still says adding is paused
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (e9f9bd2f, unit F1)
+
+### I1-2 — A trip-length-only reason is announced as an account-wide pause, but only the long trip is paused
+- Trigger: a user with one too-long trip and room on trips and storage → the app and the "ended" e-mail say adding is paused for the account while adding to other trips works
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (e9f9bd2f client, 344662d0 e-mail and field descriptions; units F1, F2)
+
+### I1-3 — BILLING.md lists new-trip imports under the over-plan check, but the code exempts them and trip creation
+- Trigger: the owner or an operator reads BILLING.md → concludes an account over on storage cannot create or import a trip; the server accepts it
+- Scores: trigger=concrete, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (344662d0 BILLING.md; plan Decision 6). `legal/terms.html` stays stricter than the code ("you cannot add … imports"): harmless to the user, left for the owner's review of the draft wording (O5)
+
 ## Delivery
 
 Split not shown to the owner before dispatch: silent run (owner's instruction of 2026-12-07).
@@ -184,8 +233,15 @@ Split not shown to the owner before dispatch: silent run (owner's instruction of
 |---|---|---|---|---|---|---|---|
 | U1 | Grants and the plan in force | Opus | S4 | 1 | no | yes | U1R1-1, U1R1-2 (both rejected) |
 | U2 | Start the trial at sign-up | Opus | S5 | 1 (+ guard commit) | no | yes | U2R1-1 (guard), U2R1-2 (rejected) |
-| U3 | An over-plan account cannot add data | Opus | S5 | | | | |
+| U3 | An over-plan account cannot add data | Opus | S5 | 2 | escalated twice to the orchestrator (existing tests encoding the old rule; restore exemption) | yes | I1-2, I1-3 |
 | U4 | `/me` and the admin view report the trial | Opus | S4 | 1 | no | yes | — |
 | U5 | Trial e-mails | Opus | S5 | 1 | no | yes | — |
-| U6 | Client: show the trial and the pause | Sonnet | — | | | | |
-| U7 | Documentation and terms | Sonnet | — | | | | |
+| U6 | Client: show the trial and the pause | Sonnet | — | 1 (+ formatting commit) | no | yes; `plan_picker.dart` accepted as a scope extension | I1-1, I1-2 |
+| U7 | Documentation and terms | Sonnet | — | 1 | no | no: one overstatement, fixed in F2 | I1-3 |
+| F1 | Fix: notice refresh, trip-scoped wording (client) | Sonnet | — | 1 | no | yes | — |
+| F2 | Fix: e-mail wording, short trials, BILLING.md | Sonnet | — | 1 | no | yes | — |
+
+Checks on the integrated branch (bae95d6d, before the fix units): full Python
+suite 9133 passed, 39 skipped; `flutter analyze` clean; `flutter test` 3301
+passed. Single Alembic head `c8e1a4d7f2b6`. U5's and U2's unit-level models
+were Opus as routed; no model escalation was needed.

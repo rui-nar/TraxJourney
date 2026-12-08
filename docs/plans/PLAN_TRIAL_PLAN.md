@@ -121,10 +121,15 @@ paths.
    replace mode onto an existing trip — the JSON trip import and the ZIP
    import — is exempt from this check. It stays under the checks that were
    already there (storage for the incoming bytes; the trip-length check that
-   stops a replacement making the trip longer). An import that creates a new
-   trip is refused like any other add. Without the exemption an over-plan
-   account could not restore a trip from its own backup. **(orchestrator
-   default, owner to confirm)**
+   stops a replacement making the trip longer). It is an honour rule: a
+   replace is not checked for adding nothing. Without the exemption an
+   over-plan account could not restore a trip from its own backup.
+   Creating a trip — the plain create and an import as a new trip — is
+   governed, as before, by the trip-count check (and a ZIP's incoming bytes
+   by the storage check), not by this check: an account over on storage only
+   can still create an empty trip or import a photo-less trip file; adding
+   into it is then refused (I1-3). **(orchestrator defaults, owner to
+   confirm)**
 
 7. **What the API says.** `GET /api/billing/me` gains, additively:
    - `trial`: `null`, or `{plan, plan_name, ends_at}` while a trial grant is
