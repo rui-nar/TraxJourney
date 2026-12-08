@@ -3010,10 +3010,16 @@ class ProjectNotifier extends ChangeNotifier
   /// Saves trip_start and trip_end in a single PUT. No-ops if neither changed.
   /// Optimistic update is applied immediately; no reload needed since the
   /// server only writes these two fields and returns them unchanged.
-  Future<void> setTripDates(String? startStr, String? endStr) async {
+  ///
+  /// Returns `false` on failure, with the dates the server still holds put
+  /// back on screen (#716) and [error] set — or, for a plan refusal, the
+  /// refusal recorded instead, for the caller to open the sheet.
+  Future<bool> setTripDates(String? startStr, String? endStr) async {
     final ref = this.ref;
-    if (ref == null) return;
-    if (itemsFacet.tripStart == startStr && itemsFacet.tripEnd == endStr) return;
+    if (ref == null) return false;
+    final prevStart = itemsFacet.tripStart;
+    final prevEnd = itemsFacet.tripEnd;
+    if (prevStart == startStr && prevEnd == endStr) return true;
     itemsFacetWriter.setTripDates(startStr, endStr);
     notifyListeners();
     try {
@@ -3021,9 +3027,14 @@ class ProjectNotifier extends ChangeNotifier
         ref.path(),
         {'trip_start': startStr, 'trip_end': endStr},
       );
+      return true;
     } on Exception catch (e) {
-      error = _msg(e);
+      // Only onto the trip they were taken from: another one opened meanwhile
+      // has its own dates.
+      if (this.ref == ref) itemsFacetWriter.setTripDates(prevStart, prevEnd);
+      if (!recordQuotaException(e)) error = _msg(e);
       notifyListeners();
+      return false;
     }
   }
 

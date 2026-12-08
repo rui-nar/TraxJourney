@@ -65,7 +65,8 @@ mixin ProjectMemoryCrudMixin on ChangeNotifier, ProjectQuotaMixin {
 
   /// Creates a memory. Returns `true` on success, `false` on failure (in
   /// which case the optimistic placeholder is rolled back and [error] is
-  /// set) — callers must check this before treating the save as done.
+  /// set, or a plan refusal is recorded instead — see [recordQuotaException])
+  /// — callers must check this before treating the save as done.
   Future<bool> createMemory({
     required String date,
     required String geoMode,
@@ -135,14 +136,15 @@ mixin ProjectMemoryCrudMixin on ChangeNotifier, ProjectQuotaMixin {
               !(item['item_type'] == 'memory' &&
                 item['memory']?['id']?.toString() == tempId))
           .toList());
-      error = _memoryErrorMessage(e);
+      if (!recordQuotaException(e)) error = _memoryErrorMessage(e);
       notifyListeners();
       return false;
     }
   }
 
   /// Updates a memory. Returns `true` on success, `false` on failure (in
-  /// which case [error] is set), like [createMemory].
+  /// which case [error] is set or a plan refusal recorded), like
+  /// [createMemory].
   Future<bool> updateMemory(
     String memoryId, {
     required String date,
@@ -213,7 +215,7 @@ mixin ProjectMemoryCrudMixin on ChangeNotifier, ProjectQuotaMixin {
       // No reload needed — optimistic update already applied above.
       return true;
     } on Exception catch (e) {
-      error = _memoryErrorMessage(e);
+      if (!recordQuotaException(e)) error = _memoryErrorMessage(e);
       notifyListeners();
       return false;
     }

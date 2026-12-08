@@ -1,7 +1,12 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:traxjourney_client/src/api/client.dart';
+import 'package:traxjourney_client/src/billing/plan_picker.dart';
 import 'package:traxjourney_client/src/core/design_tokens.dart';
 import 'package:traxjourney_client/src/core/theme.dart';
 import 'package:traxjourney_client/src/photos/immich_source.dart';
@@ -21,6 +26,10 @@ class _FakeNotifier extends ProjectNotifier {
   final List<Map<String, String>> replaceCalls = [];
   String? nextUuid = 'new-uuid';
 
+  /// A 402 body the next replace is refused with, as the real upload records
+  /// it (#716).
+  String? refuseWith;
+
   @override
   Future<String?> replaceMemoryPhoto(
     String memoryId,
@@ -33,6 +42,11 @@ class _FakeNotifier extends ProjectNotifier {
       'oldUuid': oldPhotoUuid,
       'filename': filename,
     });
+    final refusal = refuseWith;
+    if (refusal != null) {
+      recordQuotaRefusal(402, refusal);
+      return null;
+    }
     return nextUuid;
   }
 }
@@ -274,6 +288,51 @@ void main() {
       find.descendant(of: _row('thumb-high-uuid'), matching: find.byIcon(Icons.check_circle)),
       findsOneWidget,
     );
+  });
+
+  testWidgets('a replace refused on a plan limit opens one sheet', (tester) async {
+    // The sheet loads the catalogue through the global api: answer 404 so it
+    // opens on "Plans are unavailable" without a network.
+    final savedApi = api;
+    api = ApiClient(
+        baseUrl: '',
+        httpClient: MockClient((_) async => http.Response('{}', 404)));
+    addTearDown(() => api = savedApi);
+
+    final notifier = await _openDialog(
+      tester,
+      pickSinglePhoto: () async => PickedPhoto(
+        bytes: Uint8List.fromList([1]),
+        filename: 'clear.jpg',
+        candidate: PhotoCandidate(capturedAt: _day, pHash: _clearJpgHash),
+      ),
+    );
+    notifier.refuseWith = jsonEncode({
+      'detail': "This upload would exceed your plan's storage.",
+      'code': 'quota_exceeded',
+      'resource': 'storage',
+      'plan': 'free',
+      'limit': 100,
+      'used': 100,
+      'needed': 150,
+    });
+
+    await _selectPictureFor(tester, 'thumb-high-uuid');
+    await tester.tap(find.descendant(
+      of: _row('thumb-high-uuid'),
+      matching: find.widgetWithText(ElevatedButton, 'Confirm'),
+    ));
+    await _settle(tester);
+
+    expect(notifier.replaceCalls, hasLength(1));
+    expect(find.byType(PlanPicker), findsOneWidget);
+    // Taken, so nothing is left for a later dialog to reopen.
+    expect(notifier.quotaError, isNull);
+
+    Navigator.of(tester.element(find.byType(PlanPicker))).pop();
+    await _settle(tester);
+    expect(find.byType(PlanPicker), findsNothing);
+    expect(find.text('Upgrade photos'), findsOneWidget);
   });
 
   testWidgets('cancelling the picker leaves the row untouched', (tester) async {

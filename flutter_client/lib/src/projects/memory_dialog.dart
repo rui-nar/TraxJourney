@@ -6,6 +6,7 @@ import '../billing/upgrade_sheet.dart';
 import '../core/picked_file_bytes.dart';
 import 'location_picker_dialog.dart';
 import 'project_notifier.dart';
+import 'save_refusal.dart';
 import '../crypto/encrypted_display.dart';
 import '../crypto/encryption.dart';
 import '../crypto/encryption_locked_banner.dart' show EncryptionBlockedNote;
@@ -220,8 +221,7 @@ class _MemoryDialogState extends State<MemoryDialog> {
           keepStoredDescription: _descEnvelope != null,
         );
         if (!ok) {
-          setState(() =>
-              _saveError = widget.notifier.error ?? 'Failed to save memory');
+          await _showSaveFailure();
           return;
         }
 
@@ -250,8 +250,7 @@ class _MemoryDialogState extends State<MemoryDialog> {
           insertAfterIndex: widget.insertAfterIndex,
         );
         if (!ok) {
-          setState(() =>
-              _saveError = widget.notifier.error ?? 'Failed to save memory');
+          await _showSaveFailure();
           return;
         }
 
@@ -292,6 +291,16 @@ class _MemoryDialogState extends State<MemoryDialog> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  /// The memory itself was not saved: a plan refusal opens the sheet with no
+  /// banner, anything else shows the banner. Either way the dialog stays open
+  /// with its input (#716).
+  Future<void> _showSaveFailure() async {
+    if (!mounted) return;
+    final message = await saveFailureMessage(
+        context, widget.notifier, 'Failed to save memory');
+    if (mounted) setState(() => _saveError = message);
   }
 
   String _photoThumbUrl(String memoryId, String uuid) =>
