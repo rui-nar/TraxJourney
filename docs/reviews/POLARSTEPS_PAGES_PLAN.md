@@ -61,3 +61,26 @@ what it has configured.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: dimensions are read from the PNG; `Cache-Control: no-cache`)
+
+## Round 2 — 2026-12-08, reviewed at fb53e390 (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+Decided by the orchestrator straight from the REVIEW.md table.
+
+### R2-1 — The guide would say an import stops at a limit; under #716 the trip-length limit does not stop it
+- Trigger: a Free visitor on an enforcing server imports a trip longer than the plan's days per trip → the run goes through every step, imports those inside the span and lists the rest, while the guide said it stops; "freeing space" does nothing for that refusal
+- Scores: trigger=concrete, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D6)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 6 and Current state give the two behaviours)
+
+### R2-2 — "A file that is not a PNG is treated as absent" was specified for the guide only
+- Trigger: the owner drops a JPEG named `polarsteps-connect.png` → the route serves it and it is listed as indexable while the guide shows no image; the acceptance line could be read either way
+- Scores: trigger=plausible, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: the behaviour is left as it is; the acceptance line was made unambiguous anyway (route and indexable list follow existence, the guide follows readability)

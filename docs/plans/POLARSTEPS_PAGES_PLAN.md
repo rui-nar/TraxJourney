@@ -40,9 +40,11 @@ can really do.
     videos and the recorded route are not imported;
   - on main at the time of writing an import that meets a limit does not
     stop: refused steps are listed as failed and photos past the storage
-    limit are dropped without a word. #716 (PR open) changes that: the
-    import stops, says so, shows what was left out and can be completed
-    later. **This plan is delivered on a main that contains #716** (R1-1);
+    limit are dropped without a word. #716 (PR open) changes that: a
+    storage or trip-count refusal stops the run and says so; steps whose
+    date falls outside the days the plan covers are skipped and listed
+    while the rest are imported; what was left out is shown and can be
+    completed later. **This plan is delivered on a main that contains #716** (R1-1);
     the guide describes that behaviour and U1 does not start before it.
   - the app's screens call a trip a "project": a trip is created from a
     name only (`projects_screen.dart:287-319`); its days come from what is
@@ -124,9 +126,10 @@ can really do.
    configured it gives the trial's plan and length and what stays possible
    afterwards; it gives the Free plan's trips, days per trip and storage,
    and says that a step whose date would make the trip, first day to last,
-   longer than the plan allows is refused, and that an import which reaches
-   a limit stops, says so and can be completed after upgrading or freeing
-   space (#716). The whole limits text is shown only when
+   longer than the plan allows is skipped and listed while the other steps
+   are imported; that an import which fills the storage (or meets the trip
+   count) stops and says so; and that either can be completed later — after
+   upgrading, or for storage also after freeing space (#716, R2-1). The whole limits text is shown only when
    `quotas_enforced()`; otherwise (billing off, or on without enforcement)
    the section says this server sets no limits on an import (R1-2).
 7. **Screenshots are optional files, not part of this change.** The guide
@@ -293,7 +296,9 @@ existing URL, and 404 on `/site-media/...`.
     a known size written to a temporary `assets/site` (monkeypatched
     directory), the route serves it with `no-cache`, the guide shows the
     `<img>` with alt and that PNG's own width and height, and the path is
-    indexable; a file that is not a PNG is treated as absent; without the
+    indexable; a file under a listed name that is not a readable PNG gets no
+    `<img>` in the guide (the route and the indexable list follow the
+    file's existence only, so no image is opened per request); without the
     file the guide has no `<img>`;
   - the home page links both pages.
   `tests/test_marketing_site.py` and `tests/test_home_page.py` pass. Full
