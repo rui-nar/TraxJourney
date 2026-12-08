@@ -111,9 +111,10 @@ class TestLimits:
         monkeypatch.setenv("FREE_MAX_PROJECTS", "7")
         assert limits_for(FREE).max_projects == 7
 
-    def test_as_dict_carries_all_three_limits(self):
+    def test_as_dict_carries_every_limit(self):
         keys = set(limits_for(TIER_2).as_dict())
-        assert keys == {"max_projects", "max_storage_bytes", "max_trip_days"}
+        assert keys == {"max_projects", "max_storage_bytes", "max_trip_days",
+                        "max_videos_per_month", "max_video_height"}
 
 
 class TestOverQuota:

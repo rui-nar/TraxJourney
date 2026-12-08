@@ -214,6 +214,8 @@ class Limits:
             "max_projects": self.max_projects,
             "max_storage_bytes": self.max_storage_bytes,
             "max_trip_days": self.max_trip_days,
+            "max_videos_per_month": self.max_videos_per_month,
+            "max_video_height": self.max_video_height,
         }
 
 

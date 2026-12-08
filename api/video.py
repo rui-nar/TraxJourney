@@ -78,6 +78,7 @@ from src.billing.entitlements import (
     ensure_video_quota,
     limits_for,
     plan_for,
+    plan_state,
     preview_slot_frees_at,
     previews_in_last_hour,
     quotas_enforced,
@@ -373,10 +374,12 @@ def _ensure_height(sess, requester: int, height: Optional[int]) -> None:
     """402 when *height* is above the requester's plan (D10)."""
     allowed = _max_height(sess, requester)
     if height is not None and height > allowed:
+        state = plan_state(sess, requester)
         raise QuotaExceeded(
             f"Your plan makes videos up to {allowed}p. Upgrade for {height}p.",
-            plan=plan_for(sess, requester), limit=allowed, used=allowed,
-            needed=height, resource="video_height")
+            plan=state.plan, limit=allowed, used=allowed,
+            needed=height, resource="video_height",
+            subscribed=state.subscribed, account_id=requester)
 
 
 def _quota(sess, requester: int) -> QuotaOut:

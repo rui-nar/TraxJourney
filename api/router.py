@@ -79,6 +79,7 @@ from models.project_db import _check_schema_contract
 from src.admin.bootstrap import seed_admin
 from src.auth.credentials_crypto import credentials_keyring
 from src.backup.backup_service import backup_db
+from src.billing.entitlements import quota_body
 from src.billing.trial_notices import sweep_trial_notices
 from src.billing.usage import reconcile_all_usage
 from src.utils.logging import configure_logging, env_level, get_logger, request_id_var
@@ -360,18 +361,7 @@ async def _quota_handler(_request, exc: QuotaExceeded):
     do this in principle — they need a bigger plan, and the client turns this
     into an upgrade prompt rather than an error toast.
     """
-    content = {
-        "detail": str(exc),
-        "code": "quota_exceeded",
-        "resource": exc.resource,
-        "plan": exc.plan,
-        "limit": exc.limit,
-        "used": exc.used,
-        "needed": exc.needed,
-        "request_id": request_id_var.get(),
-    }
-    if exc.subscribed is not None:
-        content["subscribed"] = exc.subscribed
+    content = {**quota_body(exc), "request_id": request_id_var.get()}
     return JSONResponse(status_code=402, content=content)
 
 
