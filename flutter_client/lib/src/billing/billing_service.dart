@@ -44,6 +44,31 @@ class PlanLimits {
   }
 }
 
+/// A trial that is running: the plan it grants and when it ends (#718).
+class TrialInfo {
+  final String plan;
+  final String planName;
+
+  /// Unix seconds.
+  final double endsAt;
+
+  const TrialInfo({required this.plan, this.planName = '', required this.endsAt});
+
+  static TrialInfo? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final plan = json['plan'] as String? ?? '';
+    if (plan.isEmpty) return null;
+    return TrialInfo(
+      plan: plan,
+      planName: json['plan_name'] as String? ?? '',
+      endsAt: (json['ends_at'] as num?)?.toDouble() ?? 0,
+    );
+  }
+
+  /// The name to show: the server's, else the id.
+  String get label => planName.isEmpty ? plan : planName;
+}
+
 class BillingStatus {
   final bool billingEnabled;
   final bool quotasEnforced;
@@ -103,6 +128,27 @@ class BillingStatus {
   /// rule it kept, [canManage], stands in.
   final bool portalAvailable;
 
+  /// The trial while it runs, else null (#718).
+  final TrialInfo? trial;
+
+  /// The plan in force comes from the trial, not from a subscription or an
+  /// admin's grant.
+  final bool trialGrantsPlan;
+
+  /// When a trial that is over ended, unix seconds; 0 when none.
+  final double trialEndedAt;
+
+  /// Adding data is paused: the account holds more than its plan covers.
+  final bool overPlan;
+
+  /// Why, among `projects`, `storage` and `trip_days`.
+  final List<String> overPlanReasons;
+
+  /// The plan a live subscription grants, `free` when none does. During a
+  /// trial it can be weaker than [plan]. An older server omits it: it then
+  /// reads as [plan], which is what it meant before trials existed.
+  final String subscribedPlan;
+
   const BillingStatus({
     required this.billingEnabled,
     required this.quotasEnforced,
@@ -126,7 +172,13 @@ class BillingStatus {
     this.purchaseChannels = const [],
     this.storeAccountToken = '',
     this.portalAvailable = false,
-  });
+    this.trial,
+    this.trialGrantsPlan = false,
+    this.trialEndedAt = 0,
+    this.overPlan = false,
+    this.overPlanReasons = const [],
+    String? subscribedPlan,
+  }) : subscribedPlan = subscribedPlan ?? plan;
 
   factory BillingStatus.fromJson(Map<String, dynamic> json) {
     final usage = (json['usage'] as Map?)?.cast<String, dynamic>() ?? const {};
@@ -167,10 +219,30 @@ class BillingStatus {
       portalAvailable: json.containsKey('portal_available')
           ? json['portal_available'] == true
           : status != 'none',
+      trial: TrialInfo.fromJson(json['trial']),
+      trialGrantsPlan: json['trial_grants_plan'] == true,
+      trialEndedAt: (json['trial_ended_at'] as num?)?.toDouble() ?? 0,
+      overPlan: json['over_plan'] == true,
+      overPlanReasons: (json['over_plan_reasons'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      subscribedPlan: json['subscribed_plan'] as String?,
     );
   }
 
-  bool get isPaid => plan != 'free';
+  /// The account pays for a plan. A plan that only the trial grants is not
+  /// paid for: nothing is charged and nothing renews (#718).
+  bool get isPaid => plan != 'free' && !(trialGrantsPlan && status == 'none');
+
+  /// The plan the plan page treats as the current subscription when offering
+  /// purchases. Only while a trial grants the plan is it [subscribedPlan]
+  /// (empty when the account pays for nothing: no card is current). In every
+  /// other case it stays [plan]: an admin-granted plan is still marked current
+  /// and not offered for sale, and a server that sends no trial changes
+  /// nothing.
+  String get currentForPurchase =>
+      trialGrantsPlan ? (subscribedPlan == 'free' ? '' : subscribedPlan) : plan;
 
   /// True once the user has a provider account, i.e. the portal can be opened.
   bool get canManage => status != 'none';
@@ -309,6 +381,11 @@ class QuotaError {
   /// for the upgrade to actually solve the problem.
   final int needed;
 
+  /// The refused account has a live subscription, in any store. Null when the
+  /// server did not say (an older server, or a refusal that is not about a
+  /// plan, like `video_height`): the caller then falls back to `plan != free`.
+  final bool? subscribed;
+
   const QuotaError({
     required this.resource,
     required this.plan,
@@ -316,6 +393,7 @@ class QuotaError {
     required this.limit,
     required this.used,
     this.needed = 0,
+    this.subscribed,
   });
 
   /// Parse a 402 quota response, or null if [e] is any other failure.
@@ -335,6 +413,7 @@ class QuotaError {
         used: (body['used'] as num?)?.toInt() ?? 0,
         needed: (body['needed'] as num?)?.toInt() ??
             (body['used'] as num?)?.toInt() ?? 0,
+        subscribed: body['subscribed'] as bool?,
       );
     } catch (_) {
       return null;

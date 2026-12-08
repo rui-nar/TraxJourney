@@ -111,6 +111,39 @@ def render_video_ready_email(
     return text_body, html_body
 
 
+def render_trial_ending_email(
+    *, display_name: str, plan_name: str, end_date: str, plan_url: str
+) -> tuple[str, str]:
+    """Render the "your trial ends in three days" e-mail (#718). Returns
+    (text, html). ``end_date`` is already written out, in UTC."""
+    ctx = {"display_name": display_name, "plan_name": plan_name,
+           "end_date": end_date, "plan_url": plan_url}
+    text_body = _env.get_template("trial_ending.txt.jinja2").render(ctx)
+    html_body = _env.get_template("trial_ending.html.jinja2").render(ctx)
+    return text_body, html_body
+
+
+def render_trial_ended_email(
+    *, display_name: str, plan_name: str, end_date: str,
+    current_plan_name: str, paused_reasons: list[str], plan_url: str,
+    trip_length_only: bool = False,
+) -> tuple[str, str]:
+    """Render the "your trial has ended" e-mail (#718). Returns (text, html).
+
+    ``paused_reasons`` are the lines saying why adding is paused; empty when
+    nothing is paused, and the message then does not mention a pause at all.
+    ``trip_length_only`` says the only reason is a trip that is too long, which
+    pauses adding to that trip rather than to the whole account.
+    """
+    ctx = {"display_name": display_name, "plan_name": plan_name,
+           "end_date": end_date, "current_plan_name": current_plan_name,
+           "paused_reasons": paused_reasons, "plan_url": plan_url,
+           "trip_length_only": trip_length_only}
+    text_body = _env.get_template("trial_ended.txt.jinja2").render(ctx)
+    html_body = _env.get_template("trial_ended.html.jinja2").render(ctx)
+    return text_body, html_body
+
+
 def render_video_failed_email(*, project_name: str) -> tuple[str, str]:
     """Render the "trip video failed" email. Returns (text, html).
 

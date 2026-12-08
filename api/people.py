@@ -48,6 +48,7 @@ from models.project_db import (
 )
 from src.api.polarsteps_client import format_step, format_trip
 from src.billing.entitlements import ensure_storage_quota
+from src.billing.over_plan import ensure_can_add
 from src.billing.usage import record_written, unlink_and_record
 from src.utils.photo_paths import photo_file, photo_files, photo_folder
 from src.utils.photo_store import InvalidPhoto, photo_media_type, prepare_photo, write_photo_files
@@ -237,6 +238,9 @@ def create_person(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         project_id = _get_project_id(sess, user_info_id, body.trip_id)
+        # The trip's owner over their plan adds no one (#718). Account level
+        # only: a person does not make the trip longer.
+        ensure_can_add(sess, sess.get(DBProject, project_id).user_info_id)
         row = DBPerson(project_id=project_id)
         _apply_person_fields(row, body)
         sess.add(row)
@@ -376,6 +380,7 @@ async def upload_avatar(
     with get_session() as sess:
         row = _get_owned_person(sess, person_id, user_info_id, min_role="editor")
         owner_dir = person_owner_dir_id(sess, row)
+        ensure_can_add(sess, int(owner_dir))
     raw = await file.read()
     if len(raw) > _MAX_AVATAR_UPLOAD_BYTES:
         raise HTTPException(
