@@ -68,8 +68,9 @@ overwritten, and a deleted account vanishes from its week.
      video (`kind = video`, `done` or `expired`) inside the window. Previews
      do not count.
    - `paid`: has at least one `StoreSubscription` row first seen inside the
-     window, not from a sandbox, whose status is not `none`, `incomplete` or
-     `incomplete_expired`. A plan granted by an operator and the trial are
+     window, not from a sandbox, whose status is not `none`, `incomplete`,
+     `incomplete_expired` or `trialing` (a store's own trial is not a
+     payment; none is offered today — delivery escalation, U1). A plan granted by an operator and the trial are
      not payments.
 
 4. **A cohort is closed when its last account's window has ended**: week end
@@ -207,7 +208,7 @@ REVIEW.md defaults apply, with these additions:
   each step counted, and not counted when it falls one second outside the
   account's window; a trip owned by someone else, a preview video, a failed
   poster, a failed video, a sandbox subscription, an `incomplete`
-  subscription, an operator-granted plan and the trial do not count; an
+  subscription, a `trialing` subscription, an operator-granted plan and the trial do not count; an
   `expired` video and a canceled subscription first seen inside the window
   do; an admin account and an account with `created_at` 0 are in no cohort, and
   no week of 1969 or 1970 is ever frozen; a trip created inside the window
