@@ -82,6 +82,7 @@ from src.backup.backup_service import backup_db
 from src.billing.entitlements import quota_body
 from src.billing.trial_notices import sweep_trial_notices
 from src.billing.usage import reconcile_all_usage
+from src.utils.photo_fetches import sweep as sweep_photo_fetches
 from src.utils.logging import configure_logging, env_level, get_logger, request_id_var
 from src.utils.metrics import (
     JOB_EVENT_MASK,
@@ -238,6 +239,11 @@ async def lifespan(_app: FastAPI):
     # 30 days. Hourly, on a minute no other job uses.
     _scheduler.add_job(sweep_photo_upgrade_scans, "cron", minute=25,
                        id="photo_upgrade_sweep", replace_existing=True)
+    # Background photo fetch records (#716): queued ones a dead process left
+    # behind, and left-out ones past their thirty days. Daily, at a time no
+    # other job uses.
+    _scheduler.add_job(sweep_photo_fetches, "cron", hour=3, minute=45,
+                       id="photo_fetch_sweep", replace_existing=True)
     # How old the installed local rail data is (issue #345): a gauge and a daily
     # WARNING while it is over 40 days or unreadable. Daily, an hour after the
     # monthly refresh (04:10), and once at start-up too, so the gauge exists

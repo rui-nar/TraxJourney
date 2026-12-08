@@ -36,7 +36,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from models.db import get_session
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import inspect
+from sqlalchemy import delete as sa_delete, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
@@ -57,12 +57,15 @@ from api.photo_write import PHOTO_CONFLICT_DETAIL, PhotoWriteConflict, mutate_ph
 from api.photo_replace import PhotoGone, replace_photo_bytes
 from api.project_shared import bust_project_payloads, project_cache_ref
 from api.translations import translate_text
-from models.project_db import DBMemory, DBMemoryComment, DBMemoryLike, DBMemoryTranslation, DBProject, DBProjectItem
+from models.project_db import (
+    DBMemory, DBMemoryComment, DBMemoryLike, DBMemoryTranslation, DBPhotoFetch, DBProject, DBProjectItem,
+)
 from models.user import UserInfo
 from src.models.value_bounds import Lat, Lon
 from src.billing.entitlements import ensure_storage_quota, ensure_trip_days_quota
 from src.billing.over_plan import ensure_can_add
 from src.billing.usage import unlink_and_record
+from src.utils import photo_fetches
 from src.utils.photo_paths import photo_file, photo_files, photo_folder
 from src.utils.photo_store import InvalidPhoto, PhotoTooLarge, photo_media_type, prepare_photo, save_photo_files
 from src.utils.safe_fetch import fetch_bytes
@@ -597,6 +600,10 @@ def delete_memory(
         # content that no longer exists (issue #173; foreign keys are off).
         bump_lock_version(sess, mem_row.project_id)
         cache_ref = project_cache_ref(sess, mem_row.project_id)
+        # Its background fetches' records (#716); a task still running finds
+        # its row gone and records nothing. Not before the bump, where the
+        # transaction starts writing: no write lock is taken any earlier.
+        sess.execute(sa_delete(DBPhotoFetch).where(DBPhotoFetch.memory_id == memory_id))
         sess.delete(mem_row)
         sess.commit()
         bust_project_payloads(cache_ref)
@@ -783,7 +790,37 @@ def _rerank_memory_photo(memory_id: int, content_hash: str, order: int,
 def _download_photo_from_url(
     memory_id: int, url: str, user_id: str, project_id: Optional[int] = None,
     order: Optional[int] = None, epoch: Optional[int] = None, rerank: bool = False,
+    fetch_id: Optional[int] = None,
 ) -> None:
+    """Fetch *url* and place it in the memory. With *fetch_id*, the
+    ``photo_fetch`` row the route wrote is finished on every exit with what
+    the download came to (#716, ``photo_fetches.finish``); an exception is a
+    failure."""
+    outcome = photo_fetches.FAILED
+    try:
+        outcome = _fetch_and_place_photo(memory_id, url, user_id, project_id, order, epoch, rerank)
+    finally:
+        if fetch_id is not None:
+            photo_fetches.finish(fetch_id, outcome)
+
+
+def _memory_has_photo(memory_id: int, content_hash: str) -> bool:
+    """Whether the memory lists a photo carrying *content_hash*."""
+    with get_session() as sess:
+        mem_row = sess.get(DBMemory, memory_id)
+        return mem_row is not None and has_hash(
+            load_state(mem_row.photo_order_json),
+            [p for p in json.loads(mem_row.photos_json or "[]") if p], content_hash,
+        )
+
+
+def _fetch_and_place_photo(
+    memory_id: int, url: str, user_id: str, project_id: Optional[int],
+    order: Optional[int], epoch: Optional[int], rerank: bool,
+):
+    """The download itself. Returns ``photo_fetches.STORED`` when the memory
+    holds the photo afterwards (placed, or already there), the storage
+    refusal that kept it out, or ``photo_fetches.FAILED``."""
     try:
         # The client picks this URL: fetch it only from a public address
         # (src/utils/safe_fetch), capped like a direct upload.
@@ -793,43 +830,47 @@ def _download_photo_from_url(
             "Photo download failed for memory: memory_id=%s project_id=%s user_id=%s url=%s",
             memory_id, project_id, user_id, url,
         )
-        return
+        return photo_fetches.FAILED
     # A memory never stores the same downloaded photo twice (issue #566): a
     # repeated import fetches it, finds its hash and stores nothing. This
     # check, outside the lock, only spares the quota check and the writes;
     # the one at placement is authoritative.
     content_hash = hashlib.sha256(content).hexdigest()
-    with get_session() as sess:
-        mem_row = sess.get(DBMemory, memory_id)
-        duplicate = mem_row is not None and has_hash(
-            load_state(mem_row.photo_order_json),
-            [p for p in json.loads(mem_row.photos_json or "[]") if p], content_hash,
-        )
+    duplicate = _memory_has_photo(memory_id, content_hash)
     if duplicate and rerank and order is not None:
         # A re-sync (issue #565) puts the photo the memory has at the
         # download's rank instead. Should it be gone by the time the lock is
         # held, the download is placed like any photo the memory lacks.
         try:
             if _rerank_memory_photo(memory_id, content_hash, order, epoch):
-                return
+                return photo_fetches.STORED
         except PhotoWriteConflict:
             _log.error("Photo re-sync for memory %s not applied: its photo list kept changing", memory_id)
-            return
+            return photo_fetches.FAILED
     elif duplicate:
         _log.info("Skipped photo download for memory %s: it already has this photo", memory_id)
-        return
+        return photo_fetches.STORED
     uuid_str = str(uuid_lib.uuid4())
     # Same quota rule as a direct upload, but this runs in a background task —
     # there is no request left to answer 402 on, so it just declines to store.
+    # The refusal is returned, and recorded by the caller (#716).
     try:
         _save_photo_files(user_id, memory_id, uuid_str, content)
-    except QuotaExceeded:
+    except QuotaExceeded as exc:
         _log.info("Skipped photo download for user %s: storage quota reached", user_id)
-        return
+        return exc
     try:
-        _write_memory_photo(memory_id, uuid_str, order, epoch, owner_dir=user_id, content_hash=content_hash)
+        placed = _write_memory_photo(memory_id, uuid_str, order, epoch, owner_dir=user_id,
+                                     content_hash=content_hash)
     except PhotoWriteConflict:
         _log.error("Photo download for memory %s not placed: its photo list kept changing", memory_id)
+        return photo_fetches.FAILED
+    # Not placed: the memory is gone, a re-import replaced its photos, or a
+    # concurrent download placed the same photo first — only that last one
+    # leaves the memory holding it.
+    if placed or _memory_has_photo(memory_id, content_hash):
+        return photo_fetches.STORED
+    return photo_fetches.FAILED
 
 
 class PhotoFromUrlIn(BaseModel):
@@ -893,19 +934,41 @@ async def queue_photo_from_url(
     background_tasks: BackgroundTasks,
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
-    """Enqueue a background download of a photo from a public URL."""
+    """Enqueue a background download of a photo from a public URL.
+
+    The fetch is recorded in ``photo_fetch`` (#716): ``queued`` until the
+    download ends, replacing whatever the URL had for this memory. A plan
+    refusal here is recorded as ``left_out`` before the 402 goes out.
+    """
     user_info_id = int(current_user["sub"])
+    refusal: Optional[QuotaExceeded] = None
     with get_session() as sess:
         mem_row = _get_owned_memory(sess, memory_id, user_info_id)
         owner_dir = _owner_dir_id(sess, mem_row)
         project_id = mem_row.project_id
-        ensure_can_add(sess, int(owner_dir), project_id)
-        # A re-import that clears the memory before this download lands bumps
-        # the epoch, and the download is then dropped (#237).
-        epoch = load_state(mem_row.photo_order_json)["epoch"]
+        try:
+            ensure_can_add(sess, int(owner_dir), project_id)
+        except QuotaExceeded as exc:
+            refusal = exc
+        else:
+            # A re-import that clears the memory before this download lands
+            # bumps the epoch, and the download is then dropped (#237).
+            epoch = load_state(mem_row.photo_order_json)["epoch"]
+    if refusal is not None:
+        # Its own committed transaction, after this session is closed, so the
+        # 402 undoes nothing.
+        try:
+            photo_fetches.record(project_id, memory_id, int(owner_dir), body.url,
+                                 photo_fetches.LEFT_OUT)
+        except Exception:  # noqa: BLE001 — the refusal still goes out
+            _log.exception("Photo fetch for memory %s: the refusal could not be recorded",
+                           memory_id)
+        raise refusal
+    fetch_id = photo_fetches.record(project_id, memory_id, int(owner_dir), body.url,
+                                    photo_fetches.QUEUED)
     background_tasks.add_task(
         _download_photo_from_url, memory_id, body.url, owner_dir, project_id, body.order, epoch,
-        body.rerank,
+        body.rerank, fetch_id,
     )
     return {"queued": True}
 
