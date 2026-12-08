@@ -84,3 +84,17 @@ Decided by the orchestrator straight from the REVIEW.md table.
 - Guard: —
 - Override: —
 - Outcome: the behaviour is left as it is; the acceptance line was made unambiguous anyway (route and indexable list follow existence, the guide follows readability)
+
+## Round 3 — 2026-12-08, reviewed at 1af3193a (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of 2026-12-07.
+Decided by the orchestrator straight from the REVIEW.md table.
+
+### R3-1 — Two reworded sentences said an import can stop at the trip count; no request the import makes is checked against it
+- Trigger: a Free visitor reads that an import can stop because of the number of trips → that never happens during an import; the count is met when the trip to import into is created
+- Scores: trigger=concrete, impact=cosmetic, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Current state and Decision 6). Round cap reached: this two-sentence fix is not re-reviewed on its own; the integrated review reads the guide's text against the code.

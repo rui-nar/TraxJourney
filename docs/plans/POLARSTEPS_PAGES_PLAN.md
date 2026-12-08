@@ -40,8 +40,7 @@ can really do.
     videos and the recorded route are not imported;
   - on main at the time of writing an import that meets a limit does not
     stop: refused steps are listed as failed and photos past the storage
-    limit are dropped without a word. #716 (PR open) changes that: a
-    storage or trip-count refusal stops the run and says so; steps whose
+    limit are dropped without a word. #716 (PR open) changes that: a storage refusal stops the run and says so; steps whose
     date falls outside the days the plan covers are skipped and listed
     while the rest are imported; what was left out is shown and can be
     completed later. **This plan is delivered on a main that contains #716** (R1-1);
@@ -127,8 +126,7 @@ can really do.
    afterwards; it gives the Free plan's trips, days per trip and storage,
    and says that a step whose date would make the trip, first day to last,
    longer than the plan allows is skipped and listed while the other steps
-   are imported; that an import which fills the storage (or meets the trip
-   count) stops and says so; and that either can be completed later — after
+   are imported; that an import which fills the storage stops and says so (the number of trips is met earlier, when the trip to import into is created, and the guide says so at that step); and that either can be completed later — after
    upgrading, or for storage also after freeing space (#716, R2-1). The whole limits text is shown only when
    `quotas_enforced()`; otherwise (billing off, or on without enforcement)
    the section says this server sets no limits on an import (R1-2).
