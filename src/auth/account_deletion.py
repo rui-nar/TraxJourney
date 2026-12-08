@@ -28,6 +28,7 @@ from models.project_db import (
     DBMemoryTranslation,
     DBPerson,
     DBPersonGroup,
+    DBPhotoFetch,
     DBPhotoUpgradeScan,
     DBProject,
     DBProjectInvite,
@@ -905,6 +906,12 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
         scan_owned = or_(scan_owned,
                          DBPhotoUpgradeScan.project_id.in_(project_ids))
     delete_photo_upgrade_scans(sess, scan_owned)
+    # Background photo fetch records (#716): those of this user's trips, and
+    # any measured against this user's storage.
+    fetch_owned = DBPhotoFetch.account_id == user_info_id
+    if project_ids:
+        fetch_owned = or_(fetch_owned, DBPhotoFetch.project_id.in_(project_ids))
+    _delete_all(DBPhotoFetch, fetch_owned)
 
     if project_ids:
         _delete_all(DBMemory, DBMemory.project_id.in_(project_ids))

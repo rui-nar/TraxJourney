@@ -271,7 +271,13 @@ def test_an_owner_over_the_trip_limit_is_refused_and_nothing_is_written(
     assert body["resource"] == "projects"
     assert (body["limit"], body["used"], body["needed"]) == (1, 2, 2)
     assert body["subscribed"] is False
-    assert _rows(env.engine) == rows
+    after = _rows(env.engine)
+    if name == "memory_photo_from_url":
+        # The one thing written: the refused fetch, recorded as left out (#716).
+        fetches = after.pop("photo_fetch")
+        rows.pop("photo_fetch")
+        assert len(fetches) == 1 and "'left_out'" in fetches[0]
+    assert after == rows
     assert _files(env.data) == files
     assert env.calls == []
 

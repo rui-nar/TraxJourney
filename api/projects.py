@@ -7,6 +7,7 @@ Routes:
     GET    /api/projects/{trip_id}/meta  — get project metadata (lightweight)
     GET    /api/projects/{trip_id}/elevation  — compact per-activity elevation profiles
     GET    /api/projects/{trip_id}/memory-photos — photo uuids per memory (poll-sized)
+    GET    /api/projects/{trip_id}/photo-fetches — background photo fetches running / left out
     GET    /api/projects/{trip_id}/content-days  — day keys holding content for any member
     GET    /api/projects/{trip_id}/stats    — get project statistics
     PUT    /api/projects/{trip_id}       — update project name or dates
@@ -32,6 +33,7 @@ from datetime import datetime
 from typing import Annotated, Any, Dict, List, Optional
 
 from models.db import get_session
+from sqlalchemy import delete as sa_delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
@@ -65,6 +67,7 @@ from models.project_db import (
     DBEncounter,
     DBJournalEntry,
     DBMemory,
+    DBPhotoFetch,
     DBProject,
     DBProjectItem,
     DBProjectMember,
@@ -92,6 +95,7 @@ from src.project.repo_core import (
 from src.project.repo_retry import DEFAULT_ATTEMPTS, _backoff
 from src.project.repo_transfer import _is_name_clash
 from src.project.project_repo import _compute_stats
+from src.utils import photo_fetches
 from src.utils.logging import get_logger
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -411,6 +415,28 @@ def get_project_memory_photos(
             for mem_id, photos_json in rows
         }
     }
+
+
+@router.get("/{trip_id}/photo-fetches", summary="Background photo fetches: running and left out")
+def get_project_photo_fetches(
+    trip_id: str,
+    response: Response,
+    current_user: Annotated[dict, Depends(get_current_user)],
+):
+    """Where the trip's background photo fetches stand (#716, Decision 4).
+
+    ``{"pending": n, "left_out": n, "memories": {memory_id: {"pending": n,
+    "left_out": n}}}``, and with ``left_out`` > 0 a ``quota`` object shaped
+    like a 402 body, absent once the owner's account has room for what was
+    left out (``src/utils/photo_fetches.summary``). Any member may read it.
+    Not cached: it is polled while the fetches run.
+    """
+    user_info_id = int(current_user["sub"])
+    with get_session() as sess:
+        row = resolve_trip(sess, user_info_id, trip_id)
+        body = photo_fetches.summary(sess, row.id)
+    response.headers["Cache-Control"] = "no-store"
+    return body
 
 
 def _day_key(raw: Optional[str]) -> str:
@@ -1158,6 +1184,8 @@ def delete_project(
         renamed_ids = []
         if found:
             renamed_ids = _repo.delete_unreferenced_activities(sess, held)
+            # Its background photo fetches' records (#716).
+            sess.execute(sa_delete(DBPhotoFetch).where(DBPhotoFetch.project_id == project_id))
             sess.commit()
     bust_project_cache(project_id)
     if found:
