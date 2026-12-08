@@ -41,6 +41,7 @@ from src.api.strava_client import StravaAPI
 from src.auth.oauth import OAuth2Session
 from src.auth.strava_deauth import deauthorize_strava
 from src.billing.entitlements import ensure_trip_days_quota
+from src.billing.over_plan import ensure_can_add
 from src.config.settings import Config
 from src.filters.filter_engine import FilterCriteria, FilterEngine
 from src.models.activity import Activity, parse_activities_or_log, strip_heartrate
@@ -788,6 +789,8 @@ def strava_sync(
     with get_session() as sess:
         row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
         owner_id = row.user_info_id
+        # The trip's owner over their plan: nothing is fetched or added (#718).
+        ensure_can_add(sess, owner_id, row.id)
 
         token_row = sess.exec(
             select(StravaToken).where(StravaToken.user_info_id == user_info_id)

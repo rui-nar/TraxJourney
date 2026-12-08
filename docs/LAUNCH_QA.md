@@ -51,6 +51,10 @@ Trip ZIP import and the GPX share sheet on web and Android are checked separatel
 | B6 | Restore purchases | n/a | n/a | | |
 | B7 | A web subscriber opening the mobile app sees their plan and is not offered a second purchase | n/a | n/a | | |
 | B8 | Free-plan limits show and are enforced | | | | |
+| B9 | Sign up with a new account (billing on, trial on): the trips screen and the plan page show the trial and its end date ("is included until ... Nothing is charged when it ends"), and several long trips import | | | | |
+| B10 | Buy a plan during the trial (Stripe on web, Play on Android, App Store on iOS): every paid plan has its buy button, the bought plan becomes the current card, and a plan weaker than the trial's changes nothing until the trial ends | | | | |
+| B11 | Trial end with more than one trip: shorten the trial on val (set `ends_at` of the account's `plan_grant` row in the past, or sign up with `TRIAL_DAYS=1`), with `BILLING_ENFORCE_QUOTAS` on. The account is on Free, every trip stays viewable, shareable and exportable, adding is refused with a message that names the reason, and deleting down to the Free limits, or buying a plan, lifts it | | | | |
+| B12 | The trial e-mails arrive (three days before the end, and at the end), say nothing is charged, and the "ended" one says adding is paused only when it is | | n/a | n/a | n/a |
 
 ## End-to-end encryption
 

@@ -37,6 +37,8 @@ from src.auth.email_verification import (
     issue_token,
     send_verification_email,
 )
+from src.billing import grants
+from src.billing.entitlements import billing_enabled
 from src.email.address import is_valid_email, normalize_email
 from src.utils.rate_limit import consume_rate_limit
 
@@ -243,6 +245,21 @@ def _token_response(
     )
 
 
+def _start_trial(sess, user_info_id: int) -> None:
+    """Add a new account's trial grant to ``sess`` (#718), uncommitted.
+
+    Called only where an account has just been created, before that branch's
+    commit, so the grant lands with the profile. A failure must never fail the
+    sign-up: it is rolled back to a savepoint, logged, and the account starts
+    on Free; the caller's session stays usable for its own commit.
+    """
+    try:
+        with sess.begin_nested():
+            grants.start_trial(sess, user_info_id)
+    except Exception:
+        _log.exception("Trial grant failed for account=%s; it starts on Free", user_info_id)
+
+
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 @router.post("/token", response_model=TokenResponse, summary="Login with email + password")
@@ -275,6 +292,13 @@ def login(body: TokenRequest):
             sess.add(user_info)
             sess.commit()
             sess.refresh(user_info)
+            # Not a sign-up, so no trial (#718). But a registration that died
+            # between its two commits lands here too, and would silently start
+            # on Free: say so. The id only, never the address or username.
+            if billing_enabled() and grants.trial_config() is not None:
+                _log.warning(
+                    "Profile created at sign-in for account=%s, which had none; "
+                    "no trial was started", user_info.id)
         # Promote to admin if this account's email/username is in ADMIN_EMAILS.
         promote = _is_admin_email(user_info.email) or _is_admin_email(user.username)
         if promote and not user_info.is_admin:
@@ -323,6 +347,8 @@ def register(body: RegisterRequest, background_tasks: BackgroundTasks):
             is_admin=_is_admin_email(body.username),
         )
         sess.add(user_info)
+        sess.flush()
+        _start_trial(sess, user_info.id)
         sess.commit()
         sess.refresh(user_info)
         REGISTRATIONS.labels("password").inc()
@@ -396,6 +422,8 @@ def google_login(body: GoogleTokenRequest):
                 is_admin=_is_admin_email(email),
             )
             sess.add(user_info)
+            sess.flush()
+            _start_trial(sess, user_info.id)
             sess.commit()
             sess.refresh(user_info)
         elif _is_admin_email(user_info.email) and not user_info.is_admin:
@@ -498,6 +526,7 @@ def apple_login(body: AppleTokenRequest):
             )
             sess.add(user_info)
             sess.flush()
+            _start_trial(sess, user_info.id)
             token = AppleToken(user_info_id=user_info.id)
 
         # An account deleted after the lookup leaves the fresh token in no row

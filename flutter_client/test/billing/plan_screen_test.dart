@@ -333,6 +333,123 @@ void main() {
     });
   });
 
+  group('trial (#718)', () {
+    final endsAt = DateTime.utc(2030, 12, 21, 12).millisecondsSinceEpoch / 1000;
+    final trialOnly = <String, dynamic>{
+      ..._free,
+      'plan': 'tier_2',
+      'plan_name': 'Tier 2',
+      'status': 'none',
+      'trial': {'plan': 'tier_2', 'plan_name': 'Tier 2', 'ends_at': endsAt},
+      'trial_grants_plan': true,
+      'subscribed_plan': 'free',
+    };
+
+    testWidgets('says what is included and that nothing is charged',
+        (tester) async {
+      await _pump(tester, _FakeBilling(trialOnly));
+      expect(find.textContaining('Tier 2 is included until 21 December'),
+          findsOneWidget);
+      expect(find.textContaining('Nothing is charged when it ends.'),
+          findsOneWidget);
+      // The plan page is already the place "See plans" leads to.
+      expect(find.text('See plans'), findsNothing);
+    });
+
+    testWidgets('every paid plan can be bought and none is current',
+        (tester) async {
+      final billing = _FakeBilling(trialOnly, subscribedOnServer: false);
+      final opened = <String>[];
+      await _pump(tester, billing, opened: opened);
+      expect(find.text('Current plan'), findsNothing);
+      expect(find.text('Choose Tier 1'), findsOneWidget);
+      expect(find.text('Choose Tier 2'), findsOneWidget);
+      expect(find.text('Cancel subscription'), findsNothing);
+      await tester.tap(find.text('Choose Tier 2'));
+      await tester.pumpAndSettle();
+      expect(billing.checkouts, ['tier_2']);
+      expect(billing.changes, isEmpty);
+      expect(opened, ['https://pay.test/checkout/tier_2']);
+    });
+
+    testWidgets('a Tier 1 subscription is current and Tier 2 is a change',
+        (tester) async {
+      final billing = _FakeBilling({
+        ...trialOnly,
+        'status': 'active',
+        'subscribed_plan': 'tier_1',
+      });
+      final opened = <String>[];
+      await _pump(tester, billing, opened: opened);
+      expect(find.text('Current plan'), findsOneWidget);
+      expect(find.text('Choose Tier 1'), findsNothing,
+          reason: 'change-plan to the plan already held is refused (R1-1)');
+      await tester.tap(find.text('Choose Tier 2'));
+      await tester.pumpAndSettle();
+      expect(billing.changes, ['tier_2']);
+      expect(billing.checkouts, isEmpty);
+      expect(opened, ['https://pay.test/change/tier_2']);
+    });
+
+    testWidgets('an admin-granted plan with no trial stays current, not for sale',
+        (tester) async {
+      await _pump(
+          tester,
+          _FakeBilling({
+            ..._free,
+            'plan': 'tier_2',
+            'plan_name': 'Tier 2',
+            'admin_override': true,
+          }));
+      expect(find.text('Current plan'), findsOneWidget);
+      expect(find.text('Choose Tier 2'), findsNothing);
+      expect(find.textContaining('is included until'), findsNothing);
+    });
+
+    testWidgets('a server that sends none of it shows no notice',
+        (tester) async {
+      await _pump(tester, _FakeBilling(_free));
+      expect(find.textContaining('included until'), findsNothing);
+      expect(find.textContaining('Adding is paused'), findsNothing);
+    });
+
+    testWidgets('over the plan, says adding is paused and why',
+        (tester) async {
+      await _pump(
+          tester,
+          _FakeBilling({
+            ..._free,
+            'over_plan': true,
+            'over_plan_reasons': ['projects', 'trip_days'],
+            'trial_ended_at': 1700000000,
+          }));
+      expect(find.textContaining('Everything you have stays available.'),
+          findsOneWidget);
+      expect(find.textContaining('more trips than the plan includes'),
+          findsOneWidget);
+      expect(find.textContaining('a trip longer than the plan covers'),
+          findsOneWidget);
+      expect(find.textContaining('more photo storage'), findsNothing);
+    });
+
+    testWidgets('buying during the trial keeps re-reading until it shows',
+        (tester) async {
+      // The plan in force does not change when the trial's own plan is bought:
+      // the plan paid for does.
+      final billing = _FakeBilling(trialOnly, then: [
+        {...trialOnly, 'status': 'active', 'subscribed_plan': 'tier_2'},
+      ]);
+      await _pump(tester, billing, outcome: 'success');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      final settled = billing.statusCalls;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(billing.statusCalls, settled);
+      expect(find.text('Current plan'), findsOneWidget);
+    });
+  });
+
   group('layout', () {
     testWidgets('fits a phone without overflowing', (tester) async {
       await _pump(tester, _FakeBilling(_subscribed),

@@ -31,6 +31,7 @@ from api.project_access import (
 )
 from api.project_shared import bust_project_payloads, project_cache_ref
 from models.project_db import DBActivity, DBEncounter, DBPerson, DBPersonGroup, DBProject, DBProjectItem
+from src.billing.over_plan import ensure_can_add
 from src.models.value_bounds import Lat, Lon
 from src.project.project_repo import bump_lock_version
 
@@ -147,6 +148,8 @@ def create_encounter(
             _require_person_in_project(sess, body.person_id, project_id)
         else:
             _require_group_in_project(sess, body.group_id, project_id)
+        # The trip's owner over their plan: nothing is added to it (#718).
+        ensure_can_add(sess, proj_owner_id, project_id)
 
         lat, lon = body.lat, body.lon
         if body.geo_mode != "custom":

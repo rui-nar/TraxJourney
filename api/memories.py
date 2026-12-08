@@ -61,6 +61,7 @@ from models.project_db import DBMemory, DBMemoryComment, DBMemoryLike, DBMemoryT
 from models.user import UserInfo
 from src.models.value_bounds import Lat, Lon
 from src.billing.entitlements import ensure_storage_quota, ensure_trip_days_quota
+from src.billing.over_plan import ensure_can_add
 from src.billing.usage import unlink_and_record
 from src.utils.photo_paths import photo_file, photo_files, photo_folder
 from src.utils.photo_store import InvalidPhoto, PhotoTooLarge, photo_media_type, prepare_photo, save_photo_files
@@ -419,6 +420,9 @@ def create_memory(
             if adopt is not None:
                 return {"id": _adopt_and_refresh(sess, str(owner_id), adopt, body)}
 
+        # An account over its plan adds nothing (#718). Adopting an existing
+        # memory, above, adds nothing new, so it is not refused.
+        ensure_can_add(sess, owner_id, project_id)
         # Plan limit on trip length (issue #121) — a memory dated outside the
         # trip's current span stretches it.
         ensure_trip_days_quota(sess, project_id, owner_id, body.date)
@@ -855,6 +859,7 @@ async def upload_photo(
     with get_session() as sess:
         mem_row = _get_owned_memory(sess, memory_id, user_info_id)
         owner_dir = _owner_dir_id(sess, mem_row)
+        ensure_can_add(sess, int(owner_dir), mem_row.project_id)
     raw = await file.read()
     if len(raw) > _MAX_PHOTO_UPLOAD_BYTES:
         raise HTTPException(
@@ -894,6 +899,7 @@ async def queue_photo_from_url(
         mem_row = _get_owned_memory(sess, memory_id, user_info_id)
         owner_dir = _owner_dir_id(sess, mem_row)
         project_id = mem_row.project_id
+        ensure_can_add(sess, int(owner_dir), project_id)
         # A re-import that clears the memory before this download lands bumps
         # the epoch, and the download is then dropped (#237).
         epoch = load_state(mem_row.photo_order_json)["epoch"]
@@ -954,6 +960,9 @@ def resync_photos(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                 detail="This memory was not imported from a Polarsteps step.")
         owner_dir = _owner_dir_id(sess, mem_row)
+        # Both modes prepare for photos to be added: refused, with nothing
+        # hashed or deleted, while the account is over its plan (#718).
+        ensure_can_add(sess, int(owner_dir), mem_row.project_id)
         if replace:
             if body.photo_count == 0:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT,
