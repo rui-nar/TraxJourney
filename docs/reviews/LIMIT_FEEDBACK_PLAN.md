@@ -225,3 +225,37 @@ again as a plan; the delivery's unit and integrated reviews cover them.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: U2 Acceptance; `bytes` is taken from the caught refusal)
+
+## Unit review U2 — 2026-12-08, reviewed at 213ee00f (unit/716-u2)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-07. Decided by the orchestrator straight from the REVIEW.md table.
+
+Envelope questions, answered by the orchestrator:
+
+- *Should a photo a plan left out stop being reported once a retry of it
+  fails for another reason (download error, restart)?* No. The app said
+  "N photos left out" before the retry; it must not say nothing after it.
+- *Are Polarsteps photo URLs identical between two fetches of the steps
+  listing?* Not verifiable from the code. The row key ignores the URL's
+  query string and fragment, so a signature or expiry carried there does
+  not change it. A URL that changes in its path would leave a stale record
+  until it expires after thirty days; accepted.
+
+### U2R1-1 — Re-posting a left-out URL erases its record before the retry's outcome is known
+- Trigger: a user with photos left out taps "Complete the import", and one download fails for a non-plan reason or the API restarts while the tasks run → the row is deleted or goes stale; the banner disappears and the photo is still missing
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=M/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: a re-post of a left-out row is marked `retrying` and keeps its size; it is deleted only when the photo is stored or a duplicate; any other outcome, and a stale `retrying` row, read as left out again; tests for a failed and an interrupted retry
+- Override: —
+- Outcome: pending (fix unit on unit/716-u2)
+
+### U2R1-2 — The from-url route now writes to SQLite on the event loop
+- Trigger: a user runs a Polarsteps import while another writer holds SQLite's write lock → each POST waits for the lock on the event-loop thread and every other request stalls
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: an import is seen stalling other requests on validation or production, or the from-url route is next changed
+- Guard: —
+- Override: —
+- Outcome: deferred; listed for the owner in the delivery report (the fix is to move the write to the thread pool)
