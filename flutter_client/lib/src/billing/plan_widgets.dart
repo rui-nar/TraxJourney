@@ -267,6 +267,13 @@ const _months = [
 
 String _dayAndMonth(DateTime d) => '${d.day} ${_months[d.month - 1]}';
 
+/// "21 December" for a unix-seconds instant, in the local calendar, as the
+/// pending-plan notice words its date.
+String dayAndMonthOf(double unixSeconds) => _dayAndMonth(
+    DateTime.fromMillisecondsSinceEpoch((unixSeconds * 1000).round(),
+            isUtc: true)
+        .toLocal());
+
 /// "Ends soon" / "Payment failed" / "Granted" — the one thing about a
 /// subscription that is not obvious from its plan name.
 class PlanStatusChip extends StatelessWidget {
@@ -279,8 +286,7 @@ class PlanStatusChip extends StatelessWidget {
   /// A scheduled change outranks "Ends soon": both are cancellations at the
   /// provider, but "switching to Tier 1" is the true and less alarming one.
   static String? labelFor(BillingStatus status) {
-    if (status.adminOverride) return 'Granted';
-    if (status.pendingPlan.isNotEmpty) return 'Plan changing';
+    if (status.adminOverride) return 'Granted';    if (status.pendingPlan.isNotEmpty) return 'Plan changing';
     if (status.cancelAtPeriodEnd) return 'Ends soon';
     if (status.status == 'past_due') return 'Payment failed';
     return null;

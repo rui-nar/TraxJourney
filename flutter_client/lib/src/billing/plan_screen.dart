@@ -21,6 +21,7 @@ import '../core/design_tokens.dart';
 import 'billing_service.dart';
 import 'plan_widgets.dart';
 import 'purchase_sync.dart';
+import 'trial_notice.dart';
 
 /// What the withdrawal confirmation says (issue #441). [quote] is the
 /// server's estimate: the refund itself is measured the moment the
@@ -117,7 +118,7 @@ class _PlanScreenState extends State<PlanScreen> {
     if (widget.checkoutOutcome == 'success') {
       _status.then(
         (first) {
-          if (mounted) _awaitNewPlan(first.plan);
+          if (mounted) _awaitNewPlan(_planKey(first));
         },
         onError: (_) {},
       );
@@ -130,6 +131,10 @@ class _PlanScreenState extends State<PlanScreen> {
     _poll?.cancel();
     super.dispose();
   }
+
+  /// What a purchase changes. During a trial the plan in force can stay the
+  /// same when the account buys it, so the plan it pays for counts too.
+  static String _planKey(BillingStatus s) => '${s.plan}|${s.subscribedPlan}';
 
   /// Re-read until the purchase shows up, or until it clearly is not going to.
   ///
@@ -153,7 +158,8 @@ class _PlanScreenState extends State<PlanScreen> {
       final settled =
           await next.then<BillingStatus?>((s) => s, onError: (_) => null);
       if (!mounted) return timer.cancel();
-      if (attempts >= _maxPolls || (settled != null && settled.plan != before)) {
+      if (attempts >= _maxPolls ||
+          (settled != null && _planKey(settled) != before)) {
         timer.cancel();
       }
     });
@@ -350,6 +356,7 @@ class _PlanScreenState extends State<PlanScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        TrialNotice(status: status),
         DuplicateBanner(status: status),
         if (widget.checkoutOutcome == 'success')
           _Banner(
@@ -482,7 +489,7 @@ class _PlanScreenState extends State<PlanScreen> {
                   PlanChoices(
                     plans: plans,
                     status: status,
-                    currentPlan: status.plan,
+                    currentPlan: status.currentForPurchase,
                     subscribed: status.isLive,
                     platform: platform,
                     busyPlan: _busyPlan,

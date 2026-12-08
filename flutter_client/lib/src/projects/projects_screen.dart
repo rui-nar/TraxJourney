@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../auth/auth_notifier.dart';
 import '../auth/verify_email_banner.dart';
+import '../billing/trial_notice.dart';
 import '../billing/upgrade_sheet.dart';
 import '../core/brand.dart';
 import '../core/last_opened_project.dart';
@@ -236,6 +237,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
               children: [
                 // ── Unverified-email prompt (issue #110) ──────────────────
                 const VerifyEmailBanner(),
+                // ── Trial running, or adding paused (#718) ────────────────
+                const TrialNoticeSlot(),
                 // ── Unconfirmed recovery key (Decision 16) ────────────────
                 RecoveryKeyBanner(service: encryption),
                 // ── Invites addressed to me (issue #110) ──────────────────
