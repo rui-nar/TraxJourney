@@ -332,6 +332,42 @@ class TestResponseCorrelation:
             for r in caplog.records
         )
 
+    def test_uncaught_exception_carries_the_real_request_id_everywhere(
+        self, client, caplog
+    ):
+        """I1-1: the body's request_id equalling the header is not enough —
+        both were "-" once a BaseHTTPMiddleware was registered outside the
+        access-log one, which then ran in a child task and its contextvars
+        never reached ServerErrorMiddleware's handler. Pin a real id in the
+        body, the header and the log record (with its user id)."""
+        from src.utils.logging import _context_filter
+
+        def _boom():
+            raise RuntimeError("boom")
+
+        client.app.dependency_overrides[get_current_user] = _boom
+        no_raise_client = TestClient(client.app, raise_server_exceptions=False)
+        token = pyjwt.encode({"sub": "u-42"}, jwt_secret(), algorithm="HS256")
+        caplog.handler.addFilter(_context_filter)
+        try:
+            with caplog.at_level(logging.ERROR, logger="api.router"):
+                resp = no_raise_client.get(
+                    "/api/geo/places?q=paris",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+        finally:
+            caplog.handler.removeFilter(_context_filter)
+            client.app.dependency_overrides.clear()
+
+        assert resp.status_code == 500
+        req_id = resp.headers["X-Request-Id"]
+        assert len(req_id) == 8 and req_id != "-"
+        assert resp.json()["request_id"] == req_id
+        records = [r for r in caplog.records if "Unhandled exception" in r.message]
+        assert len(records) == 1
+        assert records[0].request_id == req_id
+        assert records[0].user_id == "u-42"
+
     def test_http_exception_and_uncaught_exception_share_the_request_id_scheme(
         self, client
     ):
