@@ -38,6 +38,7 @@ from src.auth.email_verification import (
     send_verification_email,
 )
 from src.billing import grants
+from src.billing.entitlements import billing_enabled
 from src.email.address import is_valid_email, normalize_email
 from src.utils.rate_limit import consume_rate_limit
 
@@ -291,6 +292,13 @@ def login(body: TokenRequest):
             sess.add(user_info)
             sess.commit()
             sess.refresh(user_info)
+            # Not a sign-up, so no trial (#718). But a registration that died
+            # between its two commits lands here too, and would silently start
+            # on Free: say so. The id only, never the address or username.
+            if billing_enabled() and grants.trial_config() is not None:
+                _log.warning(
+                    "Profile created at sign-in for account=%s, which had none; "
+                    "no trial was started", user_info.id)
         # Promote to admin if this account's email/username is in ADMIN_EMAILS.
         promote = _is_admin_email(user_info.email) or _is_admin_email(user.username)
         if promote and not user_info.is_admin:

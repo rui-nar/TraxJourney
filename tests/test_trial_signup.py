@@ -180,6 +180,40 @@ def test_legacy_login_branch_grants_no_trial(client, engine):
     assert _grants(engine) == []
 
 
+@pytest.mark.parametrize("setting,warned", [
+    (None, True),
+    (("BILLING_ENABLED", "0"), False),
+    (("TRIAL_DAYS", "0"), False),
+], ids=["trials_on", "billing_off", "trials_off"])
+def test_legacy_login_branch_warns_that_no_trial_started(client, engine, monkeypatch, caplog,
+                                                         setting, warned):
+    """A registration that died between its two commits ends up here: the
+    profile is made at sign-in with no trial, and that must not be silent."""
+    if setting is not None:
+        monkeypatch.setenv(*setting)
+    with Session(engine) as sess:
+        sess.add(LocalUser(username="old@example.com",
+                           password_hash=LocalUser.hash_password("hunter2pass"),
+                           enabled=True))
+        sess.commit()
+    with caplog.at_level("WARNING", logger="api.auth"):
+        resp = client.post("/api/auth/token",
+                           json={"username": "old@example.com", "password": "hunter2pass"})
+    assert resp.status_code == 200
+    (account,) = _accounts(engine)
+    assert _grants(engine) == []
+
+    messages = [r.getMessage() for r in caplog.records
+                if r.levelname == "WARNING" and "no trial was started" in r.getMessage()]
+    if warned:
+        assert len(messages) == 1
+        assert f"account={account.id}" in messages[0]
+        # Neither the username (the address) nor any part of it.
+        assert "old" not in messages[0] and "example.com" not in messages[0]
+    else:
+        assert messages == []
+
+
 def test_seeded_admin_gets_no_trial(client, engine):
     seed_admin()
     resp = client.post("/api/auth/token", json={"username": "admin", "password": "admin"})
