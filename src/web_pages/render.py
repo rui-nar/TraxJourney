@@ -6,12 +6,15 @@ name) land in the markup.
 """
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
 
+from src.billing import plans
+from src.billing.entitlements import quotas_enforced
 from src.brand import APP_NAME, REPO_URL
-from src.web_pages import site
+from src.web_pages import polarsteps_content, site
 from src.web_pages.home_content import home_context
 
 _env = Environment(
@@ -48,3 +51,45 @@ def render_home() -> str:
     return _env.get_template("home.html.jinja2").render(
         origin=site.public_origin(), path="/",
         redirect_script=site.REDIRECT_SCRIPT, **home_context())
+
+
+def _long_date(day: date) -> str:
+    """``8 December 2026``: English whatever the process locale."""
+    months = ("January", "February", "March", "April", "May", "June", "July",
+              "August", "September", "October", "November", "December")
+    return f"{day.day} {months[day.month - 1]} {day.year}"
+
+
+def render_polarsteps_alternative() -> str:
+    """Render the comparison with Polarsteps (issue #711)."""
+    return _env.get_template("polarsteps_alternative.html.jinja2").render(
+        origin=site.public_origin(), path="/polarsteps-alternative",
+        polarsteps_does=polarsteps_content.POLARSTEPS_DOES,
+        checked_on=polarsteps_content.CHECKED_ON.isoformat(),
+        checked_on_text=_long_date(polarsteps_content.CHECKED_ON))
+
+
+def render_polarsteps_import_guide() -> str:
+    """Render the step-by-step Polarsteps import guide (issue #711).
+
+    The limits come from the billing code, like the home page's plans, and
+    are shown only where the server refuses past them (plan Decision 6). A
+    screenshot slot gets an image only when its file is a readable PNG.
+    """
+    context = home_context()
+    free = next((p for p in context["plans"] if p["id"] == plans.FREE), None)
+    # features_for() opens with the trips, the storage and the days per trip,
+    # worded from the limits, so the page cannot disagree with the server.
+    free_limits = free["features"][:3] if free else []
+    shots = {}
+    for slot, alt in polarsteps_content.MEDIA_SLOTS.items():
+        name = f"polarsteps-{slot}.png"
+        size = site.media_size(name)
+        if size is not None:
+            shots[slot] = {"src": site.MEDIA_PREFIX + name, "alt": alt,
+                           "width": size[0], "height": size[1]}
+    return _env.get_template("polarsteps_import_guide.html.jinja2").render(
+        origin=site.public_origin(), path="/import-from-polarsteps",
+        limits=quotas_enforced(),
+        free_name=free["name"] if free else "", free_limits=free_limits,
+        shots=shots, **context)

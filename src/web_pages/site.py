@@ -9,13 +9,32 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+from pathlib import Path
 from xml.sax.saxutils import escape
+
+from PIL import Image
+
+from src.web_pages.polarsteps_content import MEDIA_SLOTS
 
 _TRUE = ("1", "true", "yes", "on")
 
 #: Marketing pages, in sitemap order: ``(path, changefreq)``. Later pages
 #: register here and so are listed in the sitemap and left indexable.
-PAGES: list[tuple[str, str]] = [("/", "weekly")]
+PAGES: list[tuple[str, str]] = [
+    ("/", "weekly"),
+    ("/polarsteps-alternative", "monthly"),
+    ("/import-from-polarsteps", "monthly"),
+]
+
+#: Where the optional screenshots of the pages live (#711, plan Decision 7):
+#: the owner drops them in, by a volume or in the image, with no code change.
+MEDIA_DIR = Path(__file__).resolve().parents[2] / "assets" / "site"
+
+#: The only file names ``/site-media/`` serves, one per screenshot slot.
+MEDIA_NAMES: tuple[str, ...] = tuple(f"polarsteps-{slot}.png" for slot in MEDIA_SLOTS)
+
+#: The URL prefix the media route owns.
+MEDIA_PREFIX = "/site-media/"
 
 #: The legal pages are always indexable on a server that sets SITE_INDEXABLE.
 _LEGAL_PATHS = ("/privacy", "/terms")
@@ -59,7 +78,38 @@ def indexable_paths() -> frozenset[str]:
     paths = set(_LEGAL_PATHS) | set(_IMAGE_PATHS)
     if marketing_enabled():
         paths.update(path for path, _ in PAGES)
+        paths.update(MEDIA_PREFIX + name for name in MEDIA_NAMES if media_path(name))
     return frozenset(paths)
+
+
+def media_path(name: str) -> Path | None:
+    """The screenshot file ``name`` names, or None when it is not one of
+    :data:`MEDIA_NAMES` or the file is absent.
+
+    The name is only compared: the path is built from the listed name, never
+    from the caller's text.
+    """
+    for known in MEDIA_NAMES:
+        if name == known:
+            path = MEDIA_DIR / known
+            return path if path.is_file() else None
+    return None
+
+
+def media_size(name: str) -> tuple[int, int] | None:
+    """Width and height of the screenshot ``name``, read from the PNG itself;
+    None when it is absent or not a readable PNG (the page then shows no
+    image). Only the header is read."""
+    path = media_path(name)
+    if path is None:
+        return None
+    try:
+        with Image.open(path) as img:
+            if img.format != "PNG":
+                return None
+            return img.size
+    except (OSError, Image.DecompressionBombError):
+        return None
 
 
 def sitemap_paths() -> list[str]:

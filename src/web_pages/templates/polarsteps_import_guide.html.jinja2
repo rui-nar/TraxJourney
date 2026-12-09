@@ -1,0 +1,178 @@
+{% extends "site_base.html.jinja2" %}
+{#- Issue #711. Quoted button and field names are the app's own strings,
+    pinned by tests/test_polarsteps_pages.py. No limit is written here: they
+    come from the billing code (plan Decision 6). -#}
+{% block title %}Import your Polarsteps trips, step by step — {{ app_name }}{% endblock %}
+{% block description %}How to bring the steps and photos of a Polarsteps trip into {{ app_name }}: what you need, each step on screen, and what a new account can import.{% endblock %}
+{% block style %}{{ super() }}
+  h1, h2, h3 { line-height: 1.2; margin: 0; }
+  h1 { font-size: 2.2rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.6rem; }
+  h3 { font-size: 1.15rem; margin-top: 2rem; }
+  section { padding: 3rem 0 0; }
+  .prose { max-width: 46rem; }
+  .lead { font-size: 1.15rem; color: var(--fg2); margin: 1rem 0 0; }
+  ul.points { margin: 1rem 0 0; padding-left: 1.2rem; }
+  ul.points li { margin: .5rem 0; }
+  .note { color: var(--fg2); font-size: .95rem; margin: 1rem 0 0; }
+  .ui { font-weight: 700; }
+  figure { margin: 1rem 0 0; }
+  figure img { display: block; max-width: 100%; height: auto; border-radius: 12px;
+               border: 1px solid var(--rule); }
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.5rem 0 0; }
+  @media (min-width: 720px) { h1 { font-size: 2.8rem; } }
+{% endblock %}
+{% macro shot(slot) %}{% if shots[slot] %}
+    <figure><img src="{{ shots[slot].src }}" alt="{{ shots[slot].alt }}" width="{{ shots[slot].width }}" height="{{ shots[slot].height }}" loading="lazy"></figure>
+{% endif %}{% endmacro %}
+{% block content %}
+<section>
+  <div class="wrap prose">
+    <h1>Import your Polarsteps trips, step by step</h1>
+    <p class="lead">Each step of a Polarsteps trip can become a memory in {{ app_name }},
+    with its photos, on the trip's map. Here is what you need, what to do on each
+    screen, and what comes across.</p>
+  </div>
+</section>
+
+<section aria-labelledby="before">
+  <div class="wrap prose">
+    <h2 id="before">Before you start</h2>
+    <ul class="points">
+      <li>The import uses the session of your own Polarsteps account, through an
+      interface Polarsteps does not publish, so it can stop working if Polarsteps
+      changes that interface.</li>
+      <li>Connecting needs a computer, once: you copy a cookie from a desktop browser
+      where you are signed in to polarsteps.com. After that, the import works from the
+      app on any device.</li>
+      <li>That cookie gives access to your Polarsteps account. {{ app_name }} stores it
+      encrypted on the server, and <span class="ui">Disconnect</span> in Settings
+      removes it.</li>
+    </ul>
+  </div>
+</section>
+
+<section aria-labelledby="what">
+  <div class="wrap prose">
+    <h2 id="what">What comes across</h2>
+    <ul class="points">
+      <li>Each step you import becomes a memory with its name, its text, its date, its
+      place and its photos, in their order.</li>
+      <li>Photos come across at the size Polarsteps shows them, which can be smaller
+      than the files you took.</li>
+      <li>Videos, and the route Polarsteps recorded, do not come across. You can add your
+      route from Strava or from GPX files, and the trains, ferries and buses between
+      stops.</li>
+      <li>Importing the same trip again does not duplicate anything: steps already
+      imported are marked <span class="ui">Already imported</span>.</li>
+    </ul>
+  </div>
+</section>
+
+<section aria-labelledby="steps">
+  <div class="wrap prose">
+    <h2 id="steps">Step by step</h2>
+
+    <h3>1. Create an account</h3>
+    <p><a href="/register">Create a {{ app_name }} account</a>, or sign in if you
+    have one.</p>
+
+    <h3>2. Create a trip</h3>
+    <p>The app calls a trip a “project”. On the projects screen, under
+    <span class="ui">New Project</span>, type the trip's name and press
+    <span class="ui">Create</span>. There are no dates to set: the trip's days come
+    from what you put in it.</p>
+    {% if limits %}
+    <p>This is when the number of trips your plan allows is checked. The import adds
+    memories to this trip and never creates a trip of its own.</p>
+    {% endif %}
+
+    <h3>3. Copy your Polarsteps cookie, on a computer</h3>
+    <p>In a desktop browser, sign in to polarsteps.com. Open the developer tools, go to
+    Application, then Cookies, then polarsteps.com (in Firefox: Storage, then Cookies),
+    and copy the value of <span class="ui">remember_token</span>.</p>
+
+    <h3>4. Connect Polarsteps in Settings</h3>
+    <p>In {{ app_name }}, open <span class="ui">Settings</span> and find the
+    <span class="ui">Polarsteps</span> section. Paste the value into the
+    <span class="ui">remember_token</span> field and press
+    <span class="ui">Connect Polarsteps</span>. The section then says
+    <span class="ui">Connected</span>.</p>
+    {{ shot("connect") }}
+
+    <h3>5. Open the import from your trip</h3>
+    <p>Open the trip you created and choose <span class="ui">Import steps from
+    Polarsteps</span>: a button in the trip's toolbar, or an entry under
+    <span class="ui">More options</span> on a narrow screen.</p>
+    {{ shot("open-import") }}
+
+    <h3>6. Choose the Polarsteps trip</h3>
+    <p>The screen lists your Polarsteps trips. Pick the one to import;
+    <span class="ui">Change trip</span> takes you back to the list.</p>
+    {{ shot("choose-trip") }}
+
+    <h3>7. Choose the steps and import</h3>
+    <p>Every step not imported yet is selected. Untick the ones you do not want, or use
+    <span class="ui">Select all</span> and <span class="ui">Clear</span>. Then press
+    <span class="ui">Import <var>N</var> steps</span>, where <var>N</var> is the number
+    of steps selected.</p>
+    {{ shot("choose-steps") }}
+    <p>The screen then waits while the photos are fetched. <span class="ui">Close</span>
+    leaves them fetching, and they appear on the trip when they are ready. At the end
+    it says how many memories were added, how many steps were not imported and why,
+    and how many photos were left out. <span class="ui">Details</span> lists the steps
+    that failed with an error.</p>
+    <p>If your Polarsteps session has ended, the screen says
+    <span class="ui">Your Polarsteps session expired</span>. Copy the cookie again,
+    paste it there and press <span class="ui">Reconnect &amp; resume</span>: your
+    selection is kept.</p>
+  </div>
+</section>
+
+<section aria-labelledby="limits">
+  <div class="wrap prose">
+    <h2 id="limits">What a new account can import</h2>
+    {% if limits %}
+    {% if trial %}
+    <p>A new account starts with {{ trial.plan_name }} for {{ trial.days }} days, with
+    the limits of that plan (see the <a href="/#plans">plans</a>). When the trial ends,
+    the account moves to the {{ free_name }} plan unless you choose one. Nothing you
+    imported is deleted.</p>
+    {% endif %}
+    <p>{% if trial %}After the trial, the{% else %}The{% endif %} {{ free_name }} plan allows:</p>
+    <ul class="points">
+      {% for line in free_limits %}<li>{{ line }}</li>
+      {% endfor %}
+    </ul>
+    <p>When an import meets a limit:</p>
+    <ul class="points">
+      <li>A step whose date would make the trip, from its first day to its last, longer
+      than your plan allows is skipped. The other steps are imported, and the result
+      says how many were skipped as outside the days your plan covers.</li>
+      <li>When an import reaches your photo storage limit, a photo that does not fit is
+      not kept. The photos it could not keep are counted as left out. If your account
+      ends up holding more than its storage, the import stops there and the result
+      says how many steps were not imported. Those steps stay selected.</li>
+      <li>The number of trips is checked when you create the trip, not during the
+      import.</li>
+      <li>Both can be completed later, after choosing a bigger plan, or for storage after
+      freeing space: open the import on the same trip and choose the same Polarsteps
+      trip. <span class="ui">Complete the import</span> brings in the photos that were
+      left out, and the steps not imported yet are selected again for the import
+      button. Nothing is imported twice.</li>
+      <li>An account that holds more than its plan allows, after a trial for example,
+      keeps everything but cannot add more until it fits its plan again.</li>
+    </ul>
+    {% else %}
+    <p>This server sets no limits on an import: no number of trips, length of trip or
+    amount of storage is refused.</p>
+    {% endif %}
+    <div class="actions">
+      <a class="button primary" href="/register">Start free</a>
+      <a class="button secondary" href="/polarsteps-alternative">{{ app_name }} and Polarsteps compared</a>
+    </div>
+    <p class="note"><a href="/">Back to the home page</a></p>
+    <p class="note">{{ app_name }} is not affiliated with Polarsteps.</p>
+  </div>
+</section>
+{% endblock %}
