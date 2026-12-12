@@ -100,12 +100,14 @@ orchestrator's defaults, to be confirmed by the owner.
 REVIEW.md defaults apply, with these additions.
 
 - **Concurrency.** A member being removed, leaving, or deleting their
-  account while the same member writes to their journal is inside the
-  envelope, for every writer: creating an entry, uploading, replacing or
+  account, or the owner deleting the trip, while a member writes to their
+  journal is inside the envelope, for every writer: creating an entry, uploading, replacing or
   fetching a photo from a URL, and the album-upgrade apply job, which may
   run in a worker process. After both finish there is no journal row of
   that user in the trip and no photo file of theirs in the owner's folder
-  that no row names.
+  that no row names. The storage counter is held to the tolerance
+  `src/billing/usage.py:8-13` states: it may be off by a photo until the
+  nightly reconcile.
 - **Existing data.** No deployment holds a journal entry whose author is not
   the trip's owner with photos (owner, 2026-12-12). A finding that needs
   such a row from before this change is outside the envelope.
@@ -261,9 +263,13 @@ REVIEW.md defaults apply, with these additions.
      `account_deletion.py:803-865` does, leaves a window in which a photo
      writer commits a new name the helper never sees; a writer that
      commits after the helper finds its row gone and removes its own file
-     (`api/journal.py:228-231`, `api/photo_replace.py:152-156`). Where the
-     caller runs in the API process, hold `photo_lock` for each entry as
-     `delete_journal` does (`api/journal.py:450-453`). An author id equal to the trip owner's is
+     (`api/journal.py:228-231`, `api/photo_replace.py:152-156`). The
+     helper never takes `photo_lock` while its transaction is open: every
+     photo writer takes `photo_lock` first and the write lock second
+     (`api/journal.py:220-222`), and the reverse order here would stall
+     both until the 30 s busy timeout. `photo_lock` is taken per entry
+     only around the folder removal after the commit, when no write lock
+     is held. An author id equal to the trip owner's is
      refused (the owner's journal, legacy NULL rows included, is never
      deleted by this path).
   2. `remove_member`: call it in the same transaction as the membership
@@ -304,7 +310,10 @@ REVIEW.md defaults apply, with these additions.
     (drive the interleaving with a hook on the session, not with threads);
   - a photo name committed to an entry after the route's access check and
     before the helper's bump is removed from disk with the entry; and a
-    file placed in the entry's folder that no list names is removed too.
+    file placed in the entry's folder that no list names is removed too;
+  - with an entry's `photo_lock` held by another thread, the helper's
+    transaction still commits (it does not wait for that lock), and the
+    folder removal runs once the lock is released.
   `pytest tests/test_member_journal_removal.py tests/test_project_members.py tests/test_companion_roles.py tests/test_companion_e2e.py tests/test_account_deletion.py tests/test_journal_per_user.py -q`
   passes, and `pytest --collect-only -q tests/` collects.
 - **Out of scope:** trip deletion's files (U6); the owner's own account

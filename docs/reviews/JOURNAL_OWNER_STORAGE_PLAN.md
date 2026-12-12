@@ -41,3 +41,24 @@ private journal photos in the owner's folder with no route to remove them.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: U2 Do 1 and 4, Acceptance — bump first, read after, remove the entry's folder as found on disk; envelope Concurrency clause names every writer)
+
+## Round 2 — 2026-12-12, reviewed at 6ac93478 (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12.
+
+Envelope questions, answered by the orchestrator (owner to confirm): the
+owner deleting the trip while a journal writer is in flight is inside the
+Concurrency clause, so U6 is held to the same end state as U2; the storage
+counter being off by one photo until the nightly reconcile is inside the
+tolerance `src/billing/usage.py` already states, and the clause's end state
+is about rows and files.
+
+### R2-1 — The R1-3 fix makes the removal helper take the per-entry photo lock while it already holds SQLite's write lock, the reverse of every photo writer
+- Trigger: a companion saves an entry with several photos while the owner removes them (or they leave, the owner deletes their journal, or they delete their account) → the helper holds the write lock and waits for the photo lock, the writer holds the photo lock and waits for the write lock; the upload answers 500 after 30 s and every other write in the app waits behind the helper for that time
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: U2 Do 1 is implemented
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: U2 Do 1 and Acceptance). The revisit condition is this delivery, and the sentence at fault was written as the fix for R1-3, an approved Fix now: the orchestrator corrected it as part of completing that fix instead of handing a unit an instruction known to be wrong. Owner to confirm.
