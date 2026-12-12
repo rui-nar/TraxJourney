@@ -231,8 +231,23 @@ def _refresh_share_tiles(project_id: int) -> None:
                          project_id, elapsed)
 
 
+def _in_worker() -> bool:
+    """Whether this process is a job worker: ``TRAXJOURNEY_ROLE=worker``, set
+    by the worker image and by :func:`src.jobs.worker.main` at start (the
+    variable ``api.router`` reads). Read at call time."""
+    return os.environ.get("TRAXJOURNEY_ROLE", "api").strip().lower() == "worker"
+
+
 def _refresh_share_tiles_once(project_id: int) -> None:
-    """One share-tile render pass — see :func:`_refresh_share_tiles`."""
+    """One share-tile render pass — see :func:`_refresh_share_tiles`.
+
+    In a worker it only evicts this process's share lookups: no features, no
+    pre-render, nothing written under the tile folder. The work-horse exits
+    as soon as the job returns and can kill a pre-render between a tile write
+    and its liveness check, leaving a deleted link's tiles on disk (#735,
+    I2-1). The API draws the tiles on demand, and the first one it draws
+    retires the old generation's folder.
+    """
     from api.geo import project_cache_stamp
     from api.share import _build_features, _link_alive, invalidate_share_cache
     from src.tile_renderer import refresh_tile_cache
@@ -247,6 +262,8 @@ def _refresh_share_tiles_once(project_id: int) -> None:
 
     for token in tokens:
         invalidate_share_cache(token)
+    if _in_worker():
+        return
 
     stamp = project_cache_stamp(project_id)  # before the read, so a bust wins
     with get_session() as sess:
@@ -256,8 +273,7 @@ def _refresh_share_tiles_once(project_id: int) -> None:
     features = _build_features(project)
 
     # The renderer asks the DB again after it writes: a deletion or a revoke
-    # that lands from here on removes the write, in this process or a worker's
-    # (#735, I1-2).
+    # that lands from here on removes the write (#735, I1-2).
     for token in tokens:
         refresh_tile_cache(token, stamp, lambda f=features: f, alive=_link_alive)
 

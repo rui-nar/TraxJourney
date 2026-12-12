@@ -21,7 +21,10 @@ What these pin, each driven by events at the exact point of the race:
 * a tile request past the link lookup when the trip goes answers as it always
   did, and leaves no file;
 * a pre-render stops within one zoom level of the link going;
-* a live link keeps its tiles, and a tile served from disk costs no check.
+* a live link keeps its tiles, and a tile served from disk costs no check;
+* a refresh in a worker (``TRAXJOURNEY_ROLE=worker``) writes no tile and
+  starts no pre-render, since the work-horse can be killed between a write
+  and its check (I2-1); the API then draws the link's tiles on demand.
 
 A file-backed SQLite: routes, the refresh and the pre-render pool each open
 sessions of their own, from several threads.
@@ -74,8 +77,8 @@ def env(tmp_path, monkeypatch):
                            connect_args={"check_same_thread": False})
     monkeypatch.setattr(db_module, "engine", engine)
     for var in ("BILLING_ENABLED", "BILLING_ENFORCE_QUOTAS", "STRIPE_SECRET_KEY",
-                "FREE_MAX_TRIP_DAYS", "FREE_MAX_PROJECTS"):
-        monkeypatch.delenv(var, raising=False)
+                "FREE_MAX_TRIP_DAYS", "FREE_MAX_PROJECTS", "TRAXJOURNEY_ROLE"):
+        monkeypatch.delenv(var, raising=False)    # the API process unless a test says
     SQLModel.metadata.create_all(engine)
 
     for attr in ("_project_cache", "_project_meta_cache", "_details_cache", "_meta_cache"):
@@ -275,6 +278,40 @@ def test_a_worker_refresh_the_api_cannot_reach_leaves_nothing(env, monkeypatch):
     release.set()
     env.drain()
     _assert_nothing_left(env)
+
+
+def test_a_refresh_in_a_worker_writes_nothing_and_the_api_draws_on_demand(env, monkeypatch):
+    """I2-1: the work-horse exits when the job returns and can kill a
+    pre-render between a tile write and its check. So a worker's refresh
+    starts none and builds no features; a live link is drawn by the API."""
+    monkeypatch.setenv("TRAXJOURNEY_ROLE", "worker")
+    submitted: list = []
+    real_submit = tile_renderer._submit
+
+    def recording_submit(token, work):
+        submitted.append(token)
+        real_submit(token, work)
+
+    monkeypatch.setattr(tile_renderer, "_submit", recording_submit)
+    built: list = []
+    real_build = share_mod._build_features
+    monkeypatch.setattr(share_mod, "_build_features",
+                        lambda project: built.append(1) or real_build(project))
+
+    shared_module._refresh_share_tiles_once(env.pid)
+    env.drain()
+
+    assert submitted == [], "a worker's refresh started a pre-render"
+    assert built == [], "a worker's refresh built features nobody there serves"
+    _assert_nothing_left(env)
+
+    # Back in the API process: the live link's tile is drawn on demand.
+    monkeypatch.setenv("TRAXJOURNEY_ROLE", "api")
+    z, x, y = _tile_at(10)
+    resp = env.client.get(f"/api/share/{TOKEN}/tiles/{z}/{x}/{y}.png")
+    assert resp.status_code == 200
+    assert resp.content.startswith(b"\x89PNG")
+    assert list((env.tiles_dir / TOKEN).glob(f"*/{z}/{x}/{y}.png"))
 
 
 # ── 5: a tile request in flight ──────────────────────────────────────────────
