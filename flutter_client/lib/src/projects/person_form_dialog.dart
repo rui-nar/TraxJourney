@@ -105,6 +105,7 @@ class _PersonFormDialogState extends State<PersonFormDialog> {
       _saving = true;
     });
     final navigator = Navigator.of(context);
+    final host = refusalHost(context);
 
     final socials = _socialsKey.currentState?.value ?? const [];
     final nationalities = _nationalityKey.currentState?.value ?? const [];
@@ -125,7 +126,7 @@ class _PersonFormDialogState extends State<PersonFormDialog> {
           residence: (residence == null || residence.isEmpty) ? null : residence,
         );
         if (!ok) {
-          await _showSaveFailure();
+          await _showSaveFailure(host);
           return;
         }
       } else {
@@ -139,7 +140,7 @@ class _PersonFormDialogState extends State<PersonFormDialog> {
           residence: (residence == null || residence.isEmpty) ? null : residence,
         );
         if (id == null) {
-          await _showSaveFailure();
+          await _showSaveFailure(host);
           return;
         }
       }
@@ -152,8 +153,11 @@ class _PersonFormDialogState extends State<PersonFormDialog> {
 
   /// A plan refusal opens the sheet with no banner, anything else shows the
   /// banner. Either way the dialog stays open with its input (#716).
-  Future<void> _showSaveFailure() async {
-    if (!mounted) return;
+  Future<void> _showSaveFailure(BuildContext host) async {
+    if (!mounted) {
+      await showRefusalAfterDismissal(host, widget.notifier);
+      return;
+    }
     final message = await saveFailureMessage(
         context, widget.notifier, 'Failed to save person');
     if (mounted) setState(() => _saveError = message);

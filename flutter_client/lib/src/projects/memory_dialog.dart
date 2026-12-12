@@ -221,7 +221,7 @@ class _MemoryDialogState extends State<MemoryDialog> {
           keepStoredDescription: _descEnvelope != null,
         );
         if (!ok) {
-          await _showSaveFailure();
+          await _showSaveFailure(hostContext);
           return;
         }
 
@@ -250,7 +250,7 @@ class _MemoryDialogState extends State<MemoryDialog> {
           insertAfterIndex: widget.insertAfterIndex,
         );
         if (!ok) {
-          await _showSaveFailure();
+          await _showSaveFailure(hostContext);
           return;
         }
 
@@ -296,8 +296,11 @@ class _MemoryDialogState extends State<MemoryDialog> {
   /// The memory itself was not saved: a plan refusal opens the sheet with no
   /// banner, anything else shows the banner. Either way the dialog stays open
   /// with its input (#716).
-  Future<void> _showSaveFailure() async {
-    if (!mounted) return;
+  Future<void> _showSaveFailure(BuildContext host) async {
+    if (!mounted) {
+      await showRefusalAfterDismissal(host, widget.notifier);
+      return;
+    }
     final message = await saveFailureMessage(
         context, widget.notifier, 'Failed to save memory');
     if (mounted) setState(() => _saveError = message);

@@ -31,3 +31,23 @@ Future<String?> saveFailureMessage(
   }
   return notifier.error ?? fallback;
 }
+
+/// Where a refusal can still be shown once the dialog is gone: the root
+/// navigator's context. A dialog reads it before it starts a save.
+BuildContext refusalHost(BuildContext context) =>
+    Navigator.of(context, rootNavigator: true).context;
+
+/// The dialog was dismissed while its save was in flight, and the save
+/// failed (#731). A plan refusal is taken either way, so that it is not left
+/// behind to open the sheet after some later, unrelated save — or in place
+/// of that save's own error. It is shown on [host] when the app is still
+/// there; any other failure is the notifier's `error`, as before.
+Future<void> showRefusalAfterDismissal(
+  BuildContext host,
+  ProjectNotifier notifier,
+) async {
+  final quota = notifier.takeQuotaError();
+  if (quota != null && host.mounted) {
+    await maybeShowUpgradeSheet(host, quota);
+  }
+}

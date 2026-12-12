@@ -194,7 +194,7 @@ class _JournalDialogState extends State<JournalDialog> {
           keepStoredDescription: _descEnvelope != null,
         );
         if (!ok) {
-          await _showSaveFailure();
+          await _showSaveFailure(hostContext);
           return;
         }
         for (final p in _pendingPhotos) {
@@ -215,7 +215,7 @@ class _JournalDialogState extends State<JournalDialog> {
           clientToken: _createClientToken,
         );
         if (!ok) {
-          await _showSaveFailure();
+          await _showSaveFailure(hostContext);
           return;
         }
         if (_pendingPhotos.isNotEmpty) {
@@ -258,8 +258,11 @@ class _JournalDialogState extends State<JournalDialog> {
   /// The entry itself was not saved: a plan refusal opens the sheet with no
   /// banner, anything else shows the banner. Either way the dialog stays open
   /// with its input (#716).
-  Future<void> _showSaveFailure() async {
-    if (!mounted) return;
+  Future<void> _showSaveFailure(BuildContext host) async {
+    if (!mounted) {
+      await showRefusalAfterDismissal(host, widget.notifier);
+      return;
+    }
     final message = await saveFailureMessage(
         context, widget.notifier, 'Failed to save journal entry');
     if (mounted) setState(() => _saveError = message);

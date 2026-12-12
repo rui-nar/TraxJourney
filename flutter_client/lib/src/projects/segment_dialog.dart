@@ -410,6 +410,7 @@ class _SegmentDialogState extends State<SegmentDialog> {
       }
     }
 
+    final host = refusalHost(context);
     String resolveSegId = '';
     bool saved;
     if (widget.editSegment != null) {
@@ -441,7 +442,10 @@ class _SegmentDialogState extends State<SegmentDialog> {
       saved = resolveSegId.isNotEmpty;
     }
 
-    if (!mounted) return;
+    if (!mounted) {
+      if (!saved) await showRefusalAfterDismissal(host, widget.notifier);
+      return;
+    }
 
     if (!saved) {
       // A plan refusal keeps the dialog open with its input and opens the
