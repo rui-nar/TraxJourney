@@ -66,3 +66,7 @@ is about rows and files.
 ## Round 3 — 2026-12-12, reviewed at 17ce2a9b (fixes only)
 
 No findings. The round cap is reached.
+
+## Unit review U1, round 1 — 2026-12-12, reviewed at a6c64349 (Opus reviewer: Fable limit reached)
+
+No findings.
