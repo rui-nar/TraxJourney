@@ -105,7 +105,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       # One country failing (a renamed Geofabrik path, a mirror hiccup) must not
-      # cost the other 48 their build.
+      # cost the other 48 their build. The legs that fail are run again on
+      # fresh runners by rail-extract-retry.yml, which re-runs this run's
+      # failed jobs; publish then reads the artifacts of every attempt.
       fail-fast: false
       # Geofabrik is a free service run on donated bandwidth; six parallel
       # downloads is neighbourly and still finishes the continent in under an

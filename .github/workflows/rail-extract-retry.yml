@@ -1,0 +1,64 @@
+name: Rail extract retry
+
+# Re-runs the build jobs of a failed "Rail extract" run on fresh runners
+# (issue #698).
+#
+# A build job downloads its country from Geofabrik, and some runners cannot
+# reach Geofabrik at all: the December 2026 runs lost 4 and then 7 of 49
+# regions to `[Errno 101] Network is unreachable` on every attempt of the
+# in-job backoff (about eight minutes), while jobs that started in the same
+# minute on other runners downloaded theirs. Retrying longer on the same
+# runner does not help; a different runner does. One missing region is enough
+# for the publish job to refuse the release, so a month's data depended on all
+# 49 runners being good ones.
+#
+# "Re-run failed jobs" keeps every artifact the earlier attempt uploaded, runs
+# only the build jobs that failed, each on a new runner, and then the publish
+# and notify jobs that depend on them. Each attempt that ends in failure fires
+# this workflow again, up to MAX_ATTEMPTS attempts in all.
+#
+# Only a failed build job is retried: a refused manifest or a failing route
+# corpus with every region built is a fault in the data or the code, and
+# running it again would say the same thing.
+on:
+  workflow_run:
+    workflows: ["Rail extract"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # No checkout, so gh has no git remote to infer the repository from.
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      # Attempts in all, the first run included. With one runner in seven
+      # unable to reach Geofabrik, the worst rate seen, a region fails four
+      # times in a row about once in 2,600: a full run of 49 regions then
+      # comes out incomplete about one time in fifty.
+      MAX_ATTEMPTS: "4"
+    steps:
+      - name: Re-run the build jobs that failed
+        run: |
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::warning::attempt $ATTEMPT of $MAX_ATTEMPTS failed — not re-running again"
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --paginate \
+            --jq '.jobs[] | select(.conclusion == "failure") | .name' > failed-jobs.txt
+          if ! grep -q '^build (' failed-jobs.txt; then
+            echo "no build job failed in attempt $ATTEMPT — nothing a fresh runner would fix"
+            exit 0
+          fi
+          echo "attempt $ATTEMPT of $MAX_ATTEMPTS failed in:"
+          cat failed-jobs.txt
+          gh run rerun "$RUN_ID" --failed
