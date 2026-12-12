@@ -82,7 +82,10 @@ uploading photos to a shared trip, or dating a memory outside its span, spends
 the owner's allowance, because it is the owner's trip and the owner's directory
 the files land in. This holds for memory photos and for journal photos alike: a
 companion's journal stays private to them, but its photos are stored in, and
-counted against, the trip owner's storage (#726).
+counted against, the trip owner's storage (#726). The owner gets those bytes
+back when the companion leaves the trip, is removed from it or deletes their
+account, or when the owner deletes that companion's journal, which deletes its
+entries and photos unread.
 
 Videos are the exception: on a shared trip the **requester** renders and is
 charged — a companion's render counts against the companion's own monthly quota
