@@ -45,7 +45,7 @@ from api.photo_order import remove as remove_from_order
 from api.photo_write import PHOTO_CONFLICT_DETAIL, PhotoWriteConflict, mutate_photos
 from api.photo_replace import PhotoGone, replace_photo_bytes
 from api.project_shared import bust_project_payloads, project_cache_ref
-from models.project_db import DBJournalEntry, DBProject, DBProjectItem
+from models.project_db import DBJournalEntry, DBProject, DBProjectItem, DBProjectMember
 from models.user import UserInfo
 from src.models.value_bounds import Lat, Lon
 from src.project.project_repo import bump_lock_version
@@ -348,6 +348,26 @@ def create_journal(
         if body.geo_mode != "custom":
             lat, lon = _resolve_geo(sess, project_id, body.date, body.geo_mode)
 
+        # Make this insert visible to the optimistic lock, so a structural
+        # rewrite loaded before it cannot erase the row (issue #173). First
+        # write of the transaction, as in src/project/member_journal.py: it
+        # takes the write lock, then the author is checked again (#726). A
+        # removal that committed since resolve_trip would otherwise leave an
+        # entry of a non-member that nobody can read or delete; one that
+        # comes later finds this entry and deletes it.
+        bump_lock_version(sess, project_id)
+        still_owner = sess.execute(
+            select(DBProject.user_info_id).where(DBProject.id == project_id)
+        ).scalar_one_or_none() == user_info_id
+        if not still_owner and sess.execute(
+            select(DBProjectMember.id).where(
+                DBProjectMember.project_id == project_id,
+                DBProjectMember.user_info_id == user_info_id,
+            )
+        ).first() is None:
+            sess.rollback()
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+
         row = DBJournalEntry(
             project_id=project_id,
             user_info_id=user_info_id,
@@ -407,9 +427,6 @@ def create_journal(
             journal_id=row.id,
         )
         sess.add(db_item)
-        # Make this insert visible to the optimistic lock, so a structural
-        # rewrite loaded before it cannot erase the row (issue #173).
-        bump_lock_version(sess, project_id)
         cache_ref = project_cache_ref(sess, project_id)
         sess.commit()
         journal_id = row.id
