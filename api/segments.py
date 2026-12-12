@@ -327,6 +327,9 @@ def _resolve_route_job(
         raise
     finally:
         bust_geo_cache(project_id)
+        # The share link follows the resolved route (#735); already off the
+        # request path.
+        queue_share_tiles_refresh(None, project_id)
         # Warm the cache while still off the request path so returning to the
         # project after a resolve is a fast HIT, not a cold recompute that can
         # time out and leave activities as low-res straight lines. The /meta

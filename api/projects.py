@@ -1191,8 +1191,18 @@ def delete_project(
         # A deleted trip's share link answers 404 at once, not after the
         # share cache expires. Mirrors the rename path above.
         from api.share import invalidate_share_cache
+        from src.tile_renderer import invalidate_tile_cache
         for token in share_tokens:
             invalidate_share_cache(token)
+        # Then its tiles (#735), as a revoke does (_evict_revoked): a failure
+        # is logged and the deletion stands.
+        for token in share_tokens:
+            try:
+                invalidate_tile_cache(token)
+            except Exception as exc:
+                # The type only: an OSError's text carries the tile path, token and all.
+                _log.warning("delete trip: clearing a share link's tiles failed (%s)",
+                             type(exc).__name__)
     # Another trip holding the surviving pieces shows them renumbered.
     for other_id in renamed_ids:
         bust_project_cache(other_id)
