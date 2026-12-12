@@ -201,18 +201,67 @@ def _mercator(lon: float, lat: float) -> Tuple[float, float]:
     return math.radians(lon), math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
 
 
+def _cut_longitude(spans: Sequence[Tuple[float, float]]) -> float:
+    """Where to cut the globe open for lines covering *spans* (west, east; in
+    degrees, east possibly past 180): the eastern edge of the widest stretch of
+    longitude no line touches. Lines placed from there eastwards sit side by
+    side as they do on the globe, so a trip around Fiji is framed around Fiji
+    and not across the whole world. -180 when the lines leave no stretch free."""
+    pieces: List[Tuple[float, float]] = []
+    for west, east in spans:
+        if east - west >= 360.0:
+            return -180.0
+        start = west % 360.0
+        end = start + (east - west)
+        if end > 360.0:
+            pieces.append((start, 360.0))
+            pieces.append((0.0, end - 360.0))
+        else:
+            pieces.append((start, end))
+    pieces.sort()
+    cut, widest = -180.0, 0.0
+    # The stretch before the first piece continues the one after the last.
+    reach = pieces[-1][1] - 360.0
+    for start, end in pieces:
+        if start - reach > widest:
+            cut, widest = start, start - reach
+        reach = max(reach, end)
+    return cut
+
+
 def _projected(features: Sequence[Dict[str, Any]]) -> List[Tuple[bool, List[Tuple[float, float]]]]:
-    """Each drawable feature as (is_segment, Web Mercator points)."""
-    out = []
+    """Each drawable feature as (is_segment, Web Mercator points).
+
+    Longitudes are shifted by whole turns, which moves nothing on the globe:
+    within a line so that no step is longer than half a turn (a leg across the
+    180th meridian is drawn the short way, not back across the card), and line
+    by line so that they all start within one turn east of ``_cut_longitude``.
+    """
+    lines: List[Tuple[bool, List[Tuple[float, float]]]] = []
     for feat in features:
         coords = (feat.get("geometry") or {}).get("coordinates") or []
-        pts = []
+        pts: List[Tuple[float, float]] = []
         for c in coords:
             if len(c) >= 2:
-                pts.append(_mercator(float(c[0]), float(c[1])))
+                lon = float(c[0])
+                if pts:
+                    lon -= 360.0 * round((lon - pts[-1][0]) / 360.0)
+                pts.append((lon, float(c[1])))
         if pts:
             is_segment = (feat.get("properties") or {}).get("type") == "segment"
-            out.append((is_segment, pts))
+            lines.append((is_segment, pts))
+    if not lines:
+        return []
+    wests = [min(p[0] for p in pts) for _, pts in lines]
+    cut = _cut_longitude([(west, max(p[0] for p in pts))
+                          for west, (_, pts) in zip(wests, lines)])
+    out = []
+    for west, (is_segment, pts) in zip(wests, lines):
+        # The same ``west % 360`` the cut was chosen among, so the line that
+        # starts exactly on the cut compares equal to it.
+        start = west % 360.0
+        shift = west - start - (360.0 if start < cut else 0.0)
+        out.append((is_segment, [_mercator(lon - shift, lat) for lon, lat in pts]))
     return out
 
 
