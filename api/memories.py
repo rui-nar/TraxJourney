@@ -928,7 +928,7 @@ async def upload_photo(
 
 @router.post("/{memory_id}/photos/from-url", status_code=202,
              response_model=QueuedOut, summary="Queue a photo download from URL")
-async def queue_photo_from_url(
+def queue_photo_from_url(
     memory_id: int,
     body: PhotoFromUrlIn,
     background_tasks: BackgroundTasks,
@@ -939,6 +939,11 @@ async def queue_photo_from_url(
     The fetch is recorded in ``photo_fetch`` (#716): ``queued`` until the
     download ends, replacing whatever the URL had for this memory. A plan
     refusal here is recorded as ``left_out`` before the 402 goes out.
+
+    A plain ``def``, so FastAPI runs it in the thread pool (#729): it reads
+    and writes the database and awaits nothing. As a coroutine it did that on
+    the event loop, and while another writer held SQLite's write lock every
+    request to the API waited behind it — an import posts these by the dozen.
     """
     user_info_id = int(current_user["sub"])
     refusal: Optional[QuotaExceeded] = None

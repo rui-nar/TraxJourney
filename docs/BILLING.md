@@ -365,7 +365,9 @@ left the photo out. The key is the URL exactly as posted, hashed with SHA-256
   refusal does not undo it. The refusal brings no size of its own: the record
   keeps the size of the `left_out` or `retrying` row it replaces, and has none
   when there was no such row or it had no size. The route writes this
-  record, and the `queued` one, on the request path.
+  record, and the `queued` one, on the request path — in the thread pool,
+  not on the event loop: a write that waits for SQLite's lock delays that
+  post only.
 - **Posting again.** A post replaces that URL's row by a delete and an insert,
   so a re-sync never counts a photo twice. A row's id is never reused
   (`sqlite_autoincrement`), so a task that finishes after its row was replaced
@@ -458,9 +460,11 @@ Also known:
   step with `trip_days`, and the import does not stop early: each step is
   tried and refused.
 - The from-url route writes its record on the request path, not in the
-  background, so a slow or failing write slows or fails the post itself. (When
-  the write of a `left_out` record fails, it is logged and the 402 still goes
-  out.)
+  background, so a slow or failing write slows or fails the post itself — not
+  other requests. (When the write of a `left_out` record fails, it is logged
+  and the 402 still goes out.)
+- The two photo upload routes (memories and journal) still read the database
+  on the event loop before they hand the file to the thread pool.
 
 ## Stripe setup
 
