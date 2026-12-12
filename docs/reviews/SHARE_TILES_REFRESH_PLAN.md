@@ -91,3 +91,16 @@ losing its counters" line is about tiles on the server's disk only.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: Decision 8 — the ETag is a digest of the tile's bytes; Decision 1 — the stamp says which counter it was read from, since the same mix-up applied to the features and the tile folders; U1 Do 4, Do 6 and Acceptance)
+
+## Round 3 — 2026-12-12, reviewed at a0c0c1db (fixes only)
+
+No findings. The round cap is reached and no round produced a Fix now after
+this one.
+
+Envelope question, answered by the orchestrator (owner to confirm): a
+process-local stamp that matches again after Redis has recovered and failed
+a second time, with no request in between, is inside the envelope. The plan
+was tightened for it after the round (Decision 1, U1 Do 6 and Acceptance: a
+local stamp carries a value chosen at process start, and a shared read drops
+what was stamped locally). That change was not reviewed as a plan round; the
+unit review of U1 reads the code against it.

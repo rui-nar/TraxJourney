@@ -68,8 +68,11 @@ The owner states that no trip is encrypted on the production server today
    in `api/geo.py`: the generation, prefixed by where it was read — the
    shared counter in Redis or this process's own. The two counters do not
    count the same things (a worker's busts reach only Redis), so the same
-   number from the other counter must not match (R2-1). "Generation" below
-   means this stamp. Every route change already
+   number from the other counter must not match (R2-1). A stamp read from a
+   process's own counter also carries a value that process chose when it
+   started: its numbers mean nothing to another process, or to the same one
+   after Redis has come back and gone again (envelope answer, round 3).
+   "Generation" below means this stamp. Every route change already
    bumps that counter in every process, so `/geo` follows the trip without
    each writer having to remember a second call, and whatever process did the
    write. *Rules out* clearing the API's copy from `queue_share_tiles_refresh`:
@@ -245,7 +248,9 @@ REVIEW.md defaults apply, with these additions:
      would send, and answers 304 to a matching `If-None-Match`.
   6. `api/geo.py`: `project_cache_stamp(project_id) -> str`, beside
      `project_cache_generation`: `"r<n>"` when the shared counter answered,
-     `"l<n>"` when the process's own was used. Nothing else in that file
+     `"l<start value>-<n>"` when the process's own was used; a stamp read
+     from the shared counter drops what this process had stamped locally for
+     that trip's links (so a local number met again later cannot match). Nothing else in that file
      changes.
   5. `_refresh_share_tiles_once` reads the generation before loading the trip
      and passes it on.
@@ -260,7 +265,8 @@ REVIEW.md defaults apply, with these additions:
     generation number is the same as before (a simulated restart, and a
     simulated Redis outage that falls back to an equal local number);
   - features stamped from the shared counter are rebuilt when the stamp is
-    read from the local one with the same number;
+    read from the local one with the same number; features stamped locally,
+    then a shared read, then the same local number again: rebuilt;
   - the tile route awaits nothing but the thread pool before its response
     (a test that fails if the token lookup or the generation read is called
     on the event-loop thread);
