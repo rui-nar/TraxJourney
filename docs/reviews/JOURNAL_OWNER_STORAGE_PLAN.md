@@ -74,3 +74,14 @@ No findings.
 ## Unit review U3, round 1 — 2026-12-12, reviewed at e0f36ad0 (Opus)
 
 No findings.
+
+## Unit review U6, round 1 — 2026-12-12, reviewed at 4a82d329 (Opus)
+
+No findings.
+
+Envelope question, answered by the orchestrator (owner to confirm): the ZIP
+import's photo placement racing a deletion of the same trip is outside this
+plan's envelope. Only the owner can run a Replace import, so it is the owner
+racing their own import; the placement code is not changed by this plan. It
+is filed as a follow-up issue so the end state "no photo file that no row
+names" can be extended to it later.
