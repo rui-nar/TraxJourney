@@ -215,7 +215,7 @@ class _EnableEncryptionScreenState extends State<EnableEncryptionScreen> {
       padding: const EdgeInsets.all(16),
       children: [
         Text(
-            'When encryption is on, your memories, journal and trip names are '
+            'When encryption is on, your memories, journal and GPS tracks are '
             'locked with a key only you hold. Choose how much convenience you '
             'want to trade for privacy.',
             style: t.bodyMedium),
