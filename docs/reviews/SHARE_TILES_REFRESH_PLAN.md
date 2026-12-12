@@ -172,7 +172,7 @@ envelope.
 - Revisit when: a 0-byte or non-PNG file is found under data/tiles, or a blank or broken tile is reported on a share link; or a later change makes the worker's pre-render outlive its job or moves more tile writing into the worker
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (ae939c08 — a worker no longer writes tiles, so no work-horse exit can truncate one)
 
 ### I1-2 — A share refresh already past its token read re-creates the tile folder and the cached features of a trip or account deleted meanwhile
 - Trigger: an owner's edit or a background job ending starts the share refresh; while it loads the trip and builds features the owner deletes the trip or the account → the deletion clears the folder, then the refresh stores features and pre-renders for the dead token → the rendered routes of a deleted trip or account are on disk again until the next API start; a tile request already past the link lookup can write one tile the same way
@@ -200,4 +200,4 @@ wrote after a deletion's clear stays on disk.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (ae939c08; plan Decision 7 updated)
