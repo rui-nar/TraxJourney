@@ -590,6 +590,62 @@ def test_old_records_are_not_counted_and_the_sweep_removes_them(env):
     assert left == {photo_fetches.url_hash(u) for u, v in ages.items() if not v[3]}
 
 
+def test_the_from_url_routes_run_in_the_thread_pool():
+    """#729: they read and write the database and await nothing. As
+    coroutines they did so on the event loop, where a write waiting for
+    SQLite's lock stalled every other request. FastAPI sends a plain function
+    to the thread pool."""
+    import inspect
+
+    for mod in (mem_mod, journal_mod):
+        assert not inspect.iscoroutinefunction(mod.queue_photo_from_url), mod.__name__
+
+
+def test_a_from_url_post_waiting_for_the_write_lock_leaves_the_event_loop_free(env):
+    """While another connection holds SQLite's write lock the post waits —
+    in its own thread. The event loop still runs."""
+    import asyncio
+
+    import anyio
+    import httpx
+
+    blocker = sqlite3.connect(env.engine.url.database, isolation_level=None,
+                              check_same_thread=False)
+    blocker.execute("BEGIN IMMEDIATE")
+    released = threading.Event()
+
+    def release_later():
+        released.wait(5)
+        blocker.execute("ROLLBACK")
+        blocker.close()
+
+    async def run():
+        ticks = 0
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            post = asyncio.ensure_future(c.post(
+                f"/api/memories/{env.memory}/photos/from-url",
+                json={"url": "http://ps/0.jpg"}))
+            # The loop keeps turning while the post waits for the lock.
+            for _ in range(20):
+                await asyncio.sleep(0.01)
+                ticks += 1
+            assert not post.done()
+            released.set()
+            resp = await post
+        return ticks, resp.status_code
+
+    t = threading.Thread(target=release_later)
+    t.start()
+    try:
+        ticks, status = anyio.run(run)
+    finally:
+        released.set()
+        t.join()
+    assert ticks == 20
+    assert status == 202
+
+
 def test_the_api_schedules_the_sweep_daily(monkeypatch):
     jobs = {}
 
