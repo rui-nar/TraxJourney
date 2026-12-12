@@ -16,6 +16,7 @@ endpoint.  Visit events are recorded in DBShareVisit for the project owner.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -102,7 +103,7 @@ from sqlmodel import select
 
 from api.deps import get_optional_current_user
 from api.members import public_name
-from api.geo import _build_full_geo_features, serve_simplified_geo
+from api.geo import _build_full_geo_features, project_cache_stamp, serve_simplified_geo
 from models.project_db import (
     DBMemory, DBMemoryComment, DBMemoryLike, DBProject, DBShareMemoryContent, DBShareVisit,
 )
@@ -472,10 +473,57 @@ def shared_project_geo(
     current_user: Annotated[Optional[dict], Depends(get_optional_current_user)] = None,
 ):
     """Return GeoJSON FeatureCollection for a shared project."""
-    project, token_type, project_id, _owner_uid = _get_project_and_type(token)
+    project_id, token_type, stamp = _resolve_link(token)
     _record_visit(project_id, token_type, aid, current_user)
-    features = get_or_build_features(token, lambda: _build_features(project))
+    features = _link_features(token, project_id, stamp)
     return {"type": "FeatureCollection", "features": features}
+
+
+def _resolve_link(token: str):
+    """``(project_id, token_type, stamp)`` for a live link; 404 otherwise.
+
+    The token first, through the 60 s cached lookup (the light one: only the
+    row id is wanted), then the trip's generation stamp — read before the trip
+    is loaded, so a bust that lands during the load wins (#735).
+    """
+    _project, token_type, project_id, _owner_uid = _get_meta_project_and_type(token)
+    return project_id, token_type, project_cache_stamp(project_id)
+
+
+def _link_alive(token: str) -> bool:
+    """Whether *token* is still a live share link, read fresh from the DB.
+
+    Not the 60 s lookups: the tile cache asks this after it has written, so a
+    trip or an account deleted, or a link revoked, while it was writing has
+    the write removed again — from any process (#735, I1-2). One lookup on
+    the two indexed token columns.
+    """
+    with get_session() as sess:
+        return sess.exec(
+            select(DBProject.id).where(
+                (DBProject.share_token == token)
+                | (DBProject.share_token_no_memories == token)
+            )
+        ).first() is not None
+
+
+def _link_features(token: str, project_id: int, stamp: str) -> List[Dict[str, Any]]:
+    """The link's full-resolution features for *stamp*, built at most once.
+
+    From a fresh read by row id, with the tracks and without the elevation
+    profiles — the load of the owner's full-resolution geo route. Not the 60 s
+    cached trip object: a build from it would be stamped with the new
+    generation and kept (#735, Decision 2).
+    """
+    def build() -> List[Dict[str, Any]]:
+        with get_session() as sess:
+            project = _repo.get_project(sess, project_id, include_elevation=False)
+        if project is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Shared project not found")
+        return _build_features(project)
+
+    return get_or_build_features(token, stamp, build, alive=_link_alive)
 
 
 def _load_shared_project(project_id: int):
@@ -591,38 +639,63 @@ def shared_project_preview(token: str, v: Optional[str] = Query(default=None)):
 
 @router.get("/{token}/tiles/{z}/{x}/{y}.png", summary="Raster track tile (PNG)")
 async def shared_project_tile(request: Request, token: str, z: int, x: int, y: int):
-    """Return a cached raster tile PNG for the shared project's track layer.
+    """Return a raster tile PNG for the shared project's track layer.
 
-    Zoom 0–10 are pre-rendered in the background on first access so panning
-    and zooming are served instantly from disk.  Zoom 11–15 are rendered on
-    demand but the endpoint checks for client disconnect before starting work,
-    so stale requests from a previous zoom level are discarded immediately.
+    The token is resolved before the disk is read, so a revoked link, a
+    deleted trip or a deleted account is a 404 whatever is on disk. Tiles live
+    under the trip's generation stamp (#735), and zoom 0–14 are pre-rendered
+    in the background on first access. A tile not on disk is rendered on
+    demand, unless the client has already gone (stale requests from a previous
+    zoom level are discarded). The lookup, the stamp read, the disk and the
+    render all run in the thread pool, never on the event loop.
+
+    ``no-cache`` with an ETag that is a digest of the bytes sent: a cache may
+    keep a tile but asks first, and a 304 confirms only these very bytes.
     """
     if not (0 <= z <= 15):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Zoom level must be between 0 and 15",
         )
-    # Fast path: already on disk — no DB, no render, no disconnect check needed.
-    cached = get_cached_tile(token, z, x, y)
-    if cached is not None:
-        return Response(cached, media_type="image/png",
-                        headers={"Cache-Control": "public, max-age=86400"})
+    if_none_match = request.headers.get("if-none-match")
 
-    # If the client already zoomed away, skip the expensive work entirely.
-    if await request.is_disconnected():
-        return Response(b"", status_code=204)
+    def _lookup():
+        project_id, _token_type, stamp = _resolve_link(token)
+        png = get_cached_tile(token, stamp, z, x, y)
+        return project_id, stamp, png, (_tile_etag(png) if png is not None else None)
 
-    def _compute() -> bytes:
-        def _build():
-            project, _tt, _pid, _uid = _get_project_and_type(token)
-            return _build_features(project)
-        features = get_or_build_features(token, _build)
-        return get_or_create_tile(token, features, z, x, y)
+    project_id, stamp, png, etag = await run_in_threadpool(_lookup)
+    if png is None:
+        # If the client already zoomed away, skip the expensive work entirely.
+        if await request.is_disconnected():
+            return Response(b"", status_code=204)
 
-    png = await run_in_threadpool(_compute)
-    return Response(png, media_type="image/png",
-                    headers={"Cache-Control": "public, max-age=86400"})
+        def _compute():
+            features = _link_features(token, project_id, stamp)
+            data = get_or_create_tile(token, stamp, features, z, x, y, alive=_link_alive)
+            return data, _tile_etag(data)
+
+        png, etag = await run_in_threadpool(_compute)
+
+    headers = {"Cache-Control": "no-cache", "ETag": etag}
+    if _etag_matches(if_none_match, etag):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    return Response(png, media_type="image/png", headers=headers)
+
+
+def _tile_etag(png: bytes) -> str:
+    """A strong ETag made of the tile's bytes only (#735, Decision 8)."""
+    return f'"{hashlib.blake2b(png, digest_size=16).hexdigest()}"'
+
+
+def _etag_matches(if_none_match: Optional[str], etag: str) -> bool:
+    if not if_none_match:
+        return False
+    for candidate in if_none_match.split(","):
+        candidate = candidate.strip()
+        if candidate == "*" or candidate.removeprefix("W/") == etag:
+            return True
+    return False
 
 
 def _shared_photo_path(token: str, memory_id: int, photo_uuid: str, thumb: bool):

@@ -395,6 +395,9 @@ def _enrich_activities_background(
             bump_lock_version(sess, project_id)
             sess.commit()
         bust_geo_cache(project_id)
+        # The share link follows the enriched tracks (#735). Already off the
+        # request path, so no background_tasks to defer to.
+        queue_share_tiles_refresh(None, project_id)
         # Recompute now (still in the background task) so the user's next geo
         # load is a fast cache HIT rather than a cold recompute.
         warm_geo_cache(project_id)
@@ -1525,6 +1528,9 @@ def _refresh_activity_job(
             _log.exception("could not mark activity=%s failed after a crashed refresh", activity_id)
     finally:
         bust_geo_cache(project_id)
+        # The share link follows the re-fetched track (#735); already off the
+        # request path.
+        queue_share_tiles_refresh(None, project_id)
         # Warm while still off the request path so reopening the project is a
         # fast cache HIT rather than a cold recompute.
         warm_geo_cache(project_id)
@@ -2458,6 +2464,9 @@ def update_activity_fields(
     if holder_id is not None:
         bust_geo_cache(holder_id)
         queue_stats_refresh(background_tasks, holder_id)
+        # A track encrypted here must leave the trip's share link at once
+        # (#735): this evicts the link's cached lookups before the response.
+        queue_share_tiles_refresh(background_tasks, holder_id)
 
     if cas_project_id is not None:
         return {"id": activity_id, "lock_version": expected_version + 1}

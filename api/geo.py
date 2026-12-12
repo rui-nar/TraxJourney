@@ -8,6 +8,7 @@ from __future__ import annotations
 import gzip as gzip_lib
 import json
 import math
+import secrets
 import time
 import zlib
 from array import array
@@ -201,9 +202,11 @@ def _shared_generation(project_id: int) -> int | None:
         return None
     try:
         raw = client.get(_gen_redis_key(project_id))
-        return int(raw) if raw is not None else 0
+        shared = int(raw) if raw is not None else 0
     except Exception:  # noqa: BLE001 — broker hiccup → local counter
         return None
+    _note_shared_success()  # see project_cache_stamp (#735, U1R1-1)
+    return shared
 
 
 def bust_geo_cache(project_id: int) -> None:
@@ -225,6 +228,8 @@ def bust_geo_cache(project_id: int) -> None:
             client.incr(_gen_redis_key(project_id))
         except Exception:  # noqa: BLE001 — local bust below still covers this process
             _log.warning("could not bump the shared geo generation for project %s", project_id)
+        else:
+            _note_shared_success()
 
     with _geo_cache_lock:
         for key in [k for k in _geo_cache if k[0] == project_id]:
@@ -607,6 +612,54 @@ project_cache_get = _geo_cache_get
 project_cache_store = _geo_cache_store
 project_cache_generation = _geo_generation
 bust_project_cache = bust_geo_cache
+
+
+# A share link's geometry and tiles are kept under a stamp of the trip's
+# generation (#735, Decision 1). The two counters do not count the same busts —
+# a worker's reach only Redis — so a stamp says which one it was read from, and
+# a number from one never matches the same number from the other. A local
+# number also means nothing to another process, hence a value chosen once per
+# process; and nothing to this one either once Redis has come back and failed
+# again, hence the epoch below.
+_STAMP_START = secrets.token_hex(4)
+# Added to the local counter in a local stamp. Advanced by the first successful
+# shared-generation read or bump, for any trip, after a local stamp was issued: while
+# Redis answered, a worker may have changed any trip without this process's
+# counter seeing it, so every local stamp issued before is retired (U1R1-1).
+# The counter itself is left alone: the other caches compare against it.
+_local_stamp_epoch = 0
+# Whether a local stamp was issued since the last Redis success. The only
+# thing a Redis success checks on the hot path.
+_local_stamp_issued = False
+_stamp_lock = Lock()
+
+
+def _note_shared_success() -> None:
+    """Called wherever Redis has just answered: retire the local stamps."""
+    global _local_stamp_epoch, _local_stamp_issued
+    if not _local_stamp_issued:
+        return
+    with _stamp_lock:
+        if _local_stamp_issued:
+            _local_stamp_issued = False
+            _local_stamp_epoch += 1
+
+
+def project_cache_stamp(project_id: int) -> str:
+    """The trip's generation as a directory-safe string. Read before the load.
+
+    ``"r<n>"`` from the shared counter, ``"l<start>-<n>"`` from this process's own.
+    """
+    global _local_stamp_issued
+    shared = _shared_generation(project_id)
+    if shared is not None:
+        return f"r{shared}"
+    with _geo_cache_lock:
+        gen = _geo_gen.get(project_id, 0)
+    with _stamp_lock:
+        _local_stamp_issued = True
+        n = gen + _local_stamp_epoch
+    return f"l{_STAMP_START}-{n}"
 
 
 def _linestring(coords: List[List[float]], properties: Dict[str, Any]) -> Dict[str, Any]:

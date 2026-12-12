@@ -81,7 +81,7 @@ def test_burst_of_mutations_coalesces_into_one_final_render(env, monkeypatch):
     started = threading.Event()
     release = threading.Event()
 
-    def fake_refresh_tile_cache(token, build):
+    def fake_refresh_tile_cache(token, generation, build, **_kw):
         rendered.append(build())
         if len(rendered) == 1:
             started.set()
@@ -116,7 +116,7 @@ def test_single_refresh_still_renders(env, monkeypatch):
     engine, pid = env
     rendered: list[tuple] = []
     monkeypatch.setattr(tile_renderer, "refresh_tile_cache",
-                        lambda token, build: rendered.append((token, build())))
+                        lambda token, generation, build, **_kw: rendered.append((token, build())))
     monkeypatch.setattr(share_mod, "invalidate_share_cache", lambda token: None)
 
     shared_module._refresh_share_tiles(pid)

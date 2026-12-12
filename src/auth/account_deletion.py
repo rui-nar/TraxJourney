@@ -666,6 +666,32 @@ def _revoke_apple(user_info_id: int, refresh_token: str, client_id: str) -> None
                      "(reason=revoke_failed)", user_info_id)
 
 
+def _evict_share_links(tokens: list[str], touched_project_ids: list[int]) -> None:
+    """After the deletion's commit: drop what the share links still hold (#735).
+
+    The deleted trips' links lose their cached lookups, then their tiles, as
+    a revoke does (``api.project_shares._evict_revoked``): a tile eviction
+    that fails is logged by exception type only (its text carries the path,
+    token and all) and the deletion stands. The other users' trips the
+    deletion took rows out of get their geo cache busted, which moves their
+    links' generation.
+    """
+    from api.geo import bust_geo_cache
+    from api.share import invalidate_share_cache
+    from src.tile_renderer import invalidate_tile_cache
+
+    for token in tokens:
+        invalidate_share_cache(token)
+    for token in tokens:
+        try:
+            invalidate_tile_cache(token)
+        except Exception as exc:
+            _log.warning("account deletion: clearing a share link's tiles failed (%s)",
+                         type(exc).__name__)
+    for project_id in touched_project_ids:
+        bust_geo_cache(project_id)
+
+
 def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     """Delete a ``UserInfo`` and every row it owns, directly or via a project.
 
@@ -779,6 +805,12 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     memory_ids = sess.exec(
         select(DBMemory.id).where(DBMemory.project_id.in_(project_ids))
     ).all() if project_ids else []
+    # Read before the trips go: their links' cached lookups and tiles are
+    # dropped after the commit (#735).
+    share_tokens = [t for pair in sess.execute(
+        select(DBProject.share_token, DBProject.share_token_no_memories)
+        .where(DBProject.id.in_(project_ids))
+    ).all() for t in pair if t] if project_ids else []
 
     def _delete_all(model, *conditions) -> None:
         for row in sess.exec(select(model).where(*conditions)).all():
@@ -1010,6 +1042,7 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
             sess.delete(local_user)
 
     sess.commit()
+    _evict_share_links(share_tokens, sorted(touched_project_ids))
     # Committed, so no write lock is held: each folder is removed under its
     # entry's photo lock (src/project/member_journal.py).
     for deleted in deleted_journals:

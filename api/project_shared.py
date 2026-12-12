@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import gzip as gzip_lib
 import json
+import logging
 import os
 import threading
+import time
 from typing import Any, Callable, Dict
 
 from models.db import get_session
@@ -19,7 +21,12 @@ from api.project_access import effective_role
 from models.project_db import DBProject
 from src.project.project_repo import ProjectRepo
 
+_log = logging.getLogger(__name__)
+
 _repo = ProjectRepo()
+
+# A share-tile refresh slower than this logs a warning (guard for U2R1-1).
+_SLOW_SHARE_REFRESH_SECONDS = 5.0
 
 _DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
@@ -211,13 +218,38 @@ def _refresh_share_tiles(project_id: int) -> None:
     By the trip's row id (#681, D7): a render queued before a rename still
     finds the trip after it.
     """
-    _run_coalesced(("tiles", project_id),
-                   lambda: _refresh_share_tiles_once(project_id))
+    started = time.monotonic()
+    try:
+        _run_coalesced(("tiles", project_id),
+                       lambda: _refresh_share_tiles_once(project_id))
+    finally:
+        # Guard for U2R1-1: with no broker this runs inline in the job, ahead of
+        # the cache warm calls. The trip id only, never a share token.
+        elapsed = time.monotonic() - started
+        if elapsed > _SLOW_SHARE_REFRESH_SECONDS:
+            _log.warning("share tile refresh for project %s took %.1f s",
+                         project_id, elapsed)
+
+
+def _in_worker() -> bool:
+    """Whether this process is a job worker: ``TRAXJOURNEY_ROLE=worker``, set
+    by the worker image and by :func:`src.jobs.worker.main` at start (the
+    variable ``api.router`` reads). Read at call time."""
+    return os.environ.get("TRAXJOURNEY_ROLE", "api").strip().lower() == "worker"
 
 
 def _refresh_share_tiles_once(project_id: int) -> None:
-    """One share-tile render pass — see :func:`_refresh_share_tiles`."""
-    from api.share import _build_features, invalidate_share_cache
+    """One share-tile render pass — see :func:`_refresh_share_tiles`.
+
+    In a worker it only evicts this process's share lookups: no features, no
+    pre-render, nothing written under the tile folder. The work-horse exits
+    as soon as the job returns and can kill a pre-render between a tile write
+    and its liveness check, leaving a deleted link's tiles on disk (#735,
+    I2-1). The API draws the tiles on demand, and the first one it draws
+    retires the old generation's folder.
+    """
+    from api.geo import project_cache_stamp
+    from api.share import _build_features, _link_alive, invalidate_share_cache
     from src.tile_renderer import refresh_tile_cache
 
     with get_session() as sess:
@@ -230,15 +262,20 @@ def _refresh_share_tiles_once(project_id: int) -> None:
 
     for token in tokens:
         invalidate_share_cache(token)
+    if _in_worker():
+        return
 
+    stamp = project_cache_stamp(project_id)  # before the read, so a bust wins
     with get_session() as sess:
         project = _repo.get_project_by_id(sess, project_id)
     if project is None:
         return
     features = _build_features(project)
 
+    # The renderer asks the DB again after it writes: a deletion or a revoke
+    # that lands from here on removes the write (#735, I1-2).
     for token in tokens:
-        refresh_tile_cache(token, lambda f=features: f)
+        refresh_tile_cache(token, stamp, lambda f=features: f, alive=_link_alive)
 
 
 def _refresh_stats_background(project_id: int) -> None:

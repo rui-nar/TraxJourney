@@ -36,6 +36,7 @@ from src.jobs.route_jobs import (
 from src.poster.poster_job_runner import sweep_orphaned_poster_jobs, sweep_poster_jobs
 from src.people.avatar_move import move_companion_avatars
 from src.project.project_repo import StaleWriteError
+from src.tile_renderer import empty_tile_cache
 from src.video.job_runner import sweep_video_jobs
 
 from api.activities import router as activities_router, activity_fields_router
@@ -189,6 +190,10 @@ async def lifespan(_app: FastAPI):
     # folder; move them once into the trip owner's, with their storage usage.
     # Idempotent, so it simply runs at every start.
     move_companion_avatars()
+    # Share tiles from before this start cannot be trusted by their folder's
+    # generation: without Redis the counter restarted with the process (#735).
+    # The API only — a worker never empties it. Logs and carries on on failure.
+    empty_tile_cache()
     _scheduler.add_job(backup_db, "cron", hour=2, minute=0, id="daily_backup", replace_existing=True)
     _scheduler.add_job(checkpoint_wal, "interval", seconds=60, id="wal_checkpoint", replace_existing=True)
     # Correct any drift between the per-user storage counters used for quota

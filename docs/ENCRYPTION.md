@@ -59,8 +59,9 @@ Two more things are encrypted, under **different keys**:
   (`share_memory_content.name_ciphertext` / `description_ciphertext`). The key
   lives only in the link's URL fragment (`#key=...`), which browsers never send
   to the server. Nothing else in a share link is share-encrypted: activity
-  tracks that are E2EE-encrypted are simply **absent** from the shared map, and
-  the server strips the raw envelopes from shared memory fields so a viewer
+  tracks that are E2EE-encrypted are simply **absent** from the shared map
+  (a track encrypted after the link was made leaves the link's map, tiles and
+  preview on the next request, #735), and the server strips the raw envelopes from shared memory fields so a viewer
   without the fragment key sees "unavailable" rather than ciphertext.
   Everything else a share link carries — plaintext memories, photos, dates,
   memory coordinates, unencrypted tracks, connecting segments — is readable by
