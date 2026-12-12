@@ -4,7 +4,7 @@ name: Rail extract retry
 # (issue #698).
 #
 # A build job downloads its country from Geofabrik, and some runners cannot
-# reach Geofabrik at all: the December 2026 runs lost 3 and then 7 of 49
+# reach Geofabrik at all: the December 2026 runs lost 4 and then 7 of 49
 # regions to `[Errno 101] Network is unreachable` on every attempt of the
 # in-job backoff (about eight minutes), while jobs that started in the same
 # minute on other runners downloaded theirs. Retrying longer on the same
