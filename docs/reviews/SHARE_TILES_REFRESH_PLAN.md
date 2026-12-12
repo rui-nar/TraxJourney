@@ -36,7 +36,7 @@ Envelope questions, answered by the orchestrator (owner to confirm):
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: fixed (plan: Decision 8, U1 Do 4 and Acceptance — the ETag carries a value chosen at API start)
+- Outcome: fixed (plan: Decision 8 — first with a value chosen at API start, replaced in round 2 by a digest of the tile's bytes; see R2-1)
 
 ### R1-3 — Deleting a trip or an account waits on the token's tile lock while a pre-render holds it
 - Trigger: a visitor opens the link of a long trip, the owner then deletes the trip or the account → the DELETE answers only when the pre-render ends, and the client can report a failure although it committed
@@ -73,3 +73,21 @@ Envelope questions, answered by the orchestrator (owner to confirm):
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: Decision 2, U1 Do 1 and Acceptance — one build per token and generation)
+
+## Round 2 — 2026-12-12, reviewed at 409f50eb (fixes only)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12. Decided by the orchestrator straight from the REVIEW.md table.
+
+Envelope question, answered by the orchestrator (owner to confirm): a false
+304 is inside the envelope under every state of the counters; the "Redis
+losing its counters" line is about tiles on the server's disk only.
+
+### R2-1 — The start value does not stop a false 304 when the generation falls back to the API's own counter while the API keeps running
+- Trigger: a viewer on a build that still draws tiles holds a tile; a worker job changes the trip (Redis counts it, the API's own counter does not); Redis then fails a read and the client revalidates → the API compares equal numbers and answers 304; the old route stays on screen
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (plan: Decision 8 — the ETag is a digest of the tile's bytes; Decision 1 — the stamp says which counter it was read from, since the same mix-up applied to the features and the tile folders; U1 Do 4, Do 6 and Acceptance)

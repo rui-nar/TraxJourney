@@ -62,9 +62,14 @@ The owner states that no trip is encrypted on the production server today
 ## Decisions
 
 1. **The geometry kept for a link is stamped with the trip's generation.**
-   `_feature_cache` holds `(generation, features)`. A read passes the current
-   generation (`project_cache_generation(project_id)`, read before the trip is
-   loaded); an entry with another stamp is rebuilt. Every route change already
+   `_feature_cache` holds `(stamp, features)`. A read passes the current
+   stamp, read before the trip is loaded; an entry with another stamp is
+   rebuilt. The stamp is a string from a new `project_cache_stamp(project_id)`
+   in `api/geo.py`: the generation, prefixed by where it was read — the
+   shared counter in Redis or this process's own. The two counters do not
+   count the same things (a worker's busts reach only Redis), so the same
+   number from the other counter must not match (R2-1). "Generation" below
+   means this stamp. Every route change already
    bumps that counter in every process, so `/geo` follows the trip without
    each writer having to remember a second call, and whatever process did the
    write. *Rules out* clearing the API's copy from `queue_share_tiles_refresh`:
@@ -120,10 +125,12 @@ The owner states that no trip is encrypted on the production server today
    residual of #712's Decision 7a remains for those lookups; it holds no
    route that was not already public a minute earlier.
 
-8. **Tiles are sent `Cache-Control: no-cache` with an `ETag`** made of a
-   value chosen when the API starts and the generation; a matching
-   `If-None-Match` answers 304. The start value is what keeps a number that
-   comes round again after a restart from confirming an old tile (R1-2). A cache may keep a tile
+8. **Tiles are sent `Cache-Control: no-cache` with an `ETag`** that is a
+   digest of the tile's bytes; a matching `If-None-Match` answers 304. The
+   tile is read (or drawn) either way, so a 304 saves the transfer only —
+   and it can never confirm a tile that differs from the one the server
+   would send, whatever the counters did in between (R1-2, R2-1). *Rules out*
+   an ETag made of the generation, with or without a value chosen at start. A cache may keep a tile
    but must ask before using it. *Rules out* putting the generation in the
    address: installed builds that still use tiles build the address
    themselves.
@@ -151,7 +158,12 @@ REVIEW.md defaults apply, with these additions:
   except the one named in round 1: account deletion taking the deleted
   user's rows out of other users' trips, which U2 makes bust those trips.
 - The server confirming a changed tile as unchanged (a false 304) is inside
-  the envelope (envelope answer, round 1).
+  the envelope, under every state of the counters (envelope answers, rounds
+  1 and 2). The "Redis losing its counters" line above is about tiles on the
+  server's disk only.
+- Route changes made by a worker while Redis is unreachable are not seen by
+  the API until its next own change or restart: that is how the shared
+  counter already works for every cache keyed by it (#173). Outside.
 
 ## Boundaries crossed
 
@@ -196,7 +208,8 @@ REVIEW.md defaults apply, with these additions:
 - **Goal:** `/geo` and the tile route of a share link never serve routes from
   before the trip's last change, in any process layout, and never serve a
   dead link.
-- **Scope:** `src/tile_renderer.py`, `api/share.py`, `api/project_shared.py`
+- **Scope:** `src/tile_renderer.py`, `api/share.py`, `api/geo.py`
+  (`project_cache_stamp` only), `api/project_shared.py`
   (`_refresh_share_tiles_once` only), `api/router.py` (lifespan only),
   `tests/test_tile_cache_paths.py`, `tests/test_tile_cache_concurrency.py`,
   `tests/test_share_tile_coalescing.py`, `tests/test_tile_renderer_logging.py`,
@@ -228,8 +241,12 @@ REVIEW.md defaults apply, with these additions:
      with tracks (Decision 2). `/geo` and the tile route use it. The tile
      route resolves the token first, then reads the disk — all of it in the
      thread pool, nothing that can block on the event loop; it sends
-     `Cache-Control: no-cache` and `ETag: "<start value>-<generation>"`, and
-     answers 304 to a matching `If-None-Match` without reading the tile.
+     `Cache-Control: no-cache` and an `ETag` that is a digest of the bytes it
+     would send, and answers 304 to a matching `If-None-Match`.
+  6. `api/geo.py`: `project_cache_stamp(project_id) -> str`, beside
+     `project_cache_generation`: `"r<n>"` when the shared counter answered,
+     `"l<n>"` when the process's own was used. Nothing else in that file
+     changes.
   5. `_refresh_share_tiles_once` reads the generation before loading the trip
      and passes it on.
 - **Acceptance** (new tests unless named):
@@ -238,8 +255,12 @@ REVIEW.md defaults apply, with these additions:
     disk; the fixture activities carry real tracks of more than two points
     and the test asserts the coordinates returned, not their count;
   - twenty concurrent requests after a bust build the features once;
-  - an ETag issued before a simulated restart (new start value, generation
-    back at 0) answers 200, not 304;
+  - an ETag issued for a tile answers 304 only while the tile's bytes are
+    the same: after the routes change it answers 200, including when the
+    generation number is the same as before (a simulated restart, and a
+    simulated Redis outage that falls back to an equal local number);
+  - features stamped from the shared counter are rebuilt when the stamp is
+    read from the local one with the same number;
   - the tile route awaits nothing but the thread pool before its response
     (a test that fails if the token lookup or the generation read is called
     on the event-loop thread);
