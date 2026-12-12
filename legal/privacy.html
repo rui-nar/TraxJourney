@@ -56,7 +56,7 @@
 
 <main>
 <h1>Privacy Policy</h1>
-<p class="updated">Last updated: 8 December 2026</p>
+<p class="updated">Last updated: 12 December 2026</p>
 
 <p>TraxJourney turns your activities, transport legs, photos and notes into one
 journey you can keep, share and export. This policy explains what the hosted
@@ -260,17 +260,37 @@ until you delete your account.</p>
 advertising profiles.</p>
 
 <h2>3. Encryption</h2>
+<!-- DRAFT, not yet approved by the owner (issue #734): this section was
+     rewritten from docs/ENCRYPTION.md to match what the app does. Not legal
+     advice. Review the wording before the release that carries it. -->
 <p>You can turn on end-to-end encryption in Settings. Your device then encrypts
 the following before sending them, with keys we never receive:</p>
 <ul>
-  <li>memory titles and text;</li>
-  <li>journal entry text;</li>
+  <li>the titles and text of memories in your own trips, including memories
+    you import from Polarsteps;</li>
+  <li>the text of your journal entries, in your own trips and in trips you
+    were invited to;</li>
   <li>the names, GPS tracks, start and end points and elevation profiles of the
-    activities in your own trips at the moment you turn encryption on.</li>
+    activities in your own trips.</li>
 </ul>
-<p>For now, activities and Polarsteps memories you import after turning
-encryption on, and anything saved from a device that has not been unlocked
-yet, are stored unencrypted. We are working on closing these gaps.</p>
+<p>Memories and journal entries are encrypted at the moment you save them. A
+device on which you have not unlocked encryption cannot save or import them
+until you unlock it.</p>
+<p>Activities are different. They reach our server from Strava, from a GPX
+file or from an import, and our server has no key, so it first stores them
+unencrypted. Your device encrypts them the next time you open the trip with
+encryption unlocked. Until then they stay unencrypted on our server, and in
+our backups for up to 30 days after.</p>
+<p>To show you the steps of a Polarsteps trip before you import them, our
+server fetches them from Polarsteps and passes them to your device. It can
+read them at that moment and does not keep them.</p>
+<p>In a trip that belongs to someone else, the memories you write and the
+activities you add are not end-to-end encrypted: they belong to that trip, and
+its owner and the other travellers can read them.</p>
+<p>Posters are drawn on our server too. For an encrypted trip we ask you first,
+for each poster: you can send the text of your memories for that one poster,
+or have it drawn without that text. The poster itself is a picture of what you
+sent, kept for 30 days.</p>
 <p>Trip videos are drawn on our server, which cannot read encrypted tracks. For
 an encrypted trip we ask you first, for each video: if you agree, your device
 decrypts the tracks and sends them for that one video. We use them only to draw
