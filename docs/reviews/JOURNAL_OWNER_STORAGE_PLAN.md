@@ -62,3 +62,7 @@ is about rows and files.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: U2 Do 1 and Acceptance). The revisit condition is this delivery, and the sentence at fault was written as the fix for R1-3, an approved Fix now: the orchestrator corrected it as part of completing that fix instead of handing a unit an instruction known to be wrong. Owner to confirm.
+
+## Round 3 — 2026-12-12, reviewed at 17ce2a9b (fixes only)
+
+No findings. The round cap is reached.
