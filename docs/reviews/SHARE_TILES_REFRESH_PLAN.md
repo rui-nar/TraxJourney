@@ -104,3 +104,23 @@ was tightened for it after the round (Decision 1, U1 Do 6 and Acceptance: a
 local stamp carries a value chosen at process start, and a shared read drops
 what was stamped locally). That change was not reviewed as a plan round; the
 unit review of U1 reads the code against it.
+
+## Unit review U1, round 1 — 2026-12-12, reviewed at f6308a0d (unit/735-u1 against 1dfcd827)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12.
+
+Envelope question, answered by the orchestrator (owner to confirm): a local
+stamp that matches again after Redis recovered and failed a second time is
+inside the envelope when the API made any successful shared read during the
+recovery; it is outside when the API saw no Redis success at all in that
+window, since it then has no way to know Redis came back.
+
+### U1R1-1 — A local stamp matches again after Redis recovered and failed a second time, when no share request for that trip landed in between
+- Trigger: a visitor opens a link while the API's Redis read fails (features kept under a local stamp); Redis answers again and a worker job changes the trip, counted in Redis only; nobody requests that link while Redis answers; Redis fails again and a visitor requests /geo or a tile → the API computes the same local stamp, finds the features and tile folder kept under it, and serves the routes from before the change
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/shared, confidence=verified
+- Decision: Fix now (D3, floor F3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: pending
