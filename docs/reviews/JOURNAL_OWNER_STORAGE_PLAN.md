@@ -113,3 +113,21 @@ Triage approved by the orchestrator under the owner's delegation of
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Integrated review, round 1 — 2026-12-12, reviewed at e1a2118e (feat/726-journal-owner-storage against origin/main; Opus)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12.
+
+Envelope question, answered by the orchestrator: the deploy note of the
+Definition of done is written in the pull request body; the orchestrator
+checks it before merging.
+
+### I1-1 — A companion leaving a trip at the moment the owner deletes it now gets a 500, because the removal helper reads the trip's owner with scalar_one before it takes the write lock
+- Trigger: a companion leaves a trip while the owner deletes it → the trip deletion commits between the route's access check and the helper's owner read → the companion gets a 500 instead of a 204; the trip, the journal rows and the files are gone either way
+- Scores: trigger=plausible, impact=degraded-ux, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a NoResultFound 500 from remove_member or the owner's delete-journal route appears in the API logs or is reported, or the helper gets a caller that runs alongside trip deletion more often (a worker job or a bulk removal)
+- Guard: —
+- Override: —
+- Outcome: open
