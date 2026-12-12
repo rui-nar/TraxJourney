@@ -318,7 +318,8 @@ def _in_scope(sess, scan: DBPhotoUpgradeScan) -> List[_Artifact]:
         for row in sess.exec(select(*_columns(DBJournalEntry)).where(
                 DBJournalEntry.project_id == project.id, mine)
                 .order_by(DBJournalEntry.date, DBJournalEntry.id)).all():
-            found.append(_Artifact("journal", row, runner))
+            # Stored in the trip owner's tree, whoever wrote it (#726).
+            found.append(_Artifact("journal", row, owner))
     return found
 
 

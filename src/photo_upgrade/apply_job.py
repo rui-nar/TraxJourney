@@ -214,7 +214,8 @@ def _client_for(user_info_id: int) -> Optional[ImmichClient]:
 # ── One row ───────────────────────────────────────────────────────────────────
 
 def _owner_dir(scan: DBPhotoUpgradeScan, row: DBPhotoUpgradeSuggestion) -> str:
-    """The user whose tree holds the row's photo, once the runner's right to
+    """The user whose tree holds the row's photo, the trip's owner for a
+    memory and for a journal entry alike (#726), once the runner's right to
     it is re-checked (D3) and the photo is found still listed. Raises
     ``_RowEnds`` with ``stale`` otherwise: a rescan then says why."""
     from api.project_access import effective_role
@@ -241,7 +242,7 @@ def _owner_dir(scan: DBPhotoUpgradeScan, row: DBPhotoUpgradeSuggestion) -> str:
                 author = artifact.user_info_id
                 if author != runner and not (author is None and runner == project.user_info_id):
                     raise _RowEnds("stale", None)
-            owner_dir = runner
+            owner_dir = project.user_info_id
     if artifact is None or artifact.project_id != project.id:
         raise _RowEnds("stale", PHOTO_GONE)
     if row.photo_uuid not in json.loads(artifact.photos_json or "[]"):
@@ -490,10 +491,9 @@ def recover_interrupted_apply(scan_id: int) -> None:
             if done.rowcount == 1:
                 settled[state] += 1
                 if state == "applied" and project is not None:
-                    # Where the replace wrote: a memory's owner, a journal
-                    # entry's runner (as _owner_dir gives it, D3).
-                    owner_dir = (project.user_info_id if row.artifact_kind == "memory"
-                                 else scan.user_info_id)
+                    # Where the replace wrote: the trip owner's tree, for a
+                    # memory and a journal entry alike (as _owner_dir gives it).
+                    owner_dir = project.user_info_id
                     leftovers.append((row.artifact_kind, row.artifact_id, str(owner_dir),
                                       row.photo_uuid))
         sess.commit()
