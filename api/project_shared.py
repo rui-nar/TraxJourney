@@ -217,6 +217,7 @@ def _refresh_share_tiles(project_id: int) -> None:
 
 def _refresh_share_tiles_once(project_id: int) -> None:
     """One share-tile render pass — see :func:`_refresh_share_tiles`."""
+    from api.geo import project_cache_stamp
     from api.share import _build_features, invalidate_share_cache
     from src.tile_renderer import refresh_tile_cache
 
@@ -231,6 +232,7 @@ def _refresh_share_tiles_once(project_id: int) -> None:
     for token in tokens:
         invalidate_share_cache(token)
 
+    stamp = project_cache_stamp(project_id)  # before the read, so a bust wins
     with get_session() as sess:
         project = _repo.get_project_by_id(sess, project_id)
     if project is None:
@@ -238,7 +240,7 @@ def _refresh_share_tiles_once(project_id: int) -> None:
     features = _build_features(project)
 
     for token in tokens:
-        refresh_tile_cache(token, lambda f=features: f)
+        refresh_tile_cache(token, stamp, lambda f=features: f)
 
 
 def _refresh_stats_background(project_id: int) -> None:

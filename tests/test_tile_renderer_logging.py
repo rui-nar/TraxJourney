@@ -3,8 +3,8 @@
 ``_do_prerender`` wraps each tile's render in a bare ``except Exception: pass``
 so one corrupt/failing tile never crashes the background pre-render thread
 pool. That used to be completely silent; it must now also log a ``WARNING``
-naming the token/tile before continuing, without changing the "never crash"
-behavior.
+naming the generation/tile before continuing, without changing the "never
+crash" behavior. Never the share token, which is the link itself (#735).
 """
 from __future__ import annotations
 
@@ -29,11 +29,13 @@ def test_do_prerender_logs_warning_and_does_not_raise_on_render_failure(
     monkeypatch.setattr(tr, "render_tile", boom)
 
     with caplog.at_level(logging.WARNING, logger="src.tile_renderer"):
-        tr._do_prerender("tok123", _FEATURES)  # must not raise
+        tr._do_prerender("tok123", "r7", _FEATURES)  # must not raise
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert warnings, "expected a WARNING log line for the failed pre-render"
-    assert any("tok123" in r.getMessage() for r in warnings)
+    assert any("r7" in r.getMessage() for r in warnings)
+    # The share token is the link itself: never in a log line (#735).
+    assert not any("tok123" in r.getMessage() for r in warnings)
     # .exception()-style call: traceback must be captured, not just the message.
     assert warnings[0].exc_info is not None
 
@@ -48,7 +50,7 @@ def test_do_prerender_leaves_no_partial_tile_on_persistent_failure(tmp_path, mon
         lambda features, z, x, y: (_ for _ in ()).throw(ValueError("boom")),
     )
 
-    tr._do_prerender("tok123", _FEATURES)  # must not raise
+    tr._do_prerender("tok123", "r7", _FEATURES)  # must not raise
 
     token_dir = tmp_path / "tok123"
     assert not token_dir.exists() or not any(token_dir.rglob("*.png"))

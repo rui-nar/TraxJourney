@@ -1,8 +1,8 @@
 """The share-tile cache reads only from inside its own directory.
 
-``get_cached_tile`` is the fast path of ``/api/share/{token}/tiles/...`` and
-runs before the token is looked up, so the token it is given comes straight
-from the URL.
+``get_cached_tile`` is the fast path of ``/api/share/{token}/tiles/...``. The
+route now resolves the token first (#735), but the cache still refuses a token
+or a generation stamp that is not one plain directory name on its own.
 """
 from __future__ import annotations
 
@@ -43,14 +43,30 @@ def cache(monkeypatch, tmp_path):
     "..\\data",  # -> data/data/0/0/0.png on Windows
 ])
 def test_token_that_is_not_one_directory_name_reads_nothing(cache, token):
-    assert tr.get_cached_tile(token, 0, 0, 0) is None
+    assert tr.get_cached_tile(token, "r1", 0, 0, 0) is None
+
+
+@pytest.mark.parametrize("generation", [
+    "..", ".", "", "../tiles", "a/..", "x/../..", "..\\data", "../..",
+])
+def test_generation_that_is_not_one_directory_name_reads_nothing(cache, generation):
+    # "a" and "x" are real directories under the root: as a token, they put
+    # the generation one level below it.
+    for token in ("a", "x"):
+        assert tr.get_cached_tile(token, generation, 0, 0, 0) is None
 
 
 def test_cached_tile_is_returned_for_a_real_token(cache):
     token = "0f8fad5b-d9cb-469f-a165-70867728950e"
-    (cache / token / "0" / "0").mkdir(parents=True)
-    (cache / token / "0" / "0" / "0.png").write_bytes(b"tile")
-    assert tr.get_cached_tile(token, 0, 0, 0) == b"tile"
+    (cache / token / "r1" / "0" / "0").mkdir(parents=True)
+    (cache / token / "r1" / "0" / "0" / "0.png").write_bytes(b"tile")
+    assert tr.get_cached_tile(token, "r1", 0, 0, 0) == b"tile"
+
+
+def test_a_stamp_is_one_plain_directory_name():
+    from api import geo
+    stamp = geo.project_cache_stamp(987654)
+    assert tr._TOKEN.fullmatch(stamp), stamp
 
 
 def test_share_tile_route_does_not_answer_from_outside_the_cache(cache, monkeypatch):

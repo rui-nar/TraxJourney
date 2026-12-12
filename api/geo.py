@@ -8,6 +8,7 @@ from __future__ import annotations
 import gzip as gzip_lib
 import json
 import math
+import secrets
 import time
 import zlib
 from array import array
@@ -607,6 +608,40 @@ project_cache_get = _geo_cache_get
 project_cache_store = _geo_cache_store
 project_cache_generation = _geo_generation
 bust_project_cache = bust_geo_cache
+
+
+# A share link's geometry and tiles are kept under a stamp of the trip's
+# generation (#735, Decision 1). The two counters do not count the same busts —
+# a worker's reach only Redis — so a stamp says which one it was read from, and
+# a number from one never matches the same number from the other. A local
+# number also means nothing to another process, hence a value chosen once per
+# process; and nothing to this one either once Redis has come back and failed
+# again, hence the offset below.
+_STAMP_START = secrets.token_hex(4)
+# Trips this process has handed out a local stamp for since its last shared read.
+_local_stamped: set[int] = set()
+# Added to the local counter in a local stamp. Raised by a shared read that
+# follows a local stamp, so every local stamp issued before it is dropped: the
+# counter itself is left alone, the other caches compare against it.
+_local_stamp_offset: dict[int, int] = {}
+
+
+def project_cache_stamp(project_id: int) -> str:
+    """The trip's generation as a directory-safe string. Read before the load.
+
+    ``"r<n>"`` from the shared counter, ``"l<start>-<n>"`` from this process's own.
+    """
+    shared = _shared_generation(project_id)
+    if shared is not None:
+        with _geo_cache_lock:
+            if project_id in _local_stamped:
+                _local_stamped.discard(project_id)
+                _local_stamp_offset[project_id] = _local_stamp_offset.get(project_id, 0) + 1
+        return f"r{shared}"
+    with _geo_cache_lock:
+        _local_stamped.add(project_id)
+        n = _geo_gen.get(project_id, 0) + _local_stamp_offset.get(project_id, 0)
+    return f"l{_STAMP_START}-{n}"
 
 
 def _linestring(coords: List[List[float]], properties: Dict[str, Any]) -> Dict[str, Any]:
