@@ -71,11 +71,16 @@ The owner states that no trip is encrypted on the production server today
    it would still miss a write made in a worker (route resolve), and would
    depend on every future writer calling it.
 
-2. **Features are built from the trip read fresh**, by row id
-   (`_load_shared_project`'s way), not from the 60 s cached trip object: a
-   build from a stale object would be stamped with the new generation and
-   kept. The token is still resolved through the cached lookup (it gives the
-   row id and answers 404 for a dead link).
+2. **Features are built from the trip read fresh**, by row id, not from the
+   60 s cached trip object: a build from a stale object would be stamped with
+   the new generation and kept. The read is the one the owner's
+   full-resolution geo route makes — with the tracks, without the elevation
+   profiles (`get_project(..., include_elevation=False)`); *not*
+   `_load_shared_project`, whose light load carries no track and would turn
+   every activity into a straight line (R1-1). The token is still resolved
+   through the cached lookup (it gives the row id and answers 404 for a dead
+   link). One build runs at a time per token and generation; requests that
+   arrive meanwhile wait for it and share its result (R1-6).
 
 3. **Tiles live under their generation:**
    `data/tiles/<token>/<generation>/<z>/<x>/<y>.png`. Writing a tile for a
@@ -87,7 +92,9 @@ The owner states that no trip is encrypted on the production server today
 4. **The tile route resolves the token before it reads the disk.** A revoked
    link, a deleted trip and a deleted account answer 404 whatever is on disk.
    The lookup is the 60 s cached one, so a tile served from disk still costs
-   no database read in the common case.
+   no database read in the common case. When that lookup is cold it loads the
+   trip, and the generation read can be a Redis call: both run in the thread
+   pool, never on the event loop (R1-5).
 
 5. **The whole tile folder is emptied when the API starts.** Without Redis the
    generation counter restarts at zero with the process, so tiles from before
@@ -105,14 +112,18 @@ The owner states that no trip is encrypted on the production server today
 7. **The five writers call `queue_share_tiles_refresh`.** With Decisions 1–4
    the link is already correct without it; the call evicts the 60 s share
    lookups (low-res geometry, details, preview card) in the calling process
-   and renders the tiles ahead of the next visitor. For the encrypted-field
+   and, where the refresh runs in the API process, renders the tiles ahead of
+   the next visitor (in a worker the render is best effort; tiles are then
+   drawn on demand). For the encrypted-field
    write, which runs in a request of the API process, that makes every share
    route follow at once. For the three that can run in a worker the 60 s
    residual of #712's Decision 7a remains for those lookups; it holds no
    route that was not already public a minute earlier.
 
-8. **Tiles are sent `Cache-Control: no-cache` with an `ETag`** made of the
-   generation; a matching `If-None-Match` answers 304. A cache may keep a tile
+8. **Tiles are sent `Cache-Control: no-cache` with an `ETag`** made of a
+   value chosen when the API starts and the generation; a matching
+   `If-None-Match` answers 304. The start value is what keeps a number that
+   comes round again after a restart from confirming an old tile (R1-2). A cache may keep a tile
    but must ask before using it. *Rules out* putting the generation in the
    address: installed builds that still use tiles build the address
    themselves.
@@ -134,6 +145,13 @@ REVIEW.md defaults apply, with these additions:
   their device already holds. Outside the envelope.
 - Old clients that draw raster tiles keep working at the same address.
 - Pre-rendering to zoom 14 on the first `/geo` of a link stays as it is.
+  With a broker, a pre-render started by a worker job may not outlive the
+  job; drawing on demand is enough there (envelope answer, round 1).
+- Route changes that never call `bust_geo_cache` are outside this plan,
+  except the one named in round 1: account deletion taking the deleted
+  user's rows out of other users' trips, which U2 makes bust those trips.
+- The server confirming a changed tile as unchanged (a false 304) is inside
+  the envelope (envelope answer, round 1).
 
 ## Boundaries crossed
 
@@ -195,6 +213,8 @@ REVIEW.md defaults apply, with these additions:
      `get_or_build_features(token, generation, build)` returns the cached
      features only when the stamp matches; otherwise builds, stores under the
      stamp it was given and schedules the pre-render for that generation.
+     One build per token and generation: concurrent callers wait for it.
+     Correct the docstring, which claims that today.
   2. Tile paths gain the generation folder. `get_cached_tile`,
      `get_or_create_tile`, `_do_prerender`, `refresh_tile_cache` take the
      generation. Creating the folder of a generation removes the token's
@@ -204,17 +224,25 @@ REVIEW.md defaults apply, with these additions:
      once from the API's lifespan before requests are served, not from a
      worker. A failure is logged (type only) and does not stop the start.
   4. `api/share.py`: a helper that, for a token, resolves it (404 as today),
-     reads the generation, and builds features from `_load_shared_project`.
-     `/geo` and the tile route use it. The tile route resolves the token
-     first, then reads the disk; it sends `Cache-Control: no-cache` and
-     `ETag: "<generation>"`, and answers 304 to a matching `If-None-Match`
-     without reading the tile.
+     reads the generation, and builds features from a fresh read by row id
+     with tracks (Decision 2). `/geo` and the tile route use it. The tile
+     route resolves the token first, then reads the disk — all of it in the
+     thread pool, nothing that can block on the event loop; it sends
+     `Cache-Control: no-cache` and `ETag: "<start value>-<generation>"`, and
+     answers 304 to a matching `If-None-Match` without reading the tile.
   5. `_refresh_share_tiles_once` reads the generation before loading the trip
      and passes it on.
 - **Acceptance** (new tests unless named):
   - after `bust_geo_cache` alone — no refresh queued — `/geo` returns the new
     routes and a tile request renders from them, although the old tile is on
-    disk;
+    disk; the fixture activities carry real tracks of more than two points
+    and the test asserts the coordinates returned, not their count;
+  - twenty concurrent requests after a bust build the features once;
+  - an ETag issued before a simulated restart (new start value, generation
+    back at 0) answers 200, not 304;
+  - the tile route awaits nothing but the thread pool before its response
+    (a test that fails if the token lookup or the generation read is called
+    on the event-loop thread);
   - the same with the refresh run by a stand-in for another process (the
     renderer's cache of the "API" untouched by it);
   - a build that starts before a bust and ends after it is not kept for the
@@ -257,13 +285,19 @@ REVIEW.md defaults apply, with these additions:
   2. `delete_project`: after the commit, `invalidate_tile_cache` for each of
      the trip's tokens, beside the existing `invalidate_share_cache`.
   3. Account deletion: collect the tokens of the trips it deletes before they
-     go; after the commit evict lookups and tiles for each.
+     go; after the commit evict lookups and tiles for each. It also takes the
+     deleted user's rows out of other users' trips: after the commit, call
+     `bust_geo_cache` for each of those trips (`api/auth.py` and
+     `api/admin.py` are its two callers; do it inside
+     `src/auth/account_deletion.py` if the trips are known there, otherwise
+     escalate).
 - **Acceptance:** one test per writer that the refresh is queued for the
   right trip (with `enqueue` stubbed to record, as #712's acceptance did);
   for the encrypted-field write, that the share lookups of the holder trip
   are evicted before the response; deleting a trip, and deleting an account,
   leave no tile folder for their tokens and their link answers 404; a failing
-  tile eviction does not undo the deletion. Whole suite collects; the new
+  tile eviction does not undo the deletion; deleting an account whose rows
+  sat in another user's trip bumps that trip's generation. Whole suite collects; the new
   file and `tests/test_project_shares_api.py` pass.
 - **Out of scope:** any other caller of `bust_geo_cache`; the choke-point
   variant (queueing from inside `bust_geo_cache`); `tile_renderer` itself.
