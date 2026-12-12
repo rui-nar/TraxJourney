@@ -214,4 +214,4 @@ Triage approved by the orchestrator under the owner's delegation of
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (4ff2a996)
