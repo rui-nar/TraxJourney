@@ -520,6 +520,34 @@ void main() {
   });
 
   testWidgets(
+      'a trip already longer than the plan covers: the run stops at the '
+      'first batch, with one sentence (#732)', (tester) async {
+    final server = _Server()
+      ..memory = ((_) => _json(402, {
+            ..._quota('trip_days'),
+            'limit': 100,
+            'used': 120,
+            'needed': 120,
+          }))
+      ..summaries = [_summary()];
+    await _pumpScreen(tester, server,
+        steps: [for (var i = 1; i <= 10; i++) _step(i)]);
+
+    await _tap(tester, find.text('Import 10 steps'));
+
+    expect(server.posts('/api/memories/'), hasLength(8));
+    expect(notifier.stepsNotStarted, 2);
+    expect(notifier.stoppedAtLimit, isTrue);
+    expect(
+        find.text('10 steps were not imported. This trip is longer than your '
+            'plan covers.'),
+        findsOneWidget);
+    expect(find.textContaining('outside the days'), findsNothing);
+    expect(find.byType(PlanPicker), findsOneWidget);
+    _expectNoRawText();
+  });
+
+  testWidgets(
       'trip_days refusals: the run goes on and the steps are grouped under '
       'one line', (tester) async {
     final server = _Server()

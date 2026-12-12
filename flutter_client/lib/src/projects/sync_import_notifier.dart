@@ -6,6 +6,7 @@ import '../billing/billing_service.dart';
 import '../core/project_ref.dart';
 import '../crypto/encryption.dart';
 import '../crypto/encryption_service.dart' show encryptionRefusalMessage;
+import 'polarsteps_import_notifier.dart' show endsImportRun;
 
 class SyncImportNotifier extends ChangeNotifier {
   final ApiClient _api;
@@ -240,10 +241,11 @@ class SyncImportNotifier extends ChangeNotifier {
   /// The run met an account-level refusal (#716): nothing further starts.
   bool _stopped = false;
 
-  /// Keep a plan refusal for the dialog's sheet: an account-level one ends the
-  /// run and wins over a `trip_days` one, which does not (#716, Decision 6).
+  /// Keep a plan refusal for the dialog's sheet: one that ends the run wins
+  /// over a `trip_days` one about a single step's date, which does not (#716,
+  /// Decision 6; [endsImportRun]).
   void _recordRefusal(QuotaError quota) {
-    if (quota.resource != 'trip_days') {
+    if (endsImportRun(quota)) {
       if (!_stopped) quotaError = quota;
       _stopped = true;
     } else {

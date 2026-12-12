@@ -38,8 +38,14 @@ class ImportFailure {
 /// Whether a refusal ends an import run (#716, Decision 6): every limit but
 /// the trip's length is about the account, so the next step would be refused
 /// too. A `trip_days` refusal is about one step's date, and later steps inside
-/// the covered span still fit.
-bool endsImportRun(QuotaError quota) => quota.resource != 'trip_days';
+/// the covered span still fit — unless the trip is already longer than the
+/// plan covers (#732): the server then refuses every addition to it, whatever
+/// its date, and reports the trip's length as `used`.
+bool endsImportRun(QuotaError quota) {
+  if (quota.resource != 'trip_days') return true;
+  final limit = quota.limit;
+  return limit != null && quota.used > limit;
+}
 
 /// What a re-sync or replace of one imported step's photos came to
 /// ([PolarstepsImportNotifier.resyncStepPhotos]).
