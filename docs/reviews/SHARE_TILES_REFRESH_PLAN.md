@@ -215,3 +215,22 @@ Triage approved by the orchestrator under the owner's delegation of
 - Guard: —
 - Override: —
 - Outcome: fixed (4ff2a996)
+
+## Delivery
+
+Split not shown to the owner before dispatch: silent run (owner's delegation
+of 2026-12-12). Reviews moved to Opus from integrated round 2: the Fable limit
+was reached.
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Tiles per generation; token resolved before disk; ETag of the bytes; single-flight | Opus | S4 | 1 (relaunched after Docker went down; U1R1-1 fixed by the same implementer) | no | yes | U1R1-1 (fixed), I1-1, I2-1 |
+| U2 | The five writers, worker refresh, tile cleanup on trip and account deletion | Opus | S4 | 1 (relaunched after Docker went down) | no | yes | U2R1-1 (guard), I1-2 |
+| G1 | Guard U2R1-1 | Sonnet | — | 1 | no | yes | — |
+| F1 | Fixes I1-1, I1-2, I2-1: a worker writes no tiles; liveness check after writes | Opus | S4 | 1 | no | yes | I2-1, I3-1 |
+| F2 | Fix I3-1: role environment variable leaking between tests | Sonnet | — | 1 | no | yes | — |
+| F3 | Flaky tests/test_import_replace.py: pre-render threads reaching other tests' databases | Opus | S4 | 1 | X3 (Scope widened to tests/test_import_replace.py) | yes | — |
+
+F3 found that the flake was test isolation only (the in-memory test engine
+shares one connection; production pools connections). On the way it found
+a production defect on main, unrelated to this plan: #767.
