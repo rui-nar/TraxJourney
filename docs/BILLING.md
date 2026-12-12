@@ -80,7 +80,9 @@ Two rules keep this from being obnoxious:
 Storage and trip length are attributed to the **trip owner**: a companion
 uploading photos to a shared trip, or dating a memory outside its span, spends
 the owner's allowance, because it is the owner's trip and the owner's directory
-the files land in.
+the files land in. This holds for memory photos and for journal photos alike: a
+companion's journal stays private to them, but its photos are stored in, and
+counted against, the trip owner's storage (#726).
 
 Videos are the exception: on a shared trip the **requester** renders and is
 charged — a companion's render counts against the companion's own monthly quota
@@ -446,8 +448,6 @@ limits.
 
 Out of scope of #716, to be tracked as issues:
 
-- journal photos are stored against the author's storage, while the over-plan
-  check on the same route looks at the owner;
 - the album-upgrade banner keeps its own "Upgrade your plan" route;
 - the pending-sync dialog posts memories without a Polarsteps step id, so
   "Complete the import" cannot reach them.

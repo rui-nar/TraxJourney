@@ -4,8 +4,9 @@ Journal entries are private to their author: with travel companions a shared
 project holds entries from several users, and project reads only ever return
 the requesting user's own (a NULL author is a legacy row owned by the project
 owner). Only the author may edit/delete an entry. Memory photos, by contrast,
-are shared trip content and live canonically under the project OWNER's data
-dir regardless of which editor uploaded them.
+are shared trip content. Both memory and journal photos live canonically under
+the project OWNER's data dir regardless of which editor uploaded them (#726,
+tests/test_journal_owner_storage.py).
 
 Also covers the visible-index translation: item indices sent by a client refer
 to its *visible* item list (other users' journal items are hidden), so
