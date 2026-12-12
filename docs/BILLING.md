@@ -75,6 +75,11 @@ Two rules keep this from being obnoxious:
   already over the limit when enforcement was switched on stays fully editable —
   it just cannot grow — and clearing a date is never refused.
 
+Both rules are about this check alone. A trip that is already longer than the
+plan covers is also *over its plan*: adding to it is paused whatever the date
+(see [Over the plan](#over-the-plan)), while editing what it holds stays
+allowed.
+
 ### Whose allowance
 
 Storage and trip length are attributed to the **trip owner**: a companion
@@ -405,6 +410,11 @@ background fetches have finished.
 - **It continues past `trip_days`.** Each step is judged on its own date, so
   later steps inside the covered span still fit. Refused steps are grouped
   under one line, "outside the days your plan covers".
+- **Unless the trip is already longer than the plan covers.** Every addition
+  to such a trip is refused, whatever its date; the refusal then reports the
+  trip's length as `used`, above `limit`. That ends the run like an
+  account-level refusal, with "This trip is longer than your plan covers."
+  The pending-sync dialog follows the same rule.
 - **It waits for the photos.** The import screen stays open while the summary
   reports `pending`, polling every three seconds for up to five minutes. It
   then says what happened: memories added, steps not imported with the reason,
@@ -454,9 +464,6 @@ Out of scope of #716, to be tracked as issues:
 
 Also known:
 
-- A trip that is already longer than the plan covers refuses every imported
-  step with `trip_days`, and the import does not stop early: each step is
-  tried and refused.
 - The from-url route writes its record on the request path, not in the
   background, so a slow or failing write slows or fails the post itself. (When
   the write of a `left_out` record fails, it is logged and the 402 still goes
