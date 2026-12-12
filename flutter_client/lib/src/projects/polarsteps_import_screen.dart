@@ -8,6 +8,7 @@ import '../core/project_ref.dart';
 import 'photos_left_out_banner.dart';
 import 'polarsteps_import_notifier.dart';
 import 'project_notifier.dart';
+import 'trip_import_signal.dart';
 
 /// Said when the wait for the photos ends at its ceiling (#716).
 const kPhotosStillFetching = 'Some photos are still being fetched. They will '
@@ -133,6 +134,9 @@ class _PolarstepsImportScreenState
   Future<void> _afterRun(PolarstepsImportNotifier notifier,
       ProjectNotifier projectNotifier) async {
     final projectRef = widget.projectRef;
+    // For a screen with a trip notifier of its own (the view screen), and
+    // whether or not this screen is still open (#730).
+    if (notifier.runChangedTrip) tripImportSignal.finished(projectRef);
     // Off this screen, only while the app still has this trip open, as for a
     // re-sync (I2-1): the notifier is app-wide.
     if (notifier.runChangedTrip &&
@@ -232,6 +236,7 @@ class _PolarstepsImportScreenState
     }
 
     final outcome = await notifier.resyncStepPhotos(step, replace: replace);
+    if (outcome.prepared) tripImportSignal.finished(projectRef);
 
     // Off this screen, only while the app still has this trip open: the
     // notifier is app-wide, and a load replaces whatever trip is open — the

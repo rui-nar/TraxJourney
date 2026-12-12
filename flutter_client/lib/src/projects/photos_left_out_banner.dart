@@ -23,7 +23,6 @@ import '../api/client.dart' show api;
 import '../billing/billing_service.dart';
 import '../billing/owner_limit_dialog.dart';
 import '../billing/upgrade_sheet.dart';
-import '../core/project_ref.dart';
 import 'project_notifier.dart';
 
 /// What a plan refusal means, in one sentence: in the payer's words when
@@ -69,18 +68,11 @@ class PhotosLeftOutBanner extends StatefulWidget {
   final Future<void> Function(BuildContext context, QuotaError quota)?
       onSeePlans;
 
-  /// Reloads [notifier]'s trip once the import screen is closed. The import
-  /// screen reloads the app-wide trip notifier only; a host with a notifier of
-  /// its own (the view screen) passes this, or it would keep showing the trip
-  /// as it was before the import (I1-2).
-  final void Function(ProjectRef ref)? reloadAfterImport;
-
   const PhotosLeftOutBanner({
     super.key,
     required this.notifier,
     this.onCompleteImport,
     this.onSeePlans,
-    this.reloadAfterImport,
   });
 
   @override
@@ -144,12 +136,9 @@ class _PhotosLeftOutBannerState extends State<PhotosLeftOutBanner> {
           Uri(path: '/polarsteps-import', queryParameters: ref.routeParams)
               .toString());
     }
-    final reload = widget.reloadAfterImport;
-    final held = widget.notifier.ref;
-    // Only while the host still holds the trip the import was for.
-    if (mounted && reload != null && held != null && held == ref) {
-      reload(held);
-    }
+    // The trip itself is reloaded by whoever holds it, when an import says it
+    // changed it (TripImportSignal, #730) — not for having been to the import
+    // screen and back.
     _reread();
   }
 

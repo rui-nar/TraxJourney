@@ -85,6 +85,28 @@ void main() {
       expect(notifier.error, isNull);
     });
 
+    test('a trip already longer than the plan covers stops the loop (#732)',
+        () async {
+      final overLong = jsonEncode({
+        'detail': 'This trip is 120 days long, and your plan covers 100.',
+        'code': 'quota_exceeded',
+        'resource': 'trip_days',
+        'plan': 'free',
+        'limit': 100,
+        'used': 120,
+        'needed': 120,
+      });
+      final mock = _StepServer((_) => http.Response(overLong, 402));
+      final notifier = _psNotifier(mock);
+
+      final created = await notifier.importSelected(_ownedRef);
+
+      expect(created, 0);
+      expect(mock.memoryPosts, 1);
+      expect(notifier.quotaError?.resource, 'trip_days');
+      expect(notifier.error, isNull);
+    });
+
     test('a trip_days refusal does not stop it', () async {
       final mock = _StepServer((step) => step == 0
           ? http.Response(_quotaBody, 402)

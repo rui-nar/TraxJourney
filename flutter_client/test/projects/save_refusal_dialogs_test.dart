@@ -7,6 +7,7 @@
 /// instead; any other failure still shows its banner and opens no sheet.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -59,6 +60,44 @@ void _answer(String write, int status, String body) {
         }
         return http.Response('{}', 404);
       }));
+}
+
+/// Like [_answer], but [write] is answered only when the returned completer
+/// is completed: the save stays in flight until the test says so.
+Completer<http.Response> _answerLater(String write) {
+  final answer = Completer<http.Response>();
+  api = ApiClient(
+      baseUrl: '',
+      httpClient: MockClient((req) async {
+        if ('${req.method} ${req.url.path}' == write) return answer.future;
+        return http.Response('{}', 404);
+      }));
+  return answer;
+}
+
+/// #731: [dialog] is dismissed while its save is in flight, then the server
+/// refuses the save on a plan limit. The sheet opens once, on the screen
+/// underneath, and nothing is left on [n] to open it again later.
+Future<void> _dismissThenRefuse(
+  WidgetTester tester, {
+  required Type dialog,
+  required Completer<http.Response> answer,
+  required ProjectNotifier n,
+}) async {
+  await tester.pump();
+  Navigator.of(tester.element(find.byType(dialog))).pop();
+  await _settle(tester);
+  expect(find.byType(dialog), findsNothing);
+  expect(find.byType(PlanPicker), findsNothing);
+
+  answer.complete(http.Response(_refusal(), 402));
+  await _settle(tester);
+
+  expect(find.byType(PlanPicker), findsOneWidget);
+  expect(n.quotaError, isNull);
+  await _closeSheet(tester);
+  expect(find.byType(PlanPicker), findsNothing);
+  expect(n.quotaError, isNull);
 }
 
 /// Opens [dialog] through a real showDialog(), like the app does.
@@ -219,6 +258,18 @@ void main() {
       expect(n.itemsFacet.items, isEmpty);
     });
 
+    testWidgets('dismissed while saving, then refused: one sheet, nothing left',
+        (tester) async {
+      final answer = _answerLater('POST /api/memories/');
+      final n = _notifier();
+      await _open(tester, MemoryDialog(notifier: n, initialDate: '2026-01-01'));
+      await typeTitle(tester);
+
+      await tester.tap(find.text('Save'));
+      await _dismissThenRefuse(tester,
+          dialog: MemoryDialog, answer: answer, n: n);
+    });
+
     testWidgets('a refused update (trip length) keeps the dialog too',
         (tester) async {
       _answer('PUT /api/memories/m1', 402, _refusal());
@@ -346,6 +397,19 @@ void main() {
       expect(n.itemsFacet.items, isEmpty);
     });
 
+    testWidgets('dismissed while saving, then refused: one sheet, nothing left',
+        (tester) async {
+      final answer = _answerLater('POST /api/journal/');
+      final n = _notifier();
+      await _open(
+          tester, JournalDialog(notifier: n, initialDate: '2026-01-01'));
+      await typeNotes(tester);
+
+      await tester.tap(find.text('Save'));
+      await _dismissThenRefuse(tester,
+          dialog: JournalDialog, answer: answer, n: n);
+    });
+
     testWidgets('a refused update (trip length) keeps the dialog too',
         (tester) async {
       _answer('PUT /api/journal/j1', 402, _refusal());
@@ -424,6 +488,17 @@ void main() {
       expect(find.text('Save'), findsOneWidget);
     });
 
+    testWidgets('dismissed while saving, then refused: one sheet, nothing left',
+        (tester) async {
+      final answer = _answerLater('POST /api/projects/Trip/segments');
+      final n = withActivities();
+      await openCreate(tester, n);
+
+      await tester.tap(find.text('Save'));
+      await _dismissThenRefuse(tester,
+          dialog: SegmentDialog, answer: answer, n: n);
+    });
+
     testWidgets('a refused update keeps the dialog and opens one sheet',
         (tester) async {
       _answer('PUT /api/projects/Trip/segments/s1', 402, _refusal());
@@ -458,6 +533,55 @@ void main() {
       expect(find.byType(SegmentDialog), findsNothing);
       expect(find.byType(PlanPicker), findsNothing);
       expect(n.error, 'Server exploded');
+    });
+  });
+
+  group('dismissed while saving, then refused (#731)', () {
+    testWidgets('person: one sheet, nothing left', (tester) async {
+      final answer = _answerLater('POST /api/people/');
+      final n = _notifier();
+      await _open(tester, PersonFormDialog(notifier: n));
+      await tester.enterText(
+          find.widgetWithText(TextFormField, 'Name'), 'Alice');
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+      await _dismissThenRefuse(tester,
+          dialog: PersonFormDialog, answer: answer, n: n);
+    });
+
+    testWidgets('encounter: one sheet, nothing left', (tester) async {
+      final answer = _answerLater('POST /api/encounters/');
+      final n = _notifier()
+        ..itemsFacetWriter.setPeople([
+          {'id': 1, 'name': 'Alice'},
+        ]);
+      await _open(
+          tester,
+          EncounterDialog(
+              notifier: n, initialDate: '2026-01-01', initialPersonId: 1));
+
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+      await _dismissThenRefuse(tester,
+          dialog: EncounterDialog, answer: answer, n: n);
+    });
+
+    testWidgets('any other failure after a dismissal opens no sheet',
+        (tester) async {
+      final answer = _answerLater('POST /api/people/');
+      final n = _notifier();
+      await _open(tester, PersonFormDialog(notifier: n));
+      await tester.enterText(
+          find.widgetWithText(TextFormField, 'Name'), 'Alice');
+      await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+      await tester.pump();
+      Navigator.of(tester.element(find.byType(PersonFormDialog))).pop();
+      await _settle(tester);
+
+      answer.complete(http.Response('boom', 500));
+      await _settle(tester);
+
+      expect(find.byType(PlanPicker), findsNothing);
+      expect(n.quotaError, isNull);
     });
   });
 

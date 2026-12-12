@@ -21,6 +21,7 @@ import 'package:traxjourney_client/src/billing/plan_picker.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/polarsteps_import_notifier.dart';
 import 'package:traxjourney_client/src/projects/polarsteps_import_screen.dart';
+import 'package:traxjourney_client/src/projects/trip_import_signal.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
@@ -517,6 +518,59 @@ void main() {
 
     expect(find.text('Complete the import'), findsNothing);
     expect(find.textContaining('left out'), findsNothing);
+  });
+
+  testWidgets(
+      'a trip already longer than the plan covers: the run stops at the '
+      'first batch, with one sentence (#732)', (tester) async {
+    final server = _Server()
+      ..memory = ((_) => _json(402, {
+            ..._quota('trip_days'),
+            'limit': 100,
+            'used': 120,
+            'needed': 120,
+          }))
+      ..summaries = [_summary()];
+    await _pumpScreen(tester, server,
+        steps: [for (var i = 1; i <= 10; i++) _step(i)]);
+
+    await _tap(tester, find.text('Import 10 steps'));
+
+    expect(server.posts('/api/memories/'), hasLength(8));
+    expect(notifier.stepsNotStarted, 2);
+    expect(notifier.stoppedAtLimit, isTrue);
+    expect(
+        find.text('10 steps were not imported. This trip is longer than your '
+            'plan covers.'),
+        findsOneWidget);
+    expect(find.textContaining('outside the days'), findsNothing);
+    expect(find.byType(PlanPicker), findsOneWidget);
+    _expectNoRawText();
+  });
+
+  testWidgets(
+      'a run that added memories says so once, app-wide; a run that added '
+      'nothing says nothing (#730)', (tester) async {
+    final changed = <ProjectRef?>[];
+    void listen() => changed.add(tripImportSignal.last);
+    tripImportSignal.addListener(listen);
+    addTearDown(() => tripImportSignal.removeListener(listen));
+
+    final refused = _Server()
+      ..memory = ((_) => _json(402, _quota('storage')))
+      ..summaries = [_summary()];
+    await _pumpScreen(tester, refused, steps: [_step(1), _step(2)]);
+    await _tap(tester, find.text('Import 2 steps'));
+    expect(changed, isEmpty);
+    await _closeSheet(tester);
+
+    final partly = _Server()
+      ..memory = ((step) => step == 2 ? _json(402, _quota('trip_days')) : null)
+      ..summaries = [_summary()];
+    await _pumpScreen(tester, partly, steps: [_step(1), _step(2)]);
+    await _tap(tester, find.text('Import 2 steps'));
+    expect(changed, hasLength(1));
+    expect(changed.single?.id, 'Trip');
   });
 
   testWidgets(

@@ -28,6 +28,7 @@ import 'facets/project_facet_providers.dart';
 import 'map_panel.dart';
 import 'people_screen.dart';
 import 'photos_left_out_banner.dart';
+import 'trip_import_signal.dart';
 import 'project_add_fab.dart';
 import 'project_notifier.dart';
 import 'project_service.dart';
@@ -51,7 +52,18 @@ class _ViewProjectService extends ProjectService {}
 class ViewProjectNotifier extends ProjectNotifier {
   bool _disposed = false;
 
-  ViewProjectNotifier._internal(_ViewProjectService super.svc);
+  ViewProjectNotifier._internal(_ViewProjectService super.svc) {
+    tripImportSignal.addListener(_onTripImported);
+  }
+
+  /// An import has ended and changed a trip (#730): reload when it is the one
+  /// this screen shows. The import screen cannot reach this notifier, and the
+  /// run can end after that screen was left.
+  void _onTripImported() {
+    final held = ref;
+    if (_disposed || held == null || tripImportSignal.last != held) return;
+    reloadAfterImport(held);
+  }
 
   factory ViewProjectNotifier() {
     final svc = _ViewProjectService();
@@ -61,6 +73,7 @@ class ViewProjectNotifier extends ProjectNotifier {
   @override
   void dispose() {
     _disposed = true;
+    tripImportSignal.removeListener(_onTripImported);
     super.dispose();
   }
 
@@ -107,9 +120,9 @@ class ViewProjectNotifier extends ProjectNotifier {
     // place, notifying through the same camera-idle gate.
   }
 
-  /// Reload [ref] after the import screen closes, and poll for the photos it
+  /// Reload [ref] once an import has changed it, and poll for the photos it
   /// queued, as the import screen does for the app-wide notifier — which this
-  /// screen does not use (#716, I1-2).
+  /// screen does not use (#716, I1-2; #730).
   void reloadAfterImport(ProjectRef ref) {
     loadView(ref);
     startPhotoPolling(ref);
@@ -542,10 +555,7 @@ class _ViewBodyState extends State<_ViewBody> with TickerProviderStateMixin {
             },
           ),
           // ── Photos an import left out (#716) ─────────────────────────────
-          PhotosLeftOutBanner(
-            notifier: notifier,
-            reloadAfterImport: notifier.reloadAfterImport,
-          ),
+          PhotosLeftOutBanner(notifier: notifier),
           // ── Degraded-route upgrade banner (issue #207) ───────────────────
           Selector<ViewProjectNotifier, bool>(
             selector: (_, n) => n.degradedRouteUpgradeAvailable,
