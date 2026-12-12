@@ -435,14 +435,16 @@ class ProjectCoreMixin:
         for item in items:
             sess.delete(item)
 
-        # Delete memories (photos on disk are left — no user_id available here)
+        # Delete memories. Their photo folders are the caller's to remove
+        # after the commit (the delete-trip route does, api/projects.py).
         memories = sess.exec(
             select(DBMemory).where(DBMemory.project_id == row.id)
         ).all()
         for mem in memories:
             sess.delete(mem)
 
-        # Delete journal entries (photos on disk are left — no user_id available here)
+        # Delete journal entries. Their photo folders, in the trip owner's tree
+        # whoever wrote them (#726), are the caller's to remove after the commit.
         journals = sess.exec(
             select(DBJournalEntry).where(DBJournalEntry.project_id == row.id)
         ).all()
