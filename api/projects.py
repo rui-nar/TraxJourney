@@ -28,8 +28,10 @@ all share.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Any, Dict, List, Optional
 
 from models.db import get_session
@@ -49,6 +51,7 @@ from api.geo import (
     project_cache_get,
     project_cache_store,
 )
+from api.photo_locks import photo_lock
 from api.project_access import require_role, resolve_trip
 from src.project.elevation_codec import build_elevation_payload
 from api.project_shared import (
@@ -76,6 +79,7 @@ from models.project_db import (
 from models.user import LocalUser, UserInfo, PolarstepsToken, StravaToken
 from src.api.polarsteps_client import PolarstepsClient, format_step
 from src.billing.entitlements import ensure_project_quota, ensure_trip_days_quota
+from src.billing.usage import _inside_user_dir, unlink_and_record
 from src.models.activity import parse_activities_or_log
 from src.models.project import (
     DEFAULT_SLEEPING_GROUPS,
@@ -97,6 +101,7 @@ from src.project.repo_transfer import _is_name_clash
 from src.project.project_repo import _compute_stats
 from src.utils import photo_fetches
 from src.utils.logging import get_logger
+from src.utils.photo_paths import photo_files, photo_folder
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -1159,6 +1164,63 @@ def sync_check(
     return {"strava": strava_results, "polarsteps": ps_results}
 
 
+def _remove_photo_folder(data_dir: str, owner_id: int, folder_name: str, content_id: Any) -> None:
+    """Remove ``users/<owner_id>/<folder_name>/<content_id>/`` and uncount its
+    photos, for a memory or journal entry whose row is already deleted.
+
+    Every photo on disk there goes, not a list read earlier: a placement that
+    lost the race has written and counted its files. Anything else in the
+    folder (a share copy, a temp file) goes uncounted, as when one memory is
+    deleted. Only a folder that is exactly that path on disk is touched: an id
+    that is not a positive integer, or a folder that is a link or resolves
+    anywhere else, is refused.
+    """
+    if isinstance(content_id, bool) or not isinstance(content_id, int) or content_id <= 0:
+        _log.warning("refused to remove %s folder %r of user %s", folder_name, content_id, owner_id)
+        return
+    folder = photo_folder(data_dir, owner_id, folder_name, content_id)
+    if not folder.exists() and not folder.is_symlink():
+        return
+    expected = photo_folder(Path(data_dir).resolve(), owner_id, folder_name, content_id)
+    if (folder.is_symlink() or not folder.is_dir() or folder.resolve() != expected
+            or not _inside_user_dir(owner_id, [folder])):
+        _log.warning("refused to remove %s: not user %s's own %s folder",
+                     folder, owner_id, folder_name)
+        return
+    names = {p.stem.removesuffix("_thumb") for p in folder.glob("*.jpg")}
+    unlink_and_record(owner_id, photo_files(folder, names))
+    shutil.rmtree(folder)
+
+
+def _remove_trip_photo_files(project_id: int, owner_id: int,
+                             memory_ids: List[int], journal_ids: List[int]) -> None:
+    """After a trip's deletion is committed: remove its memory and journal
+    photo folders from the owner's tree, where every one of them is stored
+    (#726), and give the bytes back to the owner.
+
+    Each folder under its entry's photo lock, so a photo writer that holds it
+    finishes first (and finds its row gone) and its files are never counted
+    back twice. The lock is taken only here, never while a database write is
+    open: every photo writer takes the lock first and the database second.
+    A failure is logged and leaves the trip deleted; the nightly reconcile
+    settles the counter.
+    """
+    import api.journal as journal_module
+    import api.memories as memories_module
+
+    for kind, folder_name, data_dir, ids in (
+        ("memory", "memories", memories_module._DATA_DIR, memory_ids),
+        ("journal", "journal", journal_module._DATA_DIR, journal_ids),
+    ):
+        for content_id in ids:
+            try:
+                with photo_lock(kind, content_id):
+                    _remove_photo_folder(data_dir, owner_id, folder_name, content_id)
+            except Exception as exc:
+                _log.warning("deleted trip %s: removing the photos of %s %s failed (%s)",
+                             project_id, kind, content_id, type(exc).__name__)
+
+
 @router.delete("/{trip_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a project")
 def delete_project(
     trip_id: str,
@@ -1168,6 +1230,15 @@ def delete_project(
     with get_session() as sess:
         row = resolve_trip(sess, user_info_id, trip_id, min_role="owner")
         project_id = row.id
+        owner_id = row.user_info_id
+        # Take the database's write lock before reading which memories and
+        # journal entries go: one created after this read would otherwise go
+        # with the trip and leave its folder behind.
+        bump_lock_version(sess, project_id)
+        memory_ids = list(sess.exec(
+            select(DBMemory.id).where(DBMemory.project_id == project_id)).all())
+        journal_ids = list(sess.exec(
+            select(DBJournalEntry.id).where(DBJournalEntry.project_id == project_id)).all())
         # Read before the row goes: the share module caches the trip per token
         # for up to 60s, and those entries are dropped after the commit.
         share_tokens = [t for t in (row.share_token, row.share_token_no_memories) if t]
@@ -1193,6 +1264,8 @@ def delete_project(
         from api.share import invalidate_share_cache
         for token in share_tokens:
             invalidate_share_cache(token)
+        # Its photos, now that no row names them.
+        _remove_trip_photo_files(project_id, owner_id, memory_ids, journal_ids)
     # Another trip holding the surviving pieces shows them renumbered.
     for other_id in renamed_ids:
         bust_project_cache(other_id)

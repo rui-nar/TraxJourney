@@ -332,7 +332,10 @@ def _summary(sess, scan: DBPhotoUpgradeScan) -> dict:
     return {"counts": counts,
             "confidence": {"high": high, "low": counts["proposed"] - high},
             "selected": selected, "selected_bytes_delta": int(delta),
-            "storage": _storage(sess, scan.user_info_id)}
+            # The trip owner's: every photo of the trip is stored and counted
+            # there, a companion's journal photos too (#726). A scan goes with
+            # its trip, so the trip is there.
+            "storage": _storage(sess, sess.get(DBProject, scan.project_id).user_info_id)}
 
 
 def _suggestion_out(row: DBPhotoUpgradeSuggestion) -> dict:
@@ -384,11 +387,10 @@ def _day_window(day: str) -> tuple[str, str]:
     return (d - _DAY_SLACK).isoformat(), (d + _DAY_SLACK).isoformat()
 
 
-def _folder(scan: DBPhotoUpgradeScan, project: DBProject, kind: str, artifact_id: int):
-    """Where a row's photo is stored: a memory's in the owner's tree, a
-    journal entry's in the runner's (D3, as the apply writes them)."""
-    owner_dir = project.user_info_id if kind == "memory" else scan.user_info_id
-    return photo_folder(_data_dir(kind), owner_dir, _KINDS[kind][1], artifact_id)
+def _folder(project: DBProject, kind: str, artifact_id: int):
+    """Where a row's photo is stored: in the trip owner's tree, a memory's
+    and a journal entry's alike (#726, as the apply writes them)."""
+    return photo_folder(_data_dir(kind), project.user_info_id, _KINDS[kind][1], artifact_id)
 
 
 def _listed(sess, kind: str, artifact_id: int) -> List[str]:
@@ -626,7 +628,7 @@ def update_photo_upgrade_suggestion(
                     raise _conflict("photo_gone", "This photo is no longer in the trip.")
                 photo_uuid = row.applied_uuid
                 values.update(photo_uuid=photo_uuid, applied_uuid=None,
-                              **_current_size(_folder(scan, project, row.artifact_kind,
+                              **_current_size(_folder(project, row.artifact_kind,
                                                       row.artifact_id), photo_uuid))
             state = "proposed"
             values["state"] = state
@@ -812,7 +814,7 @@ def list_photo_upgrade_candidates(
 
     uuid = row.applied_uuid if row.state == "applied" and row.applied_uuid else row.photo_uuid
     fp = None
-    thumb = photo_file(_folder(scan, project, row.artifact_kind, row.artifact_id),
+    thumb = photo_file(_folder(project, row.artifact_kind, row.artifact_id),
                        uuid, "_thumb") if project is not None else None
     if thumb is not None:
         try:

@@ -87,8 +87,9 @@ def replace_photo_bytes(kind: str, artifact_id: int, old_uuid: str, raw: bytes, 
     photo's UUID.
 
     *owner_dir* is the user whose tree holds the files and whose storage they
-    count against: a memory's project owner, a journal entry's author. The
-    caller has checked the caller's rights; this checks nothing about them.
+    count against: the project owner, for a memory and a journal entry alike
+    (#726). The caller has checked the caller's rights; this checks nothing
+    about them.
     """
     model, folder_name = _KINDS[kind]
     folder = photo_folder(_data_dir(kind), owner_dir, folder_name, artifact_id)

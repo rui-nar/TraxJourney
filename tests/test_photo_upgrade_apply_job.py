@@ -13,6 +13,8 @@ is a file. Covers:
   * the killed-work-horse handler and the worker's startup sweep stopping the
     apply as ``interrupted``;
   * a role removed between scan and apply;
+  * a companion's journal photo written, counted and quota-checked in the
+    trip owner's tree (#726), recovery included;
   * a HEIC original stored as JPEG;
   * the inline loop without a broker;
   * starts refused, a job that cannot be queued, an unexpected failure, and
@@ -49,6 +51,7 @@ from models.project_db import (
 )
 from models.billing import UserUsage
 from models.user import ImmichToken, UserInfo
+from src.billing.entitlements import limits_for_user
 from src.exceptions.errors import QuotaExceeded
 from src.immich.client import ImmichRejected, ImmichUnreachable
 from src.utils import photo_store  # noqa: F401 — registers the HEIF opener
@@ -188,7 +191,8 @@ class _Env:
             sess.add(row)
             sess.commit()
             jid = row.id
-        self._write(self.folder("journal", jid, author), uuids, seed)
+        # In the trip owner's tree, whoever wrote the entry (#726).
+        self._write(self.folder("journal", jid), uuids, seed)
         return jid, uuids
 
     def folder(self, kind: str, artifact_id: int, uid: int | None = None) -> Path:
@@ -673,18 +677,18 @@ def test_a_batch_killed_before_the_old_files_go_is_recovered_with_them(
     assert new_bytes != old_bytes
 
 
-def test_a_killed_journal_batch_is_recovered_in_the_runners_tree(env, broker, monkeypatch):
-    # A companion's own entry: its files are in their tree, not the owner's.
+def test_a_killed_journal_batch_is_recovered_in_the_owners_tree(env, broker, monkeypatch):
+    # A companion's own entry: its files are in the trip owner's tree (#726).
     jid, uuids = env.journal(1, env.mate)
     old = uuids[0]
-    env.memory(1, seed=40)   # the owner's tree and counter, to stay as they are
+    mid, _ = env.memory(1, seed=40)   # the owner's other photos, to stay as they are
     scan_id = env.scan(env.mate, include_memories=False)
     row_id = env.row(scan_id, "journal", jid, old, 0, "asset-1", body=_original(500))
-    _seed_usage(env, env.mate)
     _seed_usage(env, env.owner)
-    owner_tree = sorted(p.relative_to(env.tmp) for p in
-                        (env.tmp / "users" / str(env.owner)).rglob("*"))
-    owner_counted = _counted(env, env.owner)
+    with Session(env.engine) as sess:   # the companion's counter, to stay as it is
+        sess.add(UserUsage(user_info_id=env.mate, storage_bytes=4321))
+        sess.commit()
+    memory_files = sorted(p.name for p in env.folder("memory", mid).iterdir())
     real_delete = photo_replace_mod._delete_files
     deletes = []
 
@@ -702,12 +706,12 @@ def test_a_killed_journal_batch_is_recovered_in_the_runners_tree(env, broker, mo
     row = env.sugg(row_id)
     assert (row.state, row.applied_uuid) == ("applied", env.photos("journal", jid)[0])
     assert env.get(scan_id).apply_stopped_reason == "interrupted"
-    assert {p.name for p in env.folder("journal", jid, env.mate).iterdir()} == {
+    assert {p.name for p in env.folder("journal", jid).iterdir()} == {
         f"{row.applied_uuid}.jpg", f"{row.applied_uuid}_thumb.jpg"}
-    assert _counted(env, env.mate) == _tree_bytes(env, env.mate)
-    assert sorted(p.relative_to(env.tmp) for p in
-                  (env.tmp / "users" / str(env.owner)).rglob("*")) == owner_tree
-    assert _counted(env, env.owner) == owner_counted
+    assert _counted(env, env.owner) == _tree_bytes(env, env.owner)
+    assert sorted(p.name for p in env.folder("memory", mid).iterdir()) == memory_files
+    assert not (env.tmp / "users" / str(env.mate)).exists()
+    assert _counted(env, env.mate) == 4321
 
 
 def test_recovery_with_the_old_files_already_gone_uncounts_nothing(env):
@@ -896,18 +900,72 @@ def test_an_owner_no_longer_owner_cannot_apply_memory_rows(env, broker):
     assert env.photos("memory", mid) == [old]
 
 
-def test_a_companion_applies_their_own_journal_photos_in_their_tree(env, broker):
+def test_a_companion_applies_their_own_journal_photos_in_the_owners_tree(env, broker):
     jid, uuids = env.journal(1, env.mate)
     scan_id = env.scan(env.mate, include_memories=False)
     row_id = env.row(scan_id, "journal", jid, uuids[0], 0, "a0", body=_original(1))
+    _seed_usage(env, env.owner)
+    with Session(env.engine) as sess:
+        sess.add(UserUsage(user_info_id=env.mate, storage_bytes=4321))
+        sess.commit()
+    owner_before = _counted(env, env.owner)
+    old_bytes = sum(p.stat().st_size for p in env.folder("journal", jid).iterdir())
 
     apply_job.start_apply(scan_id)
     broker.drain()
 
     row = env.sugg(row_id)
     assert row.state == "applied"
-    assert (env.folder("journal", jid, env.mate) / f"{row.applied_uuid}.jpg").is_file()
+    assert (env.folder("journal", jid) / f"{row.applied_uuid}.jpg").is_file()
     assert env.sources("journal", jid) == {row.applied_uuid: "immich:a0"}
+    # The owner's counter moved by the difference; the companion's did not.
+    new_bytes = sum(p.stat().st_size for p in env.folder("journal", jid).iterdir())
+    assert new_bytes != old_bytes
+    assert _counted(env, env.owner) == owner_before - old_bytes + new_bytes
+    assert not (env.tmp / "users" / str(env.mate)).exists()
+    assert _counted(env, env.mate) == 4321
+
+
+def _enforce_storage(env, monkeypatch, full: int) -> None:
+    """Quotas on, the account *full* at its Free limit, the other empty."""
+    monkeypatch.setenv("BILLING_ENABLED", "1")
+    monkeypatch.setenv("BILLING_ENFORCE_QUOTAS", "1")
+    monkeypatch.setenv("FREE_MAX_STORAGE_MB", "1")
+    with Session(env.engine) as sess:
+        limit = limits_for_user(sess, full).max_storage_bytes
+        for uid in (env.owner, env.mate):
+            sess.add(UserUsage(user_info_id=uid, storage_bytes=limit if uid == full else 0))
+        sess.commit()
+
+
+def test_a_companions_apply_stops_when_the_owners_storage_is_full(env, broker, monkeypatch):
+    jid, uuids = env.journal(1, env.mate)
+    scan_id = env.scan(env.mate, include_memories=False)
+    row_id = env.row(scan_id, "journal", jid, uuids[0], 0, "a0", body=_original(1))
+    _enforce_storage(env, monkeypatch, env.owner)
+
+    apply_job.start_apply(scan_id)
+    broker.drain()
+
+    scan = env.get(scan_id)
+    assert (scan.apply_status, scan.apply_stopped_reason) == ("stopped", "storage_full")
+    assert (env.sugg(row_id).state, env.sugg(row_id).error_code) == ("proposed", "storage_full")
+    assert env.photos("journal", jid) == uuids
+    assert _counted(env, env.mate) == 0
+
+
+def test_a_companions_full_storage_does_not_stop_their_apply(env, broker, monkeypatch):
+    jid, uuids = env.journal(1, env.mate)
+    scan_id = env.scan(env.mate, include_memories=False)
+    row_id = env.row(scan_id, "journal", jid, uuids[0], 0, "a0", body=_original(1))
+    _enforce_storage(env, monkeypatch, env.mate)
+
+    apply_job.start_apply(scan_id)
+    broker.drain()
+
+    assert (env.get(scan_id).apply_status, env.get(scan_id).apply_stopped_reason) == (
+        "done", None)
+    assert env.sugg(row_id).state == "applied"
 
 
 # ── Formats ───────────────────────────────────────────────────────────────────

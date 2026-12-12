@@ -54,7 +54,11 @@ String _roleHint(String role) => switch (role) {
     };
 
 class TravelCompanionsSection extends StatefulWidget {
-  const TravelCompanionsSection({super.key});
+  /// Used for the owner's "Delete journal" call (issue #726), which the
+  /// notifier does not wrap; injected by tests, the app-wide client otherwise.
+  final MembersService? membersService;
+
+  const TravelCompanionsSection({super.key, this.membersService});
 
   @override
   State<TravelCompanionsSection> createState() =>
@@ -199,8 +203,8 @@ class _TravelCompanionsSectionState extends State<TravelCompanionsSection> {
         title: const Text('Remove companion?'),
         content: Text(
           '${member.displayName.isEmpty ? 'This member' : member.displayName} '
-          'will lose access to this trip. Their journal entries stay private '
-          'to them.',
+          'will lose access to this trip. Their journal entries and photos in '
+          'this trip are deleted.',
         ),
         actions: [
           TextButton(
@@ -226,6 +230,50 @@ class _TravelCompanionsSectionState extends State<TravelCompanionsSection> {
     }
   }
 
+  /// Strict owner only (the server enforces it): deletes one companion's
+  /// journal entries and photos in this trip, which the owner cannot read.
+  Future<void> _deleteJournal(ProjectMember member) async {
+    final ref = context.read<ProjectNotifier>().ref;
+    final messenger = ScaffoldMessenger.of(context);
+    final service = widget.membersService ?? MembersService();
+    final name = member.displayName.isEmpty ? 'This member' : member.displayName;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+            member.displayName.isEmpty
+                ? 'Delete journal?'
+                : 'Delete $name\'s journal?'),
+        content: const Text(
+          'Their journal entries and photos in this trip are deleted for '
+          'good. You cannot read them first.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              minimumSize: const Size(96, 44),
+              backgroundColor: _kRed,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || ref == null) return;
+    try {
+      await service.deleteMemberJournal(ref, member.userId);
+      messenger.showSnackBar(const SnackBar(content: Text('Journal deleted.')));
+    } on Exception catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
+    }
+  }
+
   Future<void> _leaveTrip(ProjectMember self) async {
     final notifier = context.read<ProjectNotifier>();
     final projectName = notifier.projectName ?? '';
@@ -235,7 +283,8 @@ class _TravelCompanionsSectionState extends State<TravelCompanionsSection> {
         title: const Text('Leave trip?'),
         content: Text(
           'You will lose access to "$projectName" until the owner invites '
-          'you again.',
+          'you again. Your journal entries and photos in this trip are '
+          'deleted.',
         ),
         actions: [
           TextButton(
@@ -322,6 +371,10 @@ class _TravelCompanionsSectionState extends State<TravelCompanionsSection> {
                         !m.isOwner &&
                         (m.role != 'co-owner' || isOwner)
                     ? () => _removeMember(m)
+                    : null,
+                // Strict owner only, any companion's journal (issue #726).
+                onDeleteJournal: isOwner && !m.isOwner
+                    ? () => _deleteJournal(m)
                     : null,
               ),
             if (canManage) ...[
@@ -587,8 +640,14 @@ class _MemberRow extends StatelessWidget {
   final ProjectMember member;
   final bool isSelf;
   final VoidCallback? onRemove;
+  final VoidCallback? onDeleteJournal;
 
-  const _MemberRow({required this.member, required this.isSelf, this.onRemove});
+  const _MemberRow({
+    required this.member,
+    required this.isSelf,
+    this.onRemove,
+    this.onDeleteJournal,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -642,6 +701,16 @@ class _MemberRow extends StatelessWidget {
                 ),
               ),
             ),
+            if (onDeleteJournal != null) ...[
+              const SizedBox(width: 4),
+              IconButton(
+                icon: const Icon(Icons.auto_delete_outlined,
+                    size: 16, color: _kRed),
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Delete journal',
+                onPressed: onDeleteJournal,
+              ),
+            ],
             if (onRemove != null) ...[
               const SizedBox(width: 4),
               IconButton(

@@ -7,6 +7,8 @@ Routes:
     DELETE /api/projects/{trip_id}/members/invite  — revoke the invite link
     GET    /api/projects/{trip_id}/members         — list members (owner first)
     DELETE /api/projects/{trip_id}/members/{user_id}  — remove a member; a member removes themself
+                                                         (their journal in the trip goes too)
+    DELETE /api/projects/{trip_id}/members/{user_id}/journal — owner deletes a member's journal
     GET    /api/projects/{trip_id}/members/pending    — list invites emailed but not yet accepted
     DELETE /api/projects/{trip_id}/members/pending/{id} — revoke one pending invite
     GET    /api/invites/pending                    — invites addressed to me
@@ -47,6 +49,7 @@ from src.brand import APP_NAME
 from src.email.address import is_valid_email, normalize_email
 from src.email.service import EmailMessage, get_email_service
 from src.email.templates import render_invite_email
+from src.project.member_journal import delete_member_journal, remove_journal_folders
 from src.utils.rate_limit import consume_rate_limit
 
 _logger = logging.getLogger(__name__)
@@ -93,6 +96,9 @@ class MemberOut(BaseModel):
 
 class MembersOut(BaseModel):
     members: List[MemberOut] = Field(description="Project members, owner first")
+
+class JournalDeletedOut(BaseModel):
+    deleted: int = Field(description="Number of journal entries deleted")
 
 class InvitePreviewOut(BaseModel):
     project_name: str = Field(description="Name of the project the invite joins")
@@ -470,12 +476,48 @@ def remove_member(
         if not is_self and member.role == "co-owner":
             require_role(sess, row, user_info_id, "owner")
         project_id = row.id  # read before the commit expires the row
+        # Their journal in the trip goes with them, in the same transaction
+        # (#726 Decision 2); its files once that has committed.
+        deleted = delete_member_journal(sess, project_id, user_id)
         sess.delete(member)
         sess.commit()
     # /meta is cached per caller and carries their caller_role (issue #178), so
     # a membership change has to invalidate the project's payloads even though
     # no project data moved.
     bust_project_cache(project_id)
+    remove_journal_folders(deleted)
+
+
+@router.delete("/{trip_id}/members/{user_id}/journal", response_model=JournalDeletedOut,
+               summary="Delete a member's journal")
+def delete_member_journal_route(
+    trip_id: str,
+    user_id: int,
+    current_user: Annotated[dict, Depends(get_current_user)],
+):
+    """The trip owner deletes every journal entry of a member in the trip,
+    photos included, without reading them (#726 Decision 3). Strict owner
+    only: the storage is theirs. The membership stays."""
+    user_info_id = int(current_user["sub"])
+    with get_session() as sess:
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="owner")
+        if user_id == row.user_info_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="This deletes a companion's journal, not your own")
+        member = sess.exec(
+            select(DBProjectMember).where(
+                DBProjectMember.project_id == row.id,
+                DBProjectMember.user_info_id == user_id,
+            )
+        ).first()
+        if member is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
+        project_id = row.id
+        deleted = delete_member_journal(sess, project_id, user_id)
+        sess.commit()
+    bust_project_cache(project_id)
+    remove_journal_folders(deleted)
+    return {"deleted": len(deleted.journal_ids)}
 
 
 # ── Invite preview / accept (any authenticated user) ──────────────────────────

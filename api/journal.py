@@ -45,7 +45,7 @@ from api.photo_order import remove as remove_from_order
 from api.photo_write import PHOTO_CONFLICT_DETAIL, PhotoWriteConflict, mutate_photos
 from api.photo_replace import PhotoGone, replace_photo_bytes
 from api.project_shared import bust_project_payloads, project_cache_ref
-from models.project_db import DBJournalEntry, DBProject, DBProjectItem
+from models.project_db import DBJournalEntry, DBProject, DBProjectItem, DBProjectMember
 from models.user import UserInfo
 from src.models.value_bounds import Lat, Lon
 from src.project.project_repo import bump_lock_version
@@ -117,6 +117,18 @@ def _get_owned_journal(
     return row
 
 
+def _owner_dir_id(sess, row: DBJournalEntry) -> str:
+    """Canonical photo-dir key for a journal entry: the trip OWNER's user id.
+
+    A journal is private to its author, but its photos are stored in, and
+    counted against, the trip owner's tree, as memory photos are (#726): the
+    trip and its storage are the owner's, whoever writes to it. Same rule as
+    api/memories.py's _owner_dir_id. ``sess.get`` hits the identity map, so
+    this is free after ``_get_owned_journal`` already loaded the project.
+    """
+    return str(sess.get(DBProject, row.project_id).user_info_id)
+
+
 def _find_by_client_token(sess, project_id: int, client_token: str) -> Optional[DBJournalEntry]:
     """Existing entry already carrying this idempotency token, if any."""
     return sess.exec(
@@ -160,17 +172,18 @@ def _resolve_geo(sess, project_id: int, date: str, geo_mode: str):
     return None, None
 
 
-def _save_photo_files(user_id: str, journal_id: int, uuid_str: str, raw: bytes) -> None:
-    # Decode, write and count the photo (src/utils/photo_store.py). Journals
-    # are per-user, so the bytes, and the quota, are the writing user's own.
+def _save_photo_files(owner_dir: str, journal_id: int, uuid_str: str, raw: bytes) -> None:
+    # Decode, write and count the photo (src/utils/photo_store.py) in
+    # *owner_dir*, the trip owner's tree (_owner_dir_id): the bytes, and the
+    # quota, are the trip owner's, whoever wrote the entry (#726).
     # The quota is checked on the bytes stored, a HEIC photo's larger JPEG
     # (U8-R2-1); QuotaExceeded propagates with nothing written.
-    folder = photo_folder(_DATA_DIR, user_id, "journal", journal_id)
+    folder = photo_folder(_DATA_DIR, owner_dir, "journal", journal_id)
     try:
         stored = prepare_photo(raw)
         with get_session() as sess:
-            ensure_storage_quota(sess, int(user_id), len(stored))
-        save_photo_files(user_id, folder, uuid_str, stored)
+            ensure_storage_quota(sess, int(owner_dir), len(stored))
+        save_photo_files(owner_dir, folder, uuid_str, stored)
     except PhotoTooLarge as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -183,11 +196,11 @@ def _save_photo_files(user_id: str, journal_id: int, uuid_str: str, raw: bytes) 
         ) from exc
 
 
-def _delete_photo_files(user_id: str, journal_id: int, photo_uuids: List[str]) -> None:
-    """Remove the full-res + thumbnail files of *photo_uuids* from *user_id*'s
-    tree — the entry's author's, where they were written — and uncount them."""
-    unlink_and_record(user_id, photo_files(
-        photo_folder(_DATA_DIR, user_id, "journal", journal_id), photo_uuids))
+def _delete_photo_files(owner_dir: str, journal_id: int, photo_uuids: List[str]) -> None:
+    """Remove the full-res + thumbnail files of *photo_uuids* from *owner_dir*'s
+    tree — the trip owner's, where they were written — and uncount them."""
+    unlink_and_record(owner_dir, photo_files(
+        photo_folder(_DATA_DIR, owner_dir, "journal", journal_id), photo_uuids))
 
 
 def _write_journal_photo(
@@ -195,9 +208,8 @@ def _write_journal_photo(
     *, owner_dir: Optional[str] = None,
 ) -> bool:
     """Place *uuid_str*, whose files are already written under *owner_dir*
-    (the entry's author: journal photos live in the author's tree, not the
-    project owner's), in a journal entry's photo list. Returns False when it
-    could not be placed.
+    (the trip owner's tree, whoever authored the entry: #726), in a journal
+    entry's photo list. Returns False when it could not be placed.
 
     Mirrors api/memories.py's _write_memory_photo (issue #237): *order* is a
     rank, inserted among the ranked photos and never over another one; with
@@ -234,28 +246,30 @@ def _write_journal_photo(
 
 
 def _download_photo_from_url(
-    journal_id: int, url: str, user_id: str, project_id: Optional[int] = None,
+    journal_id: int, url: str, owner_dir: str, project_id: Optional[int] = None,
     order: Optional[int] = None, epoch: Optional[int] = None,
 ) -> None:
+    # *owner_dir* is the trip owner's id, resolved by the request
+    # (_owner_dir_id): the photo is stored in, and counted against, their tree.
     try:
         # The client picks this URL: fetch it only from a public address
         # (src/utils/safe_fetch), capped like a direct upload.
         content = fetch_bytes(url, max_bytes=_MAX_PHOTO_FETCH_BYTES, total_timeout=60)
     except Exception:
         _log.exception(
-            "Photo download failed for journal entry: journal_id=%s project_id=%s user_id=%s url=%s",
-            journal_id, project_id, user_id, url,
+            "Photo download failed for journal entry: journal_id=%s project_id=%s owner_dir=%s url=%s",
+            journal_id, project_id, owner_dir, url,
         )
         return
     uuid_str = str(uuid_lib.uuid4())
     # Background task — no request left to answer 402 on, so it declines to store.
     try:
-        _save_photo_files(user_id, journal_id, uuid_str, content)
+        _save_photo_files(owner_dir, journal_id, uuid_str, content)
     except QuotaExceeded:
-        _log.info("Skipped photo download for user %s: storage quota reached", user_id)
+        _log.info("Skipped photo download for user %s: storage quota reached", owner_dir)
         return
     try:
-        _write_journal_photo(journal_id, uuid_str, order, epoch, owner_dir=user_id)
+        _write_journal_photo(journal_id, uuid_str, order, epoch, owner_dir=owner_dir)
     except PhotoWriteConflict:
         _log.error("Photo download for journal entry %s not placed: its photo list kept changing", journal_id)
 
@@ -334,6 +348,26 @@ def create_journal(
         if body.geo_mode != "custom":
             lat, lon = _resolve_geo(sess, project_id, body.date, body.geo_mode)
 
+        # Make this insert visible to the optimistic lock, so a structural
+        # rewrite loaded before it cannot erase the row (issue #173). First
+        # write of the transaction, as in src/project/member_journal.py: it
+        # takes the write lock, then the author is checked again (#726). A
+        # removal that committed since resolve_trip would otherwise leave an
+        # entry of a non-member that nobody can read or delete; one that
+        # comes later finds this entry and deletes it.
+        bump_lock_version(sess, project_id)
+        still_owner = sess.execute(
+            select(DBProject.user_info_id).where(DBProject.id == project_id)
+        ).scalar_one_or_none() == user_info_id
+        if not still_owner and sess.execute(
+            select(DBProjectMember.id).where(
+                DBProjectMember.project_id == project_id,
+                DBProjectMember.user_info_id == user_info_id,
+            )
+        ).first() is None:
+            sess.rollback()
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+
         row = DBJournalEntry(
             project_id=project_id,
             user_info_id=user_info_id,
@@ -393,9 +427,6 @@ def create_journal(
             journal_id=row.id,
         )
         sess.add(db_item)
-        # Make this insert visible to the optimistic lock, so a structural
-        # rewrite loaded before it cannot erase the row (issue #173).
-        bump_lock_version(sess, project_id)
         cache_ref = project_cache_ref(sess, project_id)
         sess.commit()
         journal_id = row.id
@@ -454,8 +485,9 @@ def delete_journal(
         row = _get_owned_journal(sess, journal_id, user_info_id)
 
         photos: List[str] = json.loads(row.photos_json or "[]")
-        photo_path = photo_folder(_DATA_DIR, current_user["sub"], "journal", journal_id)
-        unlink_and_record(current_user["sub"], photo_files(photo_path, photos))
+        owner_dir = _owner_dir_id(sess, row)
+        photo_path = photo_folder(_DATA_DIR, owner_dir, "journal", journal_id)
+        unlink_and_record(owner_dir, photo_files(photo_path, photos))
         if photo_path.exists():
             try:
                 photo_path.rmdir()
@@ -492,7 +524,8 @@ async def upload_photo(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = _get_owned_journal(sess, journal_id, user_info_id)
-        ensure_can_add(sess, sess.get(DBProject, row.project_id).user_info_id, row.project_id)
+        owner_dir = _owner_dir_id(sess, row)
+        ensure_can_add(sess, int(owner_dir), row.project_id)
     raw = await file.read()
     if len(raw) > _MAX_PHOTO_UPLOAD_BYTES:
         raise HTTPException(
@@ -506,9 +539,9 @@ async def upload_photo(
     # the read-path thumbnail server's own move to a thread — see the
     # semaphore comment in api/memories.py — but here via FastAPI's thread
     # pool instead of a sync route, since the rest of this handler stays async).
-    await run_in_threadpool(_save_photo_files, current_user["sub"], journal_id, photo_uuid, raw)
+    await run_in_threadpool(_save_photo_files, owner_dir, journal_id, photo_uuid, raw)
     try:
-        placed = _write_journal_photo(journal_id, photo_uuid, owner_dir=current_user["sub"])
+        placed = _write_journal_photo(journal_id, photo_uuid, owner_dir=owner_dir)
     except PhotoWriteConflict:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=PHOTO_CONFLICT_DETAIL)
     if not placed:
@@ -533,12 +566,13 @@ def queue_photo_from_url(
     with get_session() as sess:
         row = _get_owned_journal(sess, journal_id, user_info_id)
         project_id = row.project_id
-        ensure_can_add(sess, sess.get(DBProject, project_id).user_info_id, project_id)
+        owner_dir = _owner_dir_id(sess, row)
+        ensure_can_add(sess, int(owner_dir), project_id)
         # Kept in step with memories (#237), where a re-import's clear bumps
         # the epoch; nothing bumps a journal entry's, so this always matches.
         epoch = load_state(row.photo_order_json)["epoch"]
     background_tasks.add_task(
-        _download_photo_from_url, journal_id, body.url, current_user["sub"], project_id, body.order, epoch,
+        _download_photo_from_url, journal_id, body.url, owner_dir, project_id, body.order, epoch,
     )
     return {"queued": True}
 
@@ -560,7 +594,7 @@ def delete_photo(
 
     with photo_lock("journal", journal_id):
         with get_session() as sess:
-            _get_owned_journal(sess, journal_id, user_info_id)
+            owner_dir = _owner_dir_id(sess, _get_owned_journal(sess, journal_id, user_info_id))
         try:
             removed = mutate_photos("journal", journal_id, drop)
         except PhotoWriteConflict:
@@ -569,8 +603,7 @@ def delete_photo(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
         bust_project_payloads(removed.cache_ref)
         # Only once the list no longer names the photo.
-        unlink_and_record(current_user["sub"], photo_files(
-            photo_folder(_DATA_DIR, current_user["sub"], "journal", journal_id), [photo_uuid]))
+        _delete_photo_files(owner_dir, journal_id, [photo_uuid])
 
 
 @router.put("/{journal_id}/photos/{old_uuid}/replace", status_code=status.HTTP_200_OK,
@@ -588,6 +621,7 @@ async def replace_photo(
         photos: List[str] = json.loads(row.photos_json or "[]")
         if old_uuid not in photos:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
+        owner_dir = _owner_dir_id(sess, row)
 
     raw = await file.read()
     if len(raw) > _MAX_PHOTO_UPLOAD_BYTES:
@@ -597,10 +631,10 @@ async def replace_photo(
         )
     # Storage, hashes, files and the list write: api/photo_replace.py. The
     # decode is CPU-bound, so it runs off the event loop. Journal photos live
-    # in, and count against, the writing user's own tree.
+    # in, and count against, the trip owner's tree (#726).
     try:
         new_uuid = await run_in_threadpool(
-            replace_photo_bytes, "journal", journal_id, old_uuid, raw, owner_dir=current_user["sub"])
+            replace_photo_bytes, "journal", journal_id, old_uuid, raw, owner_dir=owner_dir)
     except PhotoGone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
     except PhotoWriteConflict:
@@ -631,9 +665,10 @@ def serve_photo(
         photos: List[str] = json.loads(row.photos_json or "[]")
         if photo_uuid not in photos:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
+        owner_dir = _owner_dir_id(sess, row)
 
     full_path = photo_file(
-        photo_folder(_DATA_DIR, current_user["sub"], "journal", journal_id), photo_uuid)
+        photo_folder(_DATA_DIR, owner_dir, "journal", journal_id), photo_uuid)
     if full_path is None or not full_path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
     return FileResponse(str(full_path), media_type=photo_media_type(full_path))
@@ -652,8 +687,9 @@ def serve_photo_thumb(
         photos: List[str] = json.loads(row.photos_json or "[]")
         if photo_uuid not in photos:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
+        owner_dir = _owner_dir_id(sess, row)
 
-    photo_path = photo_folder(_DATA_DIR, current_user["sub"], "journal", journal_id)
+    photo_path = photo_folder(_DATA_DIR, owner_dir, "journal", journal_id)
     thumb_path = photo_file(photo_path, photo_uuid, "_thumb")
     if thumb_path is None or not thumb_path.exists():
         full_path = photo_file(photo_path, photo_uuid)

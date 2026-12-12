@@ -7,10 +7,11 @@ photo's position and rank; ``order`` is bounded to 0..9999. A photo that
 cannot be placed (entry gone, or for replace the old photo gone) leaves no
 files and no counted storage behind, and upload/replace answer 404.
 
-Journal photos live under the entry's *author*'s tree, not the project
-owner's. Every test here acts as a travel companion who authors the entry on
-the owner's trip, so a cleanup that looked in the owner's tree, or uncounted
-the owner, would be caught: the owner's counted storage must never move.
+Journal photos live under the trip *owner*'s tree, not the entry's author's
+(#726). Every test here acts as a travel companion who authors the entry on
+the owner's trip, so a cleanup that looked in the author's tree, or uncounted
+the author, would be caught: the author's counted storage must never move,
+and the owner's moves by exactly the photos' size.
 """
 from __future__ import annotations
 
@@ -133,9 +134,22 @@ def _usage(engine, user_id) -> int:
         return sess.exec(select(UserUsage).where(UserUsage.user_info_id == user_id)).one().storage_bytes
 
 
+def _folder(user_id, journal_id) -> Path:
+    return Path(journal_mod._DATA_DIR) / "users" / str(user_id) / "journal" / str(journal_id)
+
+
 def _files(user_id, journal_id) -> list:
-    folder = Path(journal_mod._DATA_DIR) / "users" / str(user_id) / "journal" / str(journal_id)
+    folder = _folder(user_id, journal_id)
     return sorted(p.name for p in folder.glob("*")) if folder.exists() else []
+
+
+def _assert_counted_for_the_owner(engine, ids, journal_id) -> None:
+    """The owner's counted storage grew by exactly the entry's files, and the
+    author's did not move."""
+    size = sum(p.stat().st_size for p in _folder(ids["owner"], journal_id).glob("*"))
+    assert size > 0
+    assert _usage(engine, ids["owner"]) == _BASELINE_USAGE + size
+    assert _usage(engine, ids["author"]) == _BASELINE_USAGE
 
 
 def _assert_nothing_left(engine, ids, *journal_ids) -> None:
@@ -149,10 +163,10 @@ def _assert_nothing_left(engine, ids, *journal_ids) -> None:
 
 def _land(ids, journal_id, order=None, epoch=None, uuid_str=None) -> str:
     """Write a photo's files and place it — what a finished download does."""
-    author = str(ids["author"])
+    owner = str(ids["owner"])
     uuid_str = uuid_str or str(uuid_lib.uuid4())
-    journal_mod._save_photo_files(author, journal_id, uuid_str, _jpeg_bytes())
-    journal_mod._write_journal_photo(journal_id, uuid_str, order, epoch, owner_dir=author)
+    journal_mod._save_photo_files(owner, journal_id, uuid_str, _jpeg_bytes())
+    journal_mod._write_journal_photo(journal_id, uuid_str, order, epoch, owner_dir=owner)
     return uuid_str
 
 
@@ -172,7 +186,9 @@ class TestRankPlacement:
         second = _land(ids, journal_id, order=1)
 
         assert _photos(engine, journal_id) == [first, second, manual]
-        assert len(_files(ids["author"], journal_id)) == 6
+        assert len(_files(ids["owner"], journal_id)) == 6
+        assert _files(ids["author"], journal_id) == []
+        _assert_counted_for_the_owner(engine, ids, journal_id)
 
     def test_a_delete_during_import_does_not_shift_later_downloads(self, env):
         client, engine, ids = env
@@ -329,11 +345,11 @@ class TestDeletedEntry:
     def test_a_placement_during_the_delete_lands_before_it_or_not_at_all(self, env, monkeypatch):
         _, engine, ids = env
         journal_id = ids["journal"]
-        author = str(ids["author"])
+        owner = str(ids["owner"])
         _land(ids, journal_id, order=0)
         # A photo whose files are written (and counted) before the delete starts.
         racer = str(uuid_lib.uuid4())
-        journal_mod._save_photo_files(author, journal_id, racer, _jpeg_bytes())
+        journal_mod._save_photo_files(owner, journal_id, racer, _jpeg_bytes())
 
         original_bump = journal_mod.bump_lock_version
         racers = []
@@ -344,7 +360,7 @@ class TestDeletedEntry:
             # holding the photo lock it would land in the row about to go,
             # and its files would never be deleted.
             t = threading.Thread(target=journal_mod._write_journal_photo,
-                                 args=(journal_id, racer), kwargs={"owner_dir": author})
+                                 args=(journal_id, racer), kwargs={"owner_dir": owner})
             t.start()
             racers.append(t)
             t.join(timeout=0.5)
@@ -379,9 +395,10 @@ class TestFromUrlRoute:
             assert resp.status_code == 202, order
         ranks = _ranks(engine, journal_id)
         assert [ranks[p] for p in _photos(engine, journal_id)] == [0, 9999]
-        # The downloads landed in the author's tree, not the owner's.
-        assert len(_files(ids["author"], journal_id)) == 4
-        assert _files(ids["owner"], journal_id) == []
+        # The downloads landed in the owner's tree, not the author's (#726).
+        assert len(_files(ids["owner"], journal_id)) == 4
+        assert _files(ids["author"], journal_id) == []
+        _assert_counted_for_the_owner(engine, ids, journal_id)
 
     def test_a_download_queued_under_another_epoch_is_dropped(self, env):
         # Nothing bumps a journal entry's epoch today; the writer still keeps
