@@ -518,13 +518,17 @@ async def upload_photo(
 
 @router.post("/{journal_id}/photos/from-url", status_code=202,
              response_model=QueuedOut, summary="Queue a photo download from URL")
-async def queue_photo_from_url(
+def queue_photo_from_url(
     journal_id: int,
     body: PhotoFromUrlIn,
     background_tasks: BackgroundTasks,
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
-    """Enqueue a background download of a photo from a public URL."""
+    """Enqueue a background download of a photo from a public URL.
+
+    A plain ``def``, run in the thread pool: it reads the database and awaits
+    nothing (#729, as the memory route).
+    """
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = _get_owned_journal(sess, journal_id, user_info_id)
