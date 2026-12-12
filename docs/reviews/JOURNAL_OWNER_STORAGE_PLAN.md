@@ -70,3 +70,7 @@ No findings. The round cap is reached.
 ## Unit review U1, round 1 — 2026-12-12, reviewed at a6c64349 (Opus reviewer: Fable limit reached)
 
 No findings.
+
+## Unit review U3, round 1 — 2026-12-12, reviewed at e0f36ad0 (Opus)
+
+No findings.
