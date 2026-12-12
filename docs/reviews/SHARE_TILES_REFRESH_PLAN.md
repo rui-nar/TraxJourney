@@ -153,3 +153,32 @@ successful shared read" means the generation reads and bumps in `api/geo.py`,
 not every Redis call the API makes (queueing a job, the log-level store). No
 path was found where the difference matters: the one handler that hands a
 route change to a worker bumps the generation before it queues the job.
+
+## Integrated review, round 1 — 2026-12-12, reviewed at 9900b38c (fix/735-share-tiles against origin/main)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12.
+
+Envelope questions, answered by the orchestrator (owner to confirm): "gone"
+in the Definition of done means removed from disk for a deleted trip and a
+deleted account, not only never served; a truncated tile left by a
+pre-render that died with its worker job and then served is inside the
+envelope.
+
+### I1-1 — A worker's pre-render is killed with its job and can leave a truncated tile in the current generation folder, which the API then serves as-is
+- Trigger: on a server with a broker, an owner edits a shared trip → the worker job starts the pre-render and returns; the work-horse exits while a tile file is open → a 0-byte or partial PNG stays in the generation's folder → a visitor on a build that still draws raster tiles gets it with a 200 until the trip's next change or an API restart
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible (corrected from silent), later=cheap, fix=S/local, confidence=verified (corrected from inferred)
+- Decision: Defer (D10)
+- Revisit when: a 0-byte or non-PNG file is found under data/tiles, or a blank or broken tile is reported on a share link; or a later change makes the worker's pre-render outlive its job or moves more tile writing into the worker
+- Guard: —
+- Override: —
+- Outcome: open
+
+### I1-2 — A share refresh already past its token read re-creates the tile folder and the cached features of a trip or account deleted meanwhile
+- Trigger: an owner's edit or a background job ending starts the share refresh; while it loads the trip and builds features the owner deletes the trip or the account → the deletion clears the folder, then the refresh stores features and pre-renders for the dead token → the rendered routes of a deleted trip or account are on disk again until the next API start; a tile request already past the link lookup can write one tile the same way
+- Scores: trigger=plausible, impact=silent-wrong (corrected from cosmetic), detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D3, floor F3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
