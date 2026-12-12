@@ -65,7 +65,8 @@ from models.project_db import (
     DBProject,
     delete_photo_upgrade_scans,
 )
-from src.billing.entitlements import limits_for_user, quotas_enforced, storage_used
+from src.billing.entitlements import (limits_for_user, plan_state, quotas_enforced,
+                                      storage_used)
 from src.jobs.queue import QUEUE_PHOTOS, queue_available, queue_has_workers
 from src.photo_upgrade.apply_job import (
     IMMICH_PERMISSION,
@@ -138,8 +139,11 @@ class ScanRequest(BaseModel):
 
 
 class StorageOut(BaseModel):
-    used: int = Field(description="Bytes counted against the caller")
+    used: int = Field(description="Bytes counted against the account below")
     limit: Optional[int] = Field(None, description="null = unlimited")
+    account_id: int = Field(description="The account the figures belong to: the trip owner's")
+    plan: str = Field(description="That account's plan in force")
+    subscribed: bool = Field(description="That account has a live subscription")
 
 
 class SummaryOut(BaseModel):
@@ -313,7 +317,10 @@ def _scan_out(sess, scan: DBPhotoUpgradeScan) -> dict:
 def _storage(sess, user_info_id: int) -> dict:
     limit = (limits_for_user(sess, user_info_id).max_storage_bytes
              if quotas_enforced() else None)
-    return {"used": storage_used(sess, user_info_id), "limit": limit}
+    state = plan_state(sess, user_info_id)
+    return {"used": storage_used(sess, user_info_id), "limit": limit,
+            "account_id": user_info_id, "plan": state.plan,
+            "subscribed": state.subscribed}
 
 
 def _summary(sess, scan: DBPhotoUpgradeScan) -> dict:

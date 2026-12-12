@@ -10,6 +10,7 @@ import 'package:flutter/painting.dart' show ImageProvider;
 
 import '../api/api_image.dart';
 import '../api/client.dart';
+import '../billing/billing_service.dart' show QuotaError;
 import '../core/project_ref.dart';
 
 /// Error codes a failed row carries (plan Conventions), each with a sentence.
@@ -83,6 +84,15 @@ class UpgradeSummary {
   /// Null = unlimited.
   final int? storageLimit;
 
+  /// The account the storage figures belong to: the trip owner's. Null when
+  /// the server did not say (an older one), which reads as the caller's own.
+  final int? storageAccountId;
+
+  /// That account's plan, and whether it has a live subscription (null: not
+  /// said). They frame the upgrade sheet; an older server sends neither.
+  final String storagePlan;
+  final bool? storageSubscribed;
+
   const UpgradeSummary({
     required this.counts,
     required this.confident,
@@ -91,6 +101,9 @@ class UpgradeSummary {
     required this.selectedBytesDelta,
     required this.storageUsed,
     this.storageLimit,
+    this.storageAccountId,
+    this.storagePlan = '',
+    this.storageSubscribed,
   });
 
   factory UpgradeSummary.fromJson(Map<String, dynamic> j) {
@@ -107,6 +120,9 @@ class UpgradeSummary {
       selectedBytesDelta: _int(j['selected_bytes_delta']),
       storageUsed: _int(storage['used']),
       storageLimit: (storage['limit'] as num?)?.toInt(),
+      storageAccountId: (storage['account_id'] as num?)?.toInt(),
+      storagePlan: storage['plan'] as String? ?? '',
+      storageSubscribed: storage['subscribed'] as bool?,
     );
   }
 
@@ -117,6 +133,19 @@ class UpgradeSummary {
 
   /// The ticked replacements would not fit.
   bool get overStorage => free != null && selectedBytesDelta > free!;
+
+  /// The storage limit as the shared limit feedback reads a refusal, so the
+  /// upgrade sheet or the owner line can be shown without a server refusal.
+  QuotaError get storageQuota => QuotaError(
+        resource: 'storage',
+        plan: storagePlan,
+        detail: 'Your storage is full.',
+        limit: storageLimit,
+        used: storageUsed,
+        needed: storageUsed + (selectedBytesDelta > 0 ? selectedBytesDelta : 0),
+        subscribed: storageSubscribed,
+        accountId: storageAccountId,
+      );
 }
 
 class UpgradeScan {

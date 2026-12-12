@@ -72,6 +72,31 @@ void main() {
     expect(l.scan!.summary!.overStorage, isFalse);
   });
 
+  test('the summary reads whose storage it is and builds the storage refusal from it', () {
+    final withAccount = UpgradeSummary.fromJson({
+      'counts': {'proposed': 1},
+      'confidence': {'high': 1, 'low': 0},
+      'selected': 1,
+      'selected_bytes_delta': 50,
+      'storage': {
+        'used': 90, 'limit': 100, 'account_id': 7, 'plan': 'free', 'subscribed': false,
+      },
+    });
+    expect(withAccount.storageAccountId, 7);
+    final q = withAccount.storageQuota;
+    expect((q.resource, q.plan, q.limit, q.used, q.needed, q.subscribed, q.accountId),
+        ('storage', 'free', 100, 90, 140, false, 7));
+    expect(q.isOwnAccount(7), isTrue);
+    expect(q.isOwnAccount(8), isFalse);
+
+    // An older server names no account: the caller's own.
+    final without = UpgradeSummary.fromJson({
+      'storage': {'used': 10, 'limit': 100},
+    });
+    expect(without.storageAccountId, isNull);
+    expect(without.storageQuota.isOwnAccount(8), isTrue);
+  });
+
   test('assetThumbUrl asks for the preview only on request', () {
     final s = _service((_) async => _json(200, {}));
     expect(s.assetThumbUrl('x'), endsWith('/api/immich/assets/x/thumbnail'));
