@@ -14,8 +14,8 @@ updates:
       python-minor-and-patch:
         update-types: [minor, patch]
 
-  # The Dockerfile's uv stage. Its PR fails CI until the setup-uv `version:`
-  # in the workflows moves to the same tag (tests/test_ci_workflows.py).
+  # The Dockerfile's uv stage. The workflows read their uv version from that
+  # line, so this PR's CI already runs the new uv (tests/test_ci_workflows.py).
   - package-ecosystem: docker
     directory: /
     schedule:
