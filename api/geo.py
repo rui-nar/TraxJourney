@@ -202,9 +202,11 @@ def _shared_generation(project_id: int) -> int | None:
         return None
     try:
         raw = client.get(_gen_redis_key(project_id))
-        return int(raw) if raw is not None else 0
+        shared = int(raw) if raw is not None else 0
     except Exception:  # noqa: BLE001 — broker hiccup → local counter
         return None
+    _note_shared_success()  # see project_cache_stamp (#735, U1R1-1)
+    return shared
 
 
 def bust_geo_cache(project_id: int) -> None:
@@ -226,6 +228,8 @@ def bust_geo_cache(project_id: int) -> None:
             client.incr(_gen_redis_key(project_id))
         except Exception:  # noqa: BLE001 — local bust below still covers this process
             _log.warning("could not bump the shared geo generation for project %s", project_id)
+        else:
+            _note_shared_success()
 
     with _geo_cache_lock:
         for key in [k for k in _geo_cache if k[0] == project_id]:
@@ -616,14 +620,29 @@ bust_project_cache = bust_geo_cache
 # a number from one never matches the same number from the other. A local
 # number also means nothing to another process, hence a value chosen once per
 # process; and nothing to this one either once Redis has come back and failed
-# again, hence the offset below.
+# again, hence the epoch below.
 _STAMP_START = secrets.token_hex(4)
-# Trips this process has handed out a local stamp for since its last shared read.
-_local_stamped: set[int] = set()
-# Added to the local counter in a local stamp. Raised by a shared read that
-# follows a local stamp, so every local stamp issued before it is dropped: the
-# counter itself is left alone, the other caches compare against it.
-_local_stamp_offset: dict[int, int] = {}
+# Added to the local counter in a local stamp. Advanced by the first Redis
+# success of any kind, for any trip, after a local stamp was issued: while
+# Redis answered, a worker may have changed any trip without this process's
+# counter seeing it, so every local stamp issued before is retired (U1R1-1).
+# The counter itself is left alone: the other caches compare against it.
+_local_stamp_epoch = 0
+# Whether a local stamp was issued since the last Redis success. The only
+# thing a Redis success checks on the hot path.
+_local_stamp_issued = False
+_stamp_lock = Lock()
+
+
+def _note_shared_success() -> None:
+    """Called wherever Redis has just answered: retire the local stamps."""
+    global _local_stamp_epoch, _local_stamp_issued
+    if not _local_stamp_issued:
+        return
+    with _stamp_lock:
+        if _local_stamp_issued:
+            _local_stamp_issued = False
+            _local_stamp_epoch += 1
 
 
 def project_cache_stamp(project_id: int) -> str:
@@ -631,16 +650,15 @@ def project_cache_stamp(project_id: int) -> str:
 
     ``"r<n>"`` from the shared counter, ``"l<start>-<n>"`` from this process's own.
     """
+    global _local_stamp_issued
     shared = _shared_generation(project_id)
     if shared is not None:
-        with _geo_cache_lock:
-            if project_id in _local_stamped:
-                _local_stamped.discard(project_id)
-                _local_stamp_offset[project_id] = _local_stamp_offset.get(project_id, 0) + 1
         return f"r{shared}"
     with _geo_cache_lock:
-        _local_stamped.add(project_id)
-        n = _geo_gen.get(project_id, 0) + _local_stamp_offset.get(project_id, 0)
+        gen = _geo_gen.get(project_id, 0)
+    with _stamp_lock:
+        _local_stamp_issued = True
+        n = gen + _local_stamp_epoch
     return f"l{_STAMP_START}-{n}"
 
 

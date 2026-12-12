@@ -85,8 +85,8 @@ def env(tmp_path, monkeypatch):
     # A fresh process's counters; no Redis unless a test plugs one in.
     monkeypatch.setattr(geo, "get_redis", lambda: None)
     monkeypatch.setattr(geo, "_geo_gen", {})
-    monkeypatch.setattr(geo, "_local_stamped", set())
-    monkeypatch.setattr(geo, "_local_stamp_offset", {})
+    monkeypatch.setattr(geo, "_local_stamp_issued", False)
+    monkeypatch.setattr(geo, "_local_stamp_epoch", 0)
     monkeypatch.setattr(geo, "_geo_cache", {})
     monkeypatch.setattr(geo, "_track_cache", {})
 
@@ -364,6 +364,40 @@ def test_a_local_stamp_issued_before_a_shared_read_never_matches_again(env, monk
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("recovery_read", ["owner_generation", "other_trip_stamp"])
+def test_any_redis_success_retires_local_stamps_issued_before_it(
+        env, monkeypatch, recovery_read):
+    """U1R1-1: no share request for the trip while Redis answers.
+
+    A visitor opens the link during an outage (features kept under a local
+    stamp); Redis comes back and a worker changes the trip — Redis counts it,
+    this process does not; nobody opens the link meanwhile, but this process
+    does read Redis for something else. Redis fails again: the link must not
+    find what it kept under the old local stamp.
+    """
+    server = fakeredis.FakeServer()
+    client = fakeredis.FakeStrictRedis(server=server)
+
+    monkeypatch.setattr(geo, "get_redis", lambda: _DownRedis())
+    first = geo.project_cache_stamp(env.pid)
+    _assert_track(_geo(env), _OLD)
+    assert tile_renderer._feature_cache[TOKEN][0] == first
+
+    monkeypatch.setattr(geo, "get_redis", lambda: client)      # Redis is back
+    if recovery_read == "owner_generation":
+        geo.project_cache_generation(env.pid)    # the owner's /meta or /geo
+    else:
+        geo.project_cache_stamp(env.pid + 1000)  # another trip's link
+    _move_track(env, _NEW)                       # a worker's edit…
+    client.incr(geo._gen_redis_key(env.pid))     # …counted by Redis only
+
+    monkeypatch.setattr(geo, "get_redis", lambda: _DownRedis())  # down again
+    assert geo._geo_gen.get(env.pid, 0) == 0     # the local number is unchanged
+    assert geo.project_cache_stamp(env.pid) != first
+    _assert_track(_geo(env), _NEW)
+    assert not _inked(_tile(env, _OLD_TILE).content)
+
+
 def test_local_stamps_carry_a_value_chosen_once_per_process(env, monkeypatch):
     monkeypatch.setattr(geo, "_STAMP_START", "aaaa1111")
     assert geo.project_cache_stamp(env.pid) == "laaaa1111-0"
@@ -411,8 +445,8 @@ def test_an_etag_after_a_restart_with_the_same_generation_number(env, monkeypatc
 
     _move_track(env, _NEW)   # an edit, then the restart
     monkeypatch.setattr(geo, "_geo_gen", {})
-    monkeypatch.setattr(geo, "_local_stamped", set())
-    monkeypatch.setattr(geo, "_local_stamp_offset", {})
+    monkeypatch.setattr(geo, "_local_stamp_issued", False)
+    monkeypatch.setattr(geo, "_local_stamp_epoch", 0)
     for attr in ("_feature_cache", "_builds", "_build_ticket"):
         monkeypatch.setattr(tile_renderer, attr, {})
     for attr in ("_project_cache", "_project_meta_cache", "_details_cache", "_meta_cache"):
