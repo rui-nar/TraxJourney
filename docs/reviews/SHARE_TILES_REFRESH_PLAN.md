@@ -123,7 +123,7 @@ window, since it then has no way to know Redis came back.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: pending
+- Outcome: fixed (daabb260)
 
 ## Unit review U2, round 1 — 2026-12-12, reviewed at f31eda7f (unit/735-u2 against 1dfcd827)
 
