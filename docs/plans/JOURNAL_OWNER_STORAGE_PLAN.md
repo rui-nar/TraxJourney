@@ -85,17 +85,27 @@ orchestrator's defaults, to be confirmed by the owner.
    (`showUpgradeSheet`); for anyone else, the owner line
    (`ownerLimitLine` / `showOwnerLimitDialog`). No private route to the plan
    page remains on that screen.
-8. **Two pull requests**, one per issue. #727 is stacked on #726 because its
+8. **Deleting a trip deletes its photo files.** Today it deletes the rows
+   and leaves every file (`src/project/repo_core.py:438`, `:445`), counted
+   for ever. Until now those were the owner's own bytes; after Decision 1
+   they include companions' private journal photos, in the owner's folder,
+   with no route left to remove them. So the trip's memory and journal
+   photo folders are removed with it and the bytes given back to the owner.
+   Rules out: filing it as a later issue while this plan makes it worse.
+9. **Two pull requests**, one per issue. #727 is stacked on #726 because its
    figure is only right once journal bytes are the owner's.
 
 ## Review envelope
 
 REVIEW.md defaults apply, with these additions.
 
-- **Concurrency.** A member being removed (or leaving) while the same member
-  creates an entry or uploads a photo is inside the envelope: after both
-  finish there is no journal row of that user in the trip and no photo file
-  of theirs in the owner's folder that no row names.
+- **Concurrency.** A member being removed, leaving, or deleting their
+  account while the same member writes to their journal is inside the
+  envelope, for every writer: creating an entry, uploading, replacing or
+  fetching a photo from a URL, and the album-upgrade apply job, which may
+  run in a worker process. After both finish there is no journal row of
+  that user in the trip and no photo file of theirs in the owner's folder
+  that no row names.
 - **Existing data.** No deployment holds a journal entry whose author is not
   the trip's owner with photos (owner, 2026-12-12). A finding that needs
   such a row from before this change is outside the envelope.
@@ -148,10 +158,6 @@ REVIEW.md defaults apply, with these additions.
   an owner whose storage is full choose whom to ask, at the cost of telling
   the owner how much a companion writes. Not needed to deliver; to be
   decided by the owner afterwards.
-- **O2 — Trip deletion leaves every photo file on disk**
-  (`src/project/repo_core.py:438`, `:445`), the owner's and now the
-  companions' journal photos with them. Pre-existing and wider than this
-  plan; filed as its own issue at delivery.
 
 ## Execution units
 
@@ -161,7 +167,10 @@ REVIEW.md defaults apply, with these additions.
 
 - **Goal:** every journal photo route reads, writes, counts and checks
   quota in the trip owner's folder.
-- **Scope:** `api/journal.py`, `tests/test_journal_owner_storage.py` (new),
+- **Scope:** `api/journal.py`, `api/project_transfer.py` (the ZIP export's
+  journal photo folder only), `scripts/immich_upgrade_probe.py` (its
+  journal folder only), `tests/test_journal_owner_storage.py` (new),
+  `tests/test_export_zip_full_format.py`,
   `tests/test_journal_per_user.py`, `tests/test_journal.py`,
   `tests/test_quota_enforcement.py`, `tests/test_quota_account_id.py`,
   `docs/BILLING.md`.
@@ -179,7 +188,16 @@ REVIEW.md defaults apply, with these additions.
      serve photo and thumbnail, reorder if it touches files.
   2. `_save_photo_files` checks `ensure_storage_quota` for the owner and
      records the bytes for the owner; fix its comment.
-  3. `docs/BILLING.md`: "Whose allowance" names journal photos beside
+  3. The ZIP export reads a journal entry's photos from the caller's
+     folder (`api/project_transfer.py:988-992`, "a journal photo lives
+     under its author: the caller"); read them from the trip owner's.
+     Same for `scripts/immich_upgrade_probe.py:230`. Before finishing,
+     grep `photo_folder(` and `"journal"` across `api/`, `src/` and
+     `scripts/` and report every remaining site that keys a journal
+     photo on anything but the trip owner (those under
+     `src/photo_upgrade/`, `api/photo_upgrade.py`, `api/members.py` and
+     `src/auth/` belong to U2 and U3).
+  4. `docs/BILLING.md`: "Whose allowance" names journal photos beside
      memory photos; remove the first bullet of "Known limits" (journal
      photos stored against the author).
 - **Acceptance:** in `tests/test_journal_owner_storage.py`, each run through
@@ -197,10 +215,14 @@ REVIEW.md defaults apply, with these additions.
   - deleting the photo, and deleting the entry, remove the files and give
     the bytes back to the owner;
   - an owner's own entry and a legacy NULL-author entry behave as before
-    (same folder as today).
-  `pytest tests/test_journal_owner_storage.py tests/test_journal.py tests/test_journal_per_user.py tests/test_quota_enforcement.py tests/test_quota_account_id.py tests/test_over_plan.py tests/test_photo_path_containment.py -q` passes.
-- **Out of scope:** member removal, account deletion, album upgrade
-  (`src/photo_upgrade/`, `api/photo_upgrade.py`, `api/photo_replace.py`),
+    (same folder as today);
+  - a companion's ZIP export of the trip holds the photo files of their
+    own journal entries (`tests/test_export_zip_full_format.py:233-267`
+    asserts the owner's folder).
+  `pytest tests/test_journal_owner_storage.py tests/test_export_zip_full_format.py tests/test_journal.py tests/test_journal_per_user.py tests/test_quota_enforcement.py tests/test_quota_account_id.py tests/test_over_plan.py tests/test_photo_path_containment.py -q` passes.
+- **Out of scope:** member removal, account deletion, trip deletion, album
+  upgrade (`src/photo_upgrade/`, `api/photo_upgrade.py`,
+  `api/photo_replace.py`),
   a `photo_fetch` record for journal from-URL refusals, any data migration.
 - **Latitude:** local design.
 - **Escalate if:** a file outside Scope is needed (X3); `replace_photo_bytes`
@@ -216,7 +238,7 @@ REVIEW.md defaults apply, with these additions.
 - **Goal:** one helper deletes a user's journal in a trip, rows and files,
   and the three departures and the new owner route call it.
 - **Scope:** `src/project/member_journal.py` (new), `api/members.py`,
-  `src/auth/account_deletion.py`, `tests/test_member_journal_removal.py`
+  `api/journal.py` (`create_journal` only), `src/auth/account_deletion.py`, `tests/test_member_journal_removal.py`
   (new), `tests/test_project_members.py`, `tests/test_companion_roles.py`,
   `tests/test_account_deletion.py`, `docs/BILLING.md` (one sentence under
   "Whose allowance").
@@ -228,11 +250,20 @@ REVIEW.md defaults apply, with these additions.
   item rows.
 - **Do:**
   1. `src/project/member_journal.py`: a function that, inside the caller's
-     session, deletes every `DBJournalEntry` of one author in one trip with
-     their `DBProjectItem` rows after advancing the trip's `lock_version`,
-     and returns the number of entries and the photo files to unlink; and a
-     function that unlinks those files with `unlink_and_record(<owner>, …)`
-     for use after the commit. An author id equal to the trip owner's is
+     session, first advances the trip's `lock_version` in SQL (which takes
+     the database's write lock), and only then selects the author's
+     `DBJournalEntry` rows in the trip, deletes them with their
+     `DBProjectItem` rows, and returns the number of entries and their
+     ids; and a function for use after the commit that removes each
+     deleted entry's folder under the owner — every file found on disk
+     there, not a photo list read earlier — and counts the bytes back to
+     the owner. Reading the rows before the bump, as
+     `account_deletion.py:803-865` does, leaves a window in which a photo
+     writer commits a new name the helper never sees; a writer that
+     commits after the helper finds its row gone and removes its own file
+     (`api/journal.py:228-231`, `api/photo_replace.py:152-156`). Where the
+     caller runs in the API process, hold `photo_lock` for each entry as
+     `delete_journal` does (`api/journal.py:450-453`). An author id equal to the trip owner's is
      refused (the owner's journal, legacy NULL rows included, is never
      deleted by this path).
   2. `remove_member`: call it in the same transaction as the membership
@@ -242,9 +273,16 @@ REVIEW.md defaults apply, with these additions.
      of the trip, 400 when it is the owner's own id; returns
      `{"deleted": n}`; busts the project cache.
   4. Account deletion: the authored entries in other owners' trips have
-     their files in those owners' folders now; collect them per owner
-     before the rows go and unlink them after the commit, counted for each
-     owner. Correct the comment at `:801-802`.
+     their files in those owners' folders now; delete them through the
+     helper (bump first, then read), and remove the folders after the
+     commit, counted for each owner. Correct the comment at `:801-802`.
+  5. `create_journal` (`api/journal.py:306-404`) checks membership once,
+     before its write transaction: a removal that commits between that
+     check and the insert leaves an entry of a non-member that nobody can
+     read or delete. Check again that the author is still the owner or a
+     member after the first write of the transaction (when the write lock
+     is held) and refuse with the status the route gives a non-member,
+     writing nothing.
 - **Acceptance:** in `tests/test_member_journal_removal.py`:
   - a companion with two entries and photos leaves → no `DBJournalEntry` of
     theirs in the trip, no item row naming one, the files are gone from the
@@ -260,16 +298,22 @@ REVIEW.md defaults apply, with these additions.
   - deleting a companion's account removes their photo files from the
     owner's folder and gives the bytes back to the owner;
   - a removal whose file unlink raises still removes the membership and
-    the rows (the nightly reconcile settles the counter).
+    the rows (the nightly reconcile settles the counter);
+  - a create whose author's membership is deleted between the route's
+    access check and its insert writes no journal row and no item row
+    (drive the interleaving with a hook on the session, not with threads);
+  - a photo name committed to an entry after the route's access check and
+    before the helper's bump is removed from disk with the entry; and a
+    file placed in the entry's folder that no list names is removed too.
   `pytest tests/test_member_journal_removal.py tests/test_project_members.py tests/test_companion_roles.py tests/test_companion_e2e.py tests/test_account_deletion.py tests/test_journal_per_user.py -q`
   passes, and `pytest --collect-only -q tests/` collects.
-- **Out of scope:** trip deletion's files (O2); the owner's own account
+- **Out of scope:** trip deletion's files (U6); the owner's own account
   deletion; scans of a removed companion (already handled,
   `tests/test_photo_upgrade_api.py:586`); any client change.
 - **Latitude:** local design.
-- **Escalate if:** a file outside Scope is needed (X3); the upload route can
+- **Escalate if:** a file outside Scope is needed (X3); a photo writer can
   leave a file behind when the row was deleted under it (report the
-  sequence instead of patching `api/journal.py`).
+  sequence instead of patching the writer).
 - **Depends on:** U1
 
 #### U3 — Album upgrade writes a journal row's bytes to the trip owner's folder
@@ -303,6 +347,44 @@ REVIEW.md defaults apply, with these additions.
 - **Latitude:** none.
 - **Escalate if:** a file outside Scope is needed (X3); a site reads the
   folder from somewhere this unit does not list.
+- **Depends on:** U1
+
+#### U6 — Deleting a trip deletes its photo files
+
+- **Goal:** after a trip is deleted, none of its memory or journal photo
+  files remain in the owner's folder and the owner's counter has dropped
+  by their size.
+- **Scope:** `api/projects.py` (the delete-trip route only),
+  `src/project/repo_core.py` (`delete_project` only),
+  `tests/test_trip_delete_photo_files.py` (new).
+- **Context:** `api/projects.py:1162-1200`,
+  `src/project/repo_core.py:423-481` (comments "photos on disk are left —
+  no user_id available here" at `:438`, `:445`). `src/billing/usage.py`
+  (`unlink_and_record`, `_inside_user_dir`), `src/utils/photo_paths.py`.
+  The delete-entry route in `api/journal.py` is the example for "rows in
+  the transaction, files after the commit".
+- **Do:** `delete_project` returns (or the route collects before calling
+  it) the ids of the trip's memories and journal entries; after the
+  commit the route removes each one's folder under the owner —
+  `users/<owner>/memories/<id>/` and `users/<owner>/journal/<id>/`, every
+  file found there — and counts the bytes back to the owner. A failure
+  to remove files is logged by type and does not undo the deletion.
+  Update the two comments.
+- **Acceptance:** in `tests/test_trip_delete_photo_files.py`: a trip with a
+  memory photo, an owner journal photo and (placed directly in the
+  owner's journal folder for an entry authored by a companion) a
+  companion journal photo is deleted → the three folders are gone, the
+  owner's `storage_bytes` is back to its value before the uploads, and
+  another trip's photos are untouched; a failing unlink still deletes
+  the trip and answers as today.
+  `pytest tests/test_trip_delete_photo_files.py tests/test_usage_accounting.py -q`
+  and every test file that deletes a trip (`grep -l "delete_project\|DELETE.*projects" tests/`) pass.
+- **Out of scope:** account deletion (`purge_user_files` already removes
+  the owner's whole folder); people avatars; videos; share tiles.
+- **Latitude:** local design.
+- **Escalate if:** a file outside Scope is needed (X3); a caller of
+  `delete_project` other than the route exists and would need the same
+  cleanup.
 - **Depends on:** U1
 
 ### Wave 3
@@ -396,6 +478,7 @@ REVIEW.md defaults apply, with these additions.
 - After a companion leaves, is removed or deletes their account, no journal
   row or photo file of theirs remains in the trip, and the owner's storage
   figure has dropped by what they used.
+- After a trip is deleted, none of its photo files remain.
 - The owner can delete a companion's journal from the companions list and
   cannot read it.
 - The album-upgrade screen has no route of its own to the plan page.
