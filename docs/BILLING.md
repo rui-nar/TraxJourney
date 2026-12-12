@@ -454,9 +454,6 @@ Out of scope of #716, to be tracked as issues:
 
 Also known:
 
-- A trip Replace import removes memories without cleaning up their
-  `photo_fetch` rows. They are ignored once their memory is gone and expire
-  after thirty days.
 - A trip that is already longer than the plan covers refuses every imported
   step with `trip_days`, and the import does not stop early: each step is
   tried and refused.
