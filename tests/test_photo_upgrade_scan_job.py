@@ -214,7 +214,8 @@ class _Env:
             sess.add(row)
             sess.commit()
             jid = row.id
-        self._write("journal", author if author is not None else self.owner, jid, uuids, seeds)
+        # In the trip owner's tree, whoever wrote the entry (#726).
+        self._write("journal", self.owner, jid, uuids, seeds)
         return jid, uuids
 
     def _write(self, kind, uid, artifact_id, uuids, seeds, size=(400, 300)):
@@ -396,6 +397,22 @@ def test_a_companion_scans_only_their_own_journal_entries(env, broker):
     assert [(r.artifact_kind, r.artifact_id, r.photo_uuid) for r in rows] == [
         ("journal", mine, mine_uuids[0])]
     assert (rows[0].state, rows[0].asset_id) == ("proposed", "s31")
+
+
+def test_a_companions_scan_reads_their_journal_photos_in_the_owners_tree(env, broker):
+    jid, uuids = env.journal([31], env.mate)
+    env.immich.add("s31", _album_thumb(31))
+    scan_id = env.scan(env.mate, include_memories=False)
+
+    scan_job.start_scan(scan_id)
+    broker.drain()
+
+    assert env.get(scan_id).status == "ready"
+    [row] = env.suggestions(scan_id)
+    assert (row.state, row.asset_id) == ("proposed", "s31")
+    assert row.current_bytes == (env.tmp / "users" / str(env.owner) / "journal"
+                                 / str(jid) / f"{uuids[0]}.jpg").stat().st_size
+    assert not (env.tmp / "users" / str(env.mate)).exists()
 
 
 def test_a_companion_asking_for_memories_fails(env, broker):
