@@ -46,6 +46,7 @@ from models.project_db import (
     DBMemoryTranslation,
     DBPerson,
     DBPersonGroup,
+    DBPhotoFetch,
     DBProject,
     DBProjectInvite,
     DBProjectItem,
@@ -302,6 +303,38 @@ def test_replace_deletes_a_memory_the_file_no_longer_has_with_all_it_holds(alps)
     assert not (photo_dir / "00000000-0000-4000-8000-0000000000a1.jpg").exists()
     assert not (photo_dir / "00000000-0000-4000-8000-0000000000a1_thumb.jpg").exists()
     assert _usage(engine, ids["owner"]) == before - 2000
+
+
+def _left_out(engine, project, memory, owner_id) -> None:
+    with Session(engine) as s:
+        s.add(DBPhotoFetch(project_id=project.id, memory_id=memory.id, account_id=owner_id,
+                           url_hash="0" * 64, status="left_out", bytes=10))
+        s.commit()
+
+
+def test_replace_deletes_the_photo_fetch_records_of_a_dropped_memory(alps):
+    """#733: a photo a plan left out of a memory is not owed once the memory
+    is gone."""
+    (client, engine, ids, act_as, _), project, lake, share, _dir = alps
+    _left_out(engine, project, lake, ids["owner"])
+
+    r = _import(client, "Alps", _doc([_memory("Summit", "pub-summit")]),
+                on_conflict="replace")
+
+    assert r.status_code == 201, r.text
+    assert _rows(engine, DBPhotoFetch, project_id=project.id) == []
+
+
+def test_replace_keeps_the_photo_fetch_records_of_a_kept_memory(alps):
+    """The photo is still missing from a memory the file keeps."""
+    (client, engine, ids, act_as, _), project, lake, share, _dir = alps
+    _left_out(engine, project, lake, ids["owner"])
+
+    r = _import(client, "Alps", _doc([_memory("Lake, renamed", lake.public_id)]),
+                on_conflict="replace")
+
+    assert r.status_code == 201, r.text
+    assert [f.memory_id for f in _rows(engine, DBPhotoFetch, project_id=project.id)] == [lake.id]
 
 
 def test_replace_deletes_a_dropped_memorys_share_copies_too(alps):

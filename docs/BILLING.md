@@ -464,9 +464,6 @@ Out of scope of #716, to be tracked as issues:
 
 Also known:
 
-- A trip Replace import removes memories without cleaning up their
-  `photo_fetch` rows. They are ignored once their memory is gone and expire
-  after thirty days.
 - The from-url route writes its record on the request path, not in the
   background, so a slow or failing write slows or fails the post itself. (When
   the write of a `left_out` record fails, it is logged and the 402 still goes

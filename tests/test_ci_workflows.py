@@ -1,9 +1,9 @@
 """CI installs Python dependencies with uv, from the lock, and checks the image (#603).
 
-Every build pins uv to one exact version: the Dockerfile's uv stage and every
-setup-uv step. Dependabot moves the Dockerfile's tag; the equality below is
-what makes that PR fail until the workflows move with it, which is how a uv
-update reaches the owner (docs/plans/UV_MIGRATION_PLAN.md, Decision 4).
+Every build pins uv to one exact version, written once: the tag of the
+Dockerfile's uv stage. Every setup-uv step reads it from there, so the
+Dependabot PR that moves the tag runs CI on the new uv and can be merged as it
+is (docs/plans/UV_MIGRATION_PLAN.md, Decision 4, as amended).
 
 The suite itself runs with every dependency group installed, so it cannot see
 server code that needs a dev-only package. Two checks in test.yml can: an
@@ -69,20 +69,80 @@ def test_no_workflow_uses_pip_or_setup_python(path):
     assert "setup-python" not in text
 
 
-def test_every_setup_uv_pins_the_dockerfiles_uv():
-    """Exactly, not a range: a uv bump in the Dockerfile fails here until CI
-    runs the same uv."""
-    expected = _dockerfile_uv()
-    assert re.fullmatch(r"\d+\.\d+\.\d+", expected), \
-        f"the Dockerfile's uv stage is {expected!r}, not an exact X.Y.Z"
-    found = []
+def _setup_uv_sites():
+    """(workflow, job name, the job's steps, index of a setup-uv step)."""
     for path in WORKFLOWS:
-        for job, step in _steps(yaml.safe_load(path.read_text(encoding="utf-8"))):
-            if step.get("uses", "").startswith("astral-sh/setup-uv@"):
-                found.append((path.name, job))
-                version = step.get("with", {}).get("version")
-                assert version == expected, (path.name, job, version, expected)
-    assert {name for name, _ in found} == set(UV_WORKFLOWS)
+        for name, job in _load(path.name)["jobs"].items():
+            steps = job.get("steps", [])
+            for index, step in enumerate(steps):
+                if step.get("uses", "").startswith("astral-sh/setup-uv@"):
+                    yield path.name, name, steps, index
+
+
+def test_the_dockerfile_pins_an_exact_uv():
+    assert re.fullmatch(r"\d+\.\d+\.\d+", _dockerfile_uv()), \
+        f"the Dockerfile's uv stage is {_dockerfile_uv()!r}, not an exact X.Y.Z"
+
+
+def test_every_setup_uv_takes_its_version_from_the_dockerfile():
+    """Never a literal: a second copy of the version is what made every
+    Dependabot bump of the Dockerfile's uv stage fail CI."""
+    sites = list(_setup_uv_sites())
+    assert {workflow for workflow, *_ in sites} == set(UV_WORKFLOWS)
+    for workflow, job, steps, index in sites:
+        where = (workflow, job)
+        setup = steps[index]
+        assert setup["with"]["version"] == "${{ steps.uv.outputs.version }}", where
+        readers = [i for i, step in enumerate(steps) if step.get("id") == "uv"]
+        assert len(readers) == 1 and readers[0] < index, where
+        reader = steps[readers[0]]
+        assert reader["run"] == _uv_reader_script(), where
+        # Skipped together or not at all: a skipped reader leaves the version
+        # empty, and setup-uv would then install the latest uv.
+        assert reader.get("if") == setup.get("if"), where
+        checkouts = [i for i, step in enumerate(steps)
+                     if step.get("uses", "").startswith("actions/checkout@")]
+        assert checkouts and checkouts[0] < readers[0], where
+
+
+def _uv_reader_script() -> str:
+    """The one script every workflow uses to read the version (test.yml's)."""
+    steps = _load("test.yml")["jobs"]["test"]["steps"]
+    return next(step for step in steps if step.get("id") == "uv")["run"]
+
+
+def _read_uv(tmp_path, dockerfile: str) -> tuple[int, str | None]:
+    """Run the reader step for real against *dockerfile*."""
+    (tmp_path / "Dockerfile").write_bytes(dockerfile.encode("utf-8"))
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    env = {**os.environ, "GITHUB_OUTPUT": output.as_posix()}
+    result = subprocess.run([BASH, "-e", "-o", "pipefail", "-c", _uv_reader_script()],
+                            cwd=tmp_path, env=env, capture_output=True, text=True)
+    outputs = dict(line.split("=", 1) for line in
+                   output.read_text(encoding="utf-8").splitlines() if line)
+    return result.returncode, outputs.get("version")
+
+
+@pytest.mark.skipif(BASH is None, reason="needs a working POSIX shell")
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_the_reader_finds_the_dockerfiles_uv(tmp_path, newline):
+    text = DOCKERFILE.read_text(encoding="utf-8").replace("\n", newline)
+    assert _read_uv(tmp_path, text) == (0, _dockerfile_uv())
+
+
+@pytest.mark.skipif(BASH is None, reason="needs a working POSIX shell")
+@pytest.mark.parametrize("stage", [
+    "FROM python:3.14-slim\n",
+    "FROM ghcr.io/astral-sh/uv:latest AS uv\n",
+    "FROM ghcr.io/astral-sh/uv:0.13 AS uv\n",
+    "# FROM ghcr.io/astral-sh/uv:0.13.11 AS uv\n",
+], ids=["no uv stage", "latest", "not exact", "commented out"])
+def test_the_reader_fails_without_an_exact_uv_stage(tmp_path, stage):
+    """Failing beats an empty version, which setup-uv reads as `latest`."""
+    code, version = _read_uv(tmp_path, stage)
+    assert code != 0
+    assert version is None
 
 
 def test_every_setup_uv_ref_is_an_exact_tag():

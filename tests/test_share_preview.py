@@ -518,6 +518,57 @@ def test_odd_geometry_still_draws(features):
     assert _png_size(png) == (1200, 630)
 
 
+def _line(*coords, kind="activity") -> dict:
+    return {"geometry": {"type": "LineString", "coordinates": [list(c) for c in coords]},
+            "properties": {"type": kind}}
+
+
+def _lon_span(features) -> float:
+    """Width of the drawn frame, in degrees of longitude."""
+    import math
+    xs = [p[0] for _, pts in share_preview._projected(features) for p in pts]
+    return math.degrees(max(xs) - min(xs))
+
+
+def _max_step(features) -> float:
+    """Longest east-west jump between two joined points, in degrees."""
+    import math
+    return max(math.degrees(abs(b[0] - a[0]))
+               for _, pts in share_preview._projected(features)
+               for a, b in zip(pts, pts[1:]))
+
+
+def test_a_leg_across_the_180th_meridian_is_drawn_the_short_way():
+    """#737: Fiji to Samoa is 12 degrees, not a streak across 348."""
+    features = [_line((178.0, -17.0), (179.5, -16.0), (-179.0, -15.0), (-172.0, -13.8))]
+    assert _max_step(features) < 10
+    assert _lon_span(features) == pytest.approx(10.0)
+
+
+def test_lines_on_both_sides_of_the_180th_meridian_are_framed_together():
+    """Two separate lines, one each side, in either order: the frame is the
+    short way round, whichever was recorded first."""
+    west_side = _line((177.0, -17.0), (179.0, -17.5))
+    east_side = _line((-178.0, -14.0), (-172.0, -13.8))
+    assert _lon_span([west_side, east_side]) == pytest.approx(11.0)
+    assert _lon_span([east_side, west_side]) == pytest.approx(11.0)
+
+
+def test_a_trip_far_from_the_180th_meridian_is_framed_as_before():
+    features = [_line((2.3, 48.8), (13.4, 52.5)), _line((-9.1, 38.7), (2.3, 48.8), kind="segment")]
+    assert _lon_span(features) == pytest.approx(22.5)
+    assert _max_step(features) == pytest.approx(11.4)
+
+
+def test_a_trip_round_the_world_keeps_every_leg_whole():
+    """No stretch of longitude is free, so there is nowhere to cut: each leg is
+    still drawn the short way."""
+    features = [_line((0.0, 50.0), (100.0, 30.0), (170.0, -20.0)),
+                _line((170.0, -20.0), (-120.0, 35.0), (-60.0, 10.0), (0.0, 50.0))]
+    assert _max_step(features) <= 100
+    share_preview.render_card(features, "Round the world", None)
+
+
 def _set_trip(env, **fields) -> None:
     with Session(env.engine) as sess:
         row = sess.get(DBProject, env.pid)
