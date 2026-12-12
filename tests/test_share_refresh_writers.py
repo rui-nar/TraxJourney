@@ -7,10 +7,11 @@ wrote (``enqueue`` is stubbed to record, as a broker would take the job and
 run it elsewhere). For the encrypted-field write, which runs in a request of
 the API process, the link's cached lookups are gone before the response.
 
-Deleting a trip removes its links' cached lookups and then their tiles, after
-the commit, as a revoke does: no tile folder is left, the links answer 404,
-and a tile eviction that fails is logged (type only, never the token) and does
-not undo the deletion.
+Deleting a trip, or an account, removes its links' cached lookups and then
+their tiles, after the commit, as a revoke does: no tile folder is left, the
+links answer 404, and a tile eviction that fails is logged (type only, never
+the token) and does not undo the deletion. An account deletion that takes
+rows out of another user's trip bumps that trip's generation.
 
 A file-backed SQLite: the routes and jobs open sessions of their own, and the
 TestClient runs sync handlers in worker threads.
@@ -302,3 +303,84 @@ def test_a_failing_tile_eviction_does_not_undo_the_trip_deletion(env, monkeypatc
     assert all("OSError" in r.getMessage() for r in warnings)
     assert not any(t in f"{r.getMessage()} {r.exc_text or ''}"
                    for r in caplog.records for t in (TOKEN, TOKEN_NO_MEM))
+
+
+# ── Deleting an account ──────────────────────────────────────────────────────
+
+@pytest.fixture
+def delete_account(env, monkeypatch):
+    """Deletes an account as both routes do; no Strava, no Redis."""
+    import api.geo as geo_mod
+    import src.auth.account_deletion as account_deletion
+
+    monkeypatch.setattr(account_deletion, "deauthorize_strava", lambda *a: None)
+    monkeypatch.setattr(geo_mod, "get_redis", lambda: None)
+
+    def run(user_info_id: int) -> None:
+        with Session(env.engine) as sess:
+            account_deletion.delete_user_and_data(sess, user_info_id)
+
+    return run
+
+
+def test_deleting_an_account_leaves_no_tile_folder_and_its_links_answer_404(
+        env, delete_account):
+    _put_tiles(env, TOKEN, TOKEN_NO_MEM, OTHER_TOKEN)
+    for token in (TOKEN, TOKEN_NO_MEM):
+        assert env.client.get(f"/api/share/{token}").status_code == 200  # cached lookup
+
+    delete_account(env.uid)
+
+    for token in (TOKEN, TOKEN_NO_MEM):
+        assert not (env.tiles_dir / token).exists()
+        assert env.client.get(f"/api/share/{token}").status_code == 404
+        assert env.client.get(f"/api/share/{token}/tiles/0/0/0.png").status_code == 404
+    assert (env.tiles_dir / OTHER_TOKEN / "0" / "0" / "0.png").exists()
+
+
+def test_a_failing_tile_eviction_does_not_undo_the_account_deletion(
+        env, delete_account, monkeypatch, caplog):
+    _put_tiles(env, TOKEN, TOKEN_NO_MEM)
+    for token in (TOKEN, TOKEN_NO_MEM):
+        assert env.client.get(f"/api/share/{token}").status_code == 200
+
+    def failing_eviction(token):
+        raise OSError(f"cannot remove {env.tiles_dir / token}")
+
+    monkeypatch.setattr(tile_renderer, "invalidate_tile_cache", failing_eviction)
+    with caplog.at_level(logging.WARNING):
+        delete_account(env.uid)
+
+    with Session(env.engine) as sess:
+        assert sess.get(UserInfo, env.uid) is None
+        assert sess.get(DBProject, env.pid) is None
+    for token in (TOKEN, TOKEN_NO_MEM):
+        assert env.client.get(f"/api/share/{token}").status_code == 404
+    warnings = [r for r in caplog.records if "tiles failed" in r.getMessage()]
+    assert len(warnings) == 2
+    assert all("OSError" in r.getMessage() for r in warnings)
+    assert not any(t in f"{r.getMessage()} {r.exc_text or ''}"
+                   for r in caplog.records for t in (TOKEN, TOKEN_NO_MEM))
+
+
+def test_deleting_an_account_whose_rows_sat_in_another_users_trip_bumps_its_generation(
+        env, delete_account):
+    """The stranger's encrypted row in the owner's trip goes with the
+    stranger's account (#592, review R2-5): that trip's routes change."""
+    import api.geo as geo_mod
+
+    with Session(env.engine) as sess:
+        sess.add(DBActivity(id=222, user_info_id=env.other_uid, name=_env(5), type="Ride",
+                            start_date="2026-03-06T08:00:00Z",
+                            summary_polyline=_env(6)))
+        sess.add(DBProjectItem(project_id=env.pid, position=2,
+                               item_type="activity", activity_id=222))
+        sess.commit()
+    before = geo_mod._geo_generation(env.pid)
+
+    delete_account(env.other_uid)
+
+    with Session(env.engine) as sess:
+        assert sess.get(DBActivity, 222) is None
+        assert sess.get(DBProject, env.pid) is not None
+    assert geo_mod._geo_generation(env.pid) > before
