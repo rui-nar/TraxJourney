@@ -185,6 +185,11 @@ class SyncImportNotifier extends ChangeNotifier {
         final description = step['description'] as String?;
         final lat = (step['lat'] as num?)?.toDouble();
         final lon = (step['lon'] as num?)?.toDouble();
+        // The step's id ties the memory to its Polarsteps step (#728), as the
+        // import screen does: the steps listing then knows the memory, so its
+        // photos can be re-synced, and importing the step again creates no
+        // second memory.
+        final stepId = step['id'] as int?;
 
         try {
           final encName = owned ? await encryption.protect(name) : name;
@@ -198,6 +203,7 @@ class SyncImportNotifier extends ChangeNotifier {
             'description': ?encDescription,
             'lat': ?lat,
             'lon': ?lon,
+            'polarsteps_step_id': ?stepId,
           }) as Map<String, dynamic>;
 
           final memId = result['id']?.toString();
