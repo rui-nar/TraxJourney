@@ -622,8 +622,8 @@ bust_project_cache = bust_geo_cache
 # process; and nothing to this one either once Redis has come back and failed
 # again, hence the epoch below.
 _STAMP_START = secrets.token_hex(4)
-# Added to the local counter in a local stamp. Advanced by the first Redis
-# success of any kind, for any trip, after a local stamp was issued: while
+# Added to the local counter in a local stamp. Advanced by the first successful
+# shared-generation read or bump, for any trip, after a local stamp was issued: while
 # Redis answered, a worker may have changed any trip without this process's
 # counter seeing it, so every local stamp issued before is retired (U1R1-1).
 # The counter itself is left alone: the other caches compare against it.

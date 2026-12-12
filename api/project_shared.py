@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import gzip as gzip_lib
 import json
+import logging
 import os
 import threading
+import time
 from typing import Any, Callable, Dict
 
 from models.db import get_session
@@ -19,7 +21,12 @@ from api.project_access import effective_role
 from models.project_db import DBProject
 from src.project.project_repo import ProjectRepo
 
+_log = logging.getLogger(__name__)
+
 _repo = ProjectRepo()
+
+# A share-tile refresh slower than this logs a warning (guard for U2R1-1).
+_SLOW_SHARE_REFRESH_SECONDS = 5.0
 
 _DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
@@ -211,8 +218,17 @@ def _refresh_share_tiles(project_id: int) -> None:
     By the trip's row id (#681, D7): a render queued before a rename still
     finds the trip after it.
     """
-    _run_coalesced(("tiles", project_id),
-                   lambda: _refresh_share_tiles_once(project_id))
+    started = time.monotonic()
+    try:
+        _run_coalesced(("tiles", project_id),
+                       lambda: _refresh_share_tiles_once(project_id))
+    finally:
+        # Guard for U2R1-1: with no broker this runs inline in the job, ahead of
+        # the cache warm calls. The trip id only, never a share token.
+        elapsed = time.monotonic() - started
+        if elapsed > _SLOW_SHARE_REFRESH_SECONDS:
+            _log.warning("share tile refresh for project %s took %.1f s",
+                         project_id, elapsed)
 
 
 def _refresh_share_tiles_once(project_id: int) -> None:
