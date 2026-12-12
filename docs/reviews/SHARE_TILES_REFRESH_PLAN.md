@@ -201,3 +201,17 @@ wrote after a deletion's clear stays on disk.
 - Guard: —
 - Override: —
 - Outcome: fixed (ae939c08; plan Decision 7 updated)
+
+## Integrated review, round 3 — 2026-12-12, reviewed at 22939340 (fixes only; Opus)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12. Round cap reached.
+
+### I3-1 — worker.main() leaves TRAXJOURNEY_ROLE=worker set for the rest of the pytest session, so later refresh tests run the new worker branch and the #132 coalescing guards fail
+- Trigger: CI runs the full suite in default order → a worker-start test sets the role in the process environment and nothing restores it → the share-refresh coalescing tests take the worker branch and fail (reproduced: test_heif_config_startup.py then test_share_tile_coalescing.py, 2 failed)
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified (corrected from inferred)
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
