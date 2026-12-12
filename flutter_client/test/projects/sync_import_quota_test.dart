@@ -85,6 +85,15 @@ void main() {
       expect(notifier.error, isNull);
     });
 
+    test('each memory carries its Polarsteps step id (#728)', () async {
+      final mock = _StepServer((_) => _created());
+      final notifier = _psNotifier(mock);
+
+      await notifier.importSelected(_ownedRef);
+
+      expect([for (final b in mock.bodies) b['polarsteps_step_id']], [1, 2, 3]);
+    });
+
     test('a trip already longer than the plan covers stops the loop (#732)',
         () async {
       final overLong = jsonEncode({
@@ -199,12 +208,16 @@ class _StepServer {
   final http.Response Function(int step) memory;
   int memoryPosts = 0;
 
+  /// The JSON body of each memory post, in order.
+  final List<Map<String, dynamic>> bodies = [];
+
   _StepServer(this.memory);
 
   late final ApiClient client = ApiClient(
       baseUrl: '',
       httpClient: MockClient((req) async {
         if (req.method == 'POST' && req.url.path == '/api/memories/') {
+          bodies.add(jsonDecode(req.body) as Map<String, dynamic>);
           return memory(memoryPosts++);
         }
         return http.Response('{}', 404);
