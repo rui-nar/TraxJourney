@@ -165,6 +165,7 @@ class _JournalDialogState extends State<JournalDialog> {
     // Captured before the dialog pops: an upload refused on a plan limit opens
     // the upgrade sheet afterwards, and this dialog's context is gone by then.
     final hostContext = Navigator.of(context, rootNavigator: true).context;
+    final host = refusalHost(context);
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
       _saveError = null;
@@ -194,7 +195,7 @@ class _JournalDialogState extends State<JournalDialog> {
           keepStoredDescription: _descEnvelope != null,
         );
         if (!ok) {
-          await _showSaveFailure(hostContext);
+          await _showSaveFailure(host);
           return;
         }
         for (final p in _pendingPhotos) {
@@ -215,7 +216,7 @@ class _JournalDialogState extends State<JournalDialog> {
           clientToken: _createClientToken,
         );
         if (!ok) {
-          await _showSaveFailure(hostContext);
+          await _showSaveFailure(host);
           return;
         }
         if (_pendingPhotos.isNotEmpty) {
@@ -258,7 +259,7 @@ class _JournalDialogState extends State<JournalDialog> {
   /// The entry itself was not saved: a plan refusal opens the sheet with no
   /// banner, anything else shows the banner. Either way the dialog stays open
   /// with its input (#716).
-  Future<void> _showSaveFailure(BuildContext host) async {
+  Future<void> _showSaveFailure(NavigatorState host) async {
     if (!mounted) {
       await showRefusalAfterDismissal(host, widget.notifier);
       return;

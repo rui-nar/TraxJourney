@@ -153,7 +153,7 @@ class _PersonFormDialogState extends State<PersonFormDialog> {
 
   /// A plan refusal opens the sheet with no banner, anything else shows the
   /// banner. Either way the dialog stays open with its input (#716).
-  Future<void> _showSaveFailure(BuildContext host) async {
+  Future<void> _showSaveFailure(NavigatorState host) async {
     if (!mounted) {
       await showRefusalAfterDismissal(host, widget.notifier);
       return;
