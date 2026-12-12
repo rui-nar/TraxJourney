@@ -120,6 +120,10 @@ else in place of pyenv / virtualenv / pip.
        Dependabot PR that bumps the uv stage fails CI until the same PR moves
        the CI versions. That failure is how a uv update reaches the owner,
        and the only manual step.
+       *Amended 2026-12-12 (owner request):* the workflows no longer hold a
+       copy. Each setup-uv step takes its `version:` from a step that reads
+       the Dockerfile's uv stage tag, so the Dependabot PR runs CI on the new
+       uv and passes or fails on its merits. Merging it stays manual.
      - The floor is only checked to be no newer than that tag. If the floor
        followed every bump, Dependabot's own uv, which trails upstream, would
        be refused again after each one (R2-1 reopened). Your local uv would
