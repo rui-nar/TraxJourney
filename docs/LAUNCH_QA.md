@@ -140,6 +140,7 @@ Paste a share link into a chat app and check what it shows. Web only for the pas
 | S5 | Revoke a link, then open the address of its picture (`/api/share/<token>/preview.png`): it answers 404 | | n/a | n/a | n/a |
 | S6 | Open a shared trip as a guest (signed out): the banner has a "Create your own trip" button and it opens sign-up | | | | |
 | S7 | Name a trip in Japanese and paste its link: the card has no name, the title shows the name correctly | | n/a | n/a | n/a |
+| S8 | Open a shared trip's link signed out, then encrypt one of its tracks and reload the link: the track is gone from the map. Delete the trip: its link and the address of one of its tiles (`/api/share/<token>/tiles/0/0/0.png`) answer 404 | | n/a | n/a | n/a |
 
 ## Notes
 

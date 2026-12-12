@@ -23,7 +23,7 @@ from datetime import date, datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, update
@@ -35,6 +35,7 @@ from models.db import get_session
 from api.deps import get_current_user
 from api.geo import bust_geo_cache
 from api.project_access import resolve_trip
+from api.project_shared import queue_share_tiles_refresh
 from models.project_db import DBStravaCache
 from models.user import StravaOAuthCode, StravaToken, UserInfo
 from src.api.strava_client import StravaAPI
@@ -775,6 +776,7 @@ def strava_cache_status(current_user: Annotated[dict, Depends(get_current_user)]
 def strava_sync(
     trip_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
+    background_tasks: BackgroundTasks,
 ):
     """Fetch all Strava activities and add new ones to the project.
 
@@ -846,4 +848,6 @@ def strava_sync(
 
     if added > 0:
         bust_geo_cache(project_row_id)
+        # The share link shows the added activities (#735).
+        queue_share_tiles_refresh(background_tasks, project_row_id)
     return {"added": added, "total": len(project.activities)}
