@@ -279,6 +279,78 @@ def test_a_create_whose_author_is_removed_meanwhile_writes_nothing(env, monkeypa
         assert sess.exec(select(DBProjectItem)).all() == []
 
 
+def test_a_removal_committed_just_before_the_create_s_bump_is_seen(env, monkeypatch):
+    """Guard U2R1-1: the membership is deleted right before create_journal's
+    bump, the write that takes the lock. Only a re-check placed after the
+    bump sees it."""
+    client, engine, act_as, data, trip_id = env
+    real_bump = journal_mod.bump_lock_version
+
+    def removed_then_bump(sess, project_id):
+        with Session(engine) as other:
+            member = other.exec(select(DBProjectMember).where(
+                DBProjectMember.project_id == 1,
+                DBProjectMember.user_info_id == COMPANION)).one()
+            other.delete(member)
+            other.commit()
+        real_bump(sess, project_id)
+    monkeypatch.setattr(journal_mod, "bump_lock_version", removed_then_bump)
+
+    act_as(COMPANION)
+    r = client.post("/api/journal/", json={
+        "trip_id": trip_id, "date": "2026-06-01", "geo_mode": "custom",
+        "lat": 1.0, "lon": 2.0, "description": "late"})
+
+    assert r.status_code == 404, r.text
+    with Session(engine) as sess:
+        assert sess.exec(select(DBJournalEntry).where(
+            DBJournalEntry.user_info_id == COMPANION)).all() == []
+        assert sess.exec(select(DBProjectItem)).all() == []
+
+
+def test_a_write_committed_just_before_the_helper_s_bump_goes_too(env, monkeypatch):
+    """Guard U2R1-1: right before the helper's bump, a writer commits a new
+    photo on one of the author's entries and a new entry with a photo. Only
+    a read placed after the bump finds the new entry."""
+    client, engine, act_as, data, trip_id = env
+    act_as(COMPANION)
+    entry_id = _entry_with_photo(client, trip_id)
+    late = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"
+    newer = "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e"
+    created = {}
+    real_bump = member_journal_mod.bump_lock_version
+
+    def writes_then_bump(sess, project_id):
+        journal_mod._save_photo_files(str(OWNER), entry_id, late, _jpeg((200, 10, 10)))
+        assert journal_mod._write_journal_photo(entry_id, late, owner_dir=str(OWNER))
+        with Session(engine) as other:
+            row = DBJournalEntry(project_id=1, user_info_id=COMPANION, date="2026-06-02",
+                                 geo_mode="custom", photos_json="[]")
+            other.add(row)
+            other.commit()
+            other.refresh(row)
+            other.add(DBProjectItem(project_id=1, position=99, item_type="journal",
+                                    journal_id=row.id))
+            other.commit()
+            created["id"] = row.id
+        journal_mod._save_photo_files(str(OWNER), created["id"], newer, _jpeg((10, 200, 10)))
+        assert journal_mod._write_journal_photo(created["id"], newer, owner_dir=str(OWNER))
+        real_bump(sess, project_id)
+    monkeypatch.setattr(member_journal_mod, "bump_lock_version", writes_then_bump)
+
+    act_as(OWNER)
+    r = client.delete(f"/api/projects/{trip_id}/members/{COMPANION}")
+
+    assert r.status_code == 204, r.text
+    assert _journal_of(engine, COMPANION) == []
+    assert _items_naming(engine, [entry_id, created["id"]]) == []
+    assert not (_folder(data, entry_id) / f"{late}.jpg").exists()
+    assert not (_folder(data, created["id"]) / f"{newer}.jpg").exists()
+    assert not _folder(data, entry_id).exists()
+    assert not _folder(data, created["id"]).exists()
+    assert _usage(engine, OWNER) == 0
+
+
 def test_a_photo_committed_after_the_access_check_and_a_stray_file_go_too(env, monkeypatch):
     """A photo writer commits a new name after remove_member's access check
     and before the helper's bump (R1-3), and a file no list names sits in the
