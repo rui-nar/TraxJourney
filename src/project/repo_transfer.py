@@ -28,6 +28,7 @@ from models.project_db import (
     DBMemoryTranslation,
     DBPerson,
     DBPersonGroup,
+    DBPhotoFetch,
     DBPhotoUpgradeScan,
     DBProject,
     DBProjectItem,
@@ -414,8 +415,10 @@ class ImportExportMixin:
                 continue
             removals.append(PhotoRemoval(
                 user_info_id, "memories", mem.id, _photos(mem.photos_json), True))
+            # DBPhotoFetch: the memory's left-out and queued photo records
+            # (#716) mean nothing once it is gone (#733).
             for model in (DBMemoryComment, DBMemoryLike, DBMemoryTranslation,
-                          DBShareMemoryContent):
+                          DBShareMemoryContent, DBPhotoFetch):
                 sess.execute(delete(model).where(model.memory_id == mem.id))
             sess.delete(mem)
 

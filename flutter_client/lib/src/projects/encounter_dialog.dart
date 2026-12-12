@@ -261,6 +261,7 @@ class _EncounterDialogState extends State<EncounterDialog> {
       _saving = true;
     });
     final navigator = Navigator.of(context);
+    final host = refusalHost(context);
     final dateStr = _toIso(_date!);
     final timeStr = _time != null ? _fmtTime(_time!) : null;
     final desc = _descCtrl.text.trim().isEmpty ? null : _descCtrl.text.trim();
@@ -293,7 +294,10 @@ class _EncounterDialogState extends State<EncounterDialog> {
       if (!ok) {
         // A plan refusal opens the sheet with no banner, anything else shows
         // the banner. Either way the dialog stays open with its input (#716).
-        if (!mounted) return;
+        if (!mounted) {
+          await showRefusalAfterDismissal(host, widget.notifier);
+          return;
+        }
         final message = await saveFailureMessage(
             context, widget.notifier, 'Failed to save encounter');
         if (mounted) setState(() => _saveError = message);
