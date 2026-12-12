@@ -613,8 +613,8 @@ def save_photo_files(user_id: Union[str, int], folder: Path, name: str, raw: byt
     Storage accounting for quota checks (issue #121) is done here rather than
     at each call site so every path that writes a photo — upload, replace,
     from-url, Polarsteps import — is counted by construction. Attribution
-    follows the directory: a memory's photos live under the project OWNER's
-    tree, a journal entry's under its author's.
+    follows the directory: a memory's and a journal entry's photos both live
+    under the project OWNER's tree (#726).
     """
     full, thumb = write_photo_files(folder, name, raw)
     record_written(user_id, full, thumb)

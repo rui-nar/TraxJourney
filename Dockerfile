@@ -1,7 +1,7 @@
 # uv, pinned to an exact version so every build installs with the same tool
 # (#603). Dependabot's docker updates move this tag, and the CI workflows read
 # their uv version from this line, so the image and CI move together.
-FROM ghcr.io/astral-sh/uv:0.13.11 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.14 AS uv
 
 FROM python:3.14-slim
 

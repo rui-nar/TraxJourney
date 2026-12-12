@@ -966,8 +966,8 @@ def export_project_zip(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = resolve_trip(sess, user_info_id, trip_id)
-        # Memory photos live under the project OWNER's data dir (issue #106) —
-        # not the caller's, who may be a companion.
+        # Memory and journal photos live under the project OWNER's data dir
+        # (issues #106, #726) — not the caller's, who may be a companion.
         owner_dir_id = str(row.user_info_id)
         project = _repo.get_project(
             sess, row.id,
@@ -987,9 +987,10 @@ def export_project_zip(
             folder = photo_folder(_DATA_DIR, owner_dir_id, "memories", content.id)
         elif item.item_type == "journal" and item.journal and item.journal.id:
             # The export holds only the caller's own entries (journal_user_id
-            # above), and a journal photo lives under its author: the caller.
+            # above), and a journal photo lives under the trip owner, like a
+            # memory photo (#726).
             content, prefix = item.journal, "journal"
-            folder = photo_folder(_DATA_DIR, user_info_id, "journal", content.id)
+            folder = photo_folder(_DATA_DIR, owner_dir_id, "journal", content.id)
         else:
             continue
         if not content.photos:

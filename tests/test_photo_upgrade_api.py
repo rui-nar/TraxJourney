@@ -42,7 +42,7 @@ import src.photo_upgrade.scan_job as scan_job
 from api.deps import get_current_user
 from api.photo_order import dump_state, load_state
 from api.router import app
-from models.billing import UserUsage
+from models.billing import Subscription, UserUsage
 from models.project_db import (
     DBJournalEntry,
     DBMemory,
@@ -55,6 +55,7 @@ from models.project_db import (
 from models.user import ImmichToken, UserInfo
 from src.auth.account_deletion import delete_user_and_data
 from src.billing.entitlements import limits_for_user
+from src.billing.plans import TOP_PLAN
 from src.photo_upgrade.hashing import fingerprint, to_hex
 from src.photo_upgrade.matching import TripPhoto, rank_candidates
 from src.photo_upgrade.scan_job import _album_photo, photo_key
@@ -161,6 +162,23 @@ class _Env:
             (folder / f"{name}.jpg").write_bytes(raw)
             (folder / f"{name}_thumb.jpg").write_bytes(raw)
         return mid, uuids
+
+    def journal(self, n: int, author: int, seed: int = 0) -> tuple:
+        uuids = [str(uuid_lib.uuid4()) for _ in range(n)]
+        with Session(self.engine) as sess:
+            row = DBJournalEntry(project_id=self.project, user_info_id=author, date=_DAY,
+                                 photos_json=json.dumps(uuids))
+            sess.add(row)
+            sess.commit()
+            jid = row.id
+        # In the trip owner's tree, whoever wrote the entry (#726).
+        folder = self.folder("journal", jid)
+        folder.mkdir(parents=True, exist_ok=True)
+        for i, name in enumerate(uuids):
+            raw = _jpeg(_pattern(seed + i, (200, 150)))
+            (folder / f"{name}.jpg").write_bytes(raw)
+            (folder / f"{name}_thumb.jpg").write_bytes(raw)
+        return jid, uuids
 
     def folder(self, kind: str, artifact_id: int, uid: int | None = None) -> Path:
         name = "memories" if kind == "memory" else "journal"
@@ -496,6 +514,31 @@ def test_the_summary_gives_the_storage_limit_when_quotas_are_enforced(env, monke
     assert summary["storage"] == {"used": 0, "limit": limit}
 
 
+def test_a_companions_summary_gives_the_owners_storage(env, monkeypatch):
+    """The trip owner's figures, where a companion's journal photo is
+    stored and counted (#726), on every route that returns the summary."""
+    monkeypatch.setenv("BILLING_ENABLED", "1")
+    monkeypatch.setenv("BILLING_ENFORCE_QUOTAS", "1")
+    monkeypatch.setenv("FREE_MAX_STORAGE_MB", "7")
+    scan = env.scan(env.mate, include_memories=False)
+    row = env.row(scan, kind="journal", selected=False)
+    with Session(env.engine) as sess:
+        sess.add(UserUsage(user_info_id=env.owner, storage_bytes=12345))
+        sess.add(UserUsage(user_info_id=env.mate, storage_bytes=678))
+        sess.add(Subscription(user_info_id=env.mate, admin_override_plan=TOP_PLAN))
+        sess.commit()
+        owner_limit = limits_for_user(sess, env.owner).max_storage_bytes
+        assert owner_limit != limits_for_user(sess, env.mate).max_storage_bytes
+    owners = {"used": 12345, "limit": owner_limit}
+    env.as_(env.mate)
+
+    assert env.client.get(env.url("/latest")).json()["scan"]["summary"]["storage"] == owners
+    resp = _patch(env, scan, row, selected=True)
+    assert resp.status_code == 200 and resp.json()["summary"]["storage"] == owners
+    resp = env.client.post(f"/api/photo-upgrade/scans/{scan}/select", json={"which": "none"})
+    assert resp.status_code == 200 and resp.json()["storage"] == owners
+
+
 def test_latest_counts_the_photos_each_checkbox_covers(env):
     env.memory(3)
     with Session(env.engine) as sess:
@@ -728,6 +771,23 @@ def test_patch_on_an_applied_row_re_proposes_the_stored_original(env):
     assert got.current_bytes == (env.folder("memory", mid) / f"{applied}.jpg").stat().st_size
     assert (got.current_width, got.current_height) == (200, 150)
     assert resp.json()["suggestion"]["current_uuid"] == applied
+
+
+def test_patch_on_a_companions_applied_journal_row_reads_the_owners_tree(env):
+    jid, uuids = env.journal(1, env.mate)
+    applied = uuids[0]
+    scan = env.scan(env.mate, include_memories=False)
+    row = env.row(scan, jid, str(uuid_lib.uuid4()), kind="journal", state="applied",
+                  applied_uuid=applied, asset_id="asset-1", selected=True)
+    env.asset(scan, "asset-2", file_bytes=777)
+    env.as_(env.mate)
+
+    resp = _patch(env, scan, row, asset_id="asset-2")
+    assert resp.status_code == 200
+    got = env.sugg(row)
+    assert (got.state, got.photo_uuid, got.applied_uuid) == ("proposed", applied, None)
+    assert got.current_bytes == (env.folder("journal", jid) / f"{applied}.jpg").stat().st_size
+    assert (got.current_width, got.current_height) == (200, 150)
 
 
 def test_patch_on_an_applied_row_whose_photo_is_gone_is_409(env):
@@ -1172,6 +1232,21 @@ def test_candidates_are_the_days_album_photos_ranked(env):
         [_album_photo(a) for a in assets])
     assert [(c["asset_id"], c["score"]) for c in got] == expected
     assert (got[0]["width"], got[0]["height"], got[0]["mime"]) == (4000, 3000, "image/jpeg")
+
+
+def test_candidates_for_a_companions_journal_photo_read_the_owners_tree(env):
+    jid, uuids = env.journal(1, env.mate, seed=10)
+    scan = env.scan(env.mate, include_memories=False)
+    row = env.row(scan, jid, uuids[0], kind="journal", asset_id=None, state="no_match")
+    env.asset(scan, "other", img=_pattern(77, (400, 300)))
+    env.asset(scan, "same", img=_pattern(10, (400, 300)))
+    env.as_(env.mate)
+
+    got = env.client.get(f"/api/photo-upgrade/scans/{scan}/candidates",
+                         params={"suggestion_id": row}).json()["candidates"]
+    # Ranked against the thumbnail in the owner's tree, so scored.
+    assert [c["asset_id"] for c in got] == ["same", "other"]
+    assert None not in [c["score"] for c in got]
 
 
 def test_candidates_without_a_readable_thumbnail_list_the_day_unranked(env):

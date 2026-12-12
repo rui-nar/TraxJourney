@@ -68,6 +68,7 @@ from models.user import (
 )
 from src.auth import apple
 from src.auth.strava_deauth import deauthorize_strava
+from src.project.member_journal import delete_member_journal, remove_journal_folders
 from src.project.project_repo import ProjectRepo
 from src.project.repo_core import bump_lock_version
 from src.admin import storage as _storage_mod
@@ -828,13 +829,21 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     # Travel-companion footprint (issue #106): rows this user left in OTHER
     # users' projects, and membership/invite rows in both directions. Items
     # first (they reference the journal entries / encrypted activities being
-    # removed);
-    # own-project rows are covered again by the project block below, which is
-    # harmless. The user's journal photo files live under
-    # ``data/users/{id}/journal/`` and are removed by purge_user_files.
-    authored_journal_ids = sess.exec(
-        select(DBJournalEntry.id).where(DBJournalEntry.user_info_id == user_info_id)
-    ).all()
+    # removed). The journal entries this user wrote in other owners' trips
+    # have their photos in those owners' folders (#726), not under
+    # ``data/users/{id}/``: they go through delete_member_journal, which
+    # advances each trip's lock before reading the entries, and their folders
+    # are removed after the commit, the bytes given back to each owner. The
+    # entries of this user's own trips go with the project block below, their
+    # files with purge_user_files. On SQLite the trips are listed under
+    # lock_account's write lock, so no entry of this user lands in another
+    # trip meanwhile.
+    journal_trip_ids = sorted(set(sess.exec(
+        select(DBJournalEntry.project_id)
+        .join(DBProject, DBProject.id == DBJournalEntry.project_id)
+        .where(DBJournalEntry.user_info_id == user_info_id,
+               DBProject.user_info_id != user_info_id)
+    ).all()))
     # Activity rows (#592, plan Decision 4). A row belongs to the one trip
     # holding it and is owned by that trip's owner, so the rows of this user's
     # own trips go with those trips, whoever owns them, and the rows this user
@@ -875,26 +884,22 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
     # rows from its snapshot, pointing at journal entries and activities that no
     # longer exist. Same hazard the delete_* endpoints carry (issue #173).
     touched_project_ids: set[int] = {pid for _aid, pid in withdrawn}
-    if authored_journal_ids:
-        touched_project_ids.update(sess.exec(
-            select(DBProjectItem.project_id)
-            .where(DBProjectItem.journal_id.in_(authored_journal_ids))
-        ).all())
     # Bump before the deletes, not after: bump_lock_version issues a Core
     # UPDATE, which autoflushes whatever is pending, so bumping last would take
     # the item rows before the project row — the inverse of save_project's
     # order, and the lock-order inversion issue #398 documents. Harmless on
-    # SQLite (single writer) but free to get right here.
-    for touched in touched_project_ids:
+    # SQLite (single writer) but free to get right here. delete_member_journal
+    # bumps its trip itself, so each trip is advanced once.
+    deleted_journals = [delete_member_journal(sess, pid, user_info_id)
+                        for pid in journal_trip_ids]
+    for touched in touched_project_ids - set(journal_trip_ids):
         bump_lock_version(sess, touched)
+    touched_project_ids.update(journal_trip_ids)
     if touched_project_ids:
         # Their cached totals counted what goes (review U7R1-1).
         sess.execute(update(DBProject)
                      .where(DBProject.id.in_(sorted(touched_project_ids)))
                      .values(stats_json=None))  # recomputed on the next read
-    if authored_journal_ids:
-        _delete_all(DBProjectItem, DBProjectItem.journal_id.in_(authored_journal_ids))
-        _delete_all(DBJournalEntry, DBJournalEntry.id.in_(authored_journal_ids))
     for aid, pid in withdrawn:
         _log.info("Deletion of account %s: encrypted activity %s removed from "
                   "trip %s, which only that account could read",
@@ -955,6 +960,9 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
         _delete_all(DBProjectSyncMeta, DBProjectSyncMeta.project_id.in_(project_ids))
         _delete_all(DBProjectItem, DBProjectItem.project_id.in_(project_ids))
         _delete_all(DBProject, DBProject.id.in_(project_ids))
+    # Entries of this user that no trip holds any more, which neither of the
+    # two paths above reaches.
+    _delete_all(DBJournalEntry, DBJournalEntry.user_info_id == user_info_id)
 
     # Every item naming them is gone now: the rows of this user's own trips,
     # their encrypted rows in other trips, and their rows no trip holds.
@@ -1035,6 +1043,10 @@ def delete_user_and_data(sess: Session, user_info_id: int) -> None:
 
     sess.commit()
     _evict_share_links(share_tokens, sorted(touched_project_ids))
+    # Committed, so no write lock is held: each folder is removed under its
+    # entry's photo lock (src/project/member_journal.py).
+    for deleted in deleted_journals:
+        remove_journal_folders(deleted)
     if rotated is not None:
         deauthorize_strava(user_info_id, *rotated)
     if rotated_apple is not None:

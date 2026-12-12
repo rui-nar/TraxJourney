@@ -7,9 +7,9 @@ memory's and journal entry's photos in the archive:
 
 * memory photos at ``photos/{memory id}/{uuid}.jpg``, from the trip owner's
   folder, where every editor's memory photos live (#106);
-* journal photos at ``journal/{entry id}/{uuid}.jpg``, from the caller's own
-  folder: a journal is private to its author, and the export holds only the
-  caller's own entries.
+* journal photos at ``journal/{entry id}/{uuid}.jpg``, also from the trip
+  owner's folder, where every editor's journal photos live (#726); a journal
+  is private to its author, and the export holds only the caller's own entries.
 """
 
 from __future__ import annotations
@@ -232,7 +232,7 @@ def test_a_photo_missing_on_disk_is_left_out_but_still_referenced(env):
 
 def test_a_companion_s_zip_holds_the_trip_s_memory_photos_and_only_their_own_journal(env):
     """Memory photos come from the owner's folder; journal photos only from
-    the caller's own entries, in the caller's folder."""
+    the caller's own entries, also in the owner's folder (#726)."""
     client, engine, ids, act_as, data = env
     assert _import(client, "Alps", _alps(1, 20)).status_code == 201
     (mid,) = _item_ids(client, "Alps", "memory")
@@ -259,8 +259,9 @@ def test_a_companion_s_zip_holds_the_trip_s_memory_photos_and_only_their_own_jou
     assert f"journal/{comp_jid}/{comp_jnl_photo}.jpg" in names
     assert not any(n.startswith(f"journal/{owner_jid}/") for n in names)
     assert zf.read(f"journal/{comp_jid}/{comp_jnl_photo}.jpg") == (
-        data / "users" / str(ids["companion"]) / "journal" / str(comp_jid)
+        data / "users" / str(ids["owner"]) / "journal" / str(comp_jid)
         / f"{comp_jnl_photo}.jpg").read_bytes()
+    assert not (data / "users" / str(ids["companion"])).exists()
     journal_ids = [i["journal"]["id"] for i in json.loads(_trip_file(zf))["items"]
                    if i["item_type"] == "journal"]
     assert journal_ids == [comp_jid]
