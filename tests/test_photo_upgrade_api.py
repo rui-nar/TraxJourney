@@ -54,7 +54,7 @@ from models.project_db import (
 )
 from models.user import ImmichToken, UserInfo
 from src.auth.account_deletion import delete_user_and_data
-from src.billing.entitlements import limits_for_user
+from src.billing.entitlements import limits_for_user, plan_state
 from src.billing.plans import TOP_PLAN
 from src.photo_upgrade.hashing import fingerprint, to_hex
 from src.photo_upgrade.matching import TripPhoto, rank_candidates
@@ -499,7 +499,8 @@ def test_the_summary_numbers(env):
     assert summary["confidence"] == {"high": 3, "low": 1}
     assert summary["selected"] == 3
     assert summary["selected_bytes_delta"] == 100 - 40 + 1000
-    assert summary["storage"] == {"used": 12345, "limit": None}
+    assert summary["storage"] == {"used": 12345, "limit": None, "account_id": env.owner,
+                                  "plan": TOP_PLAN, "subscribed": False}
 
 
 def test_the_summary_gives_the_storage_limit_when_quotas_are_enforced(env, monkeypatch):
@@ -511,7 +512,20 @@ def test_the_summary_gives_the_storage_limit_when_quotas_are_enforced(env, monke
         limit = limits_for_user(sess, env.owner).max_storage_bytes
     assert limit is not None
     summary = env.client.get(env.url("/latest")).json()["scan"]["summary"]
-    assert summary["storage"] == {"used": 0, "limit": limit}
+    assert summary["storage"] == {"used": 0, "limit": limit, "account_id": env.owner,
+                                  "plan": "free", "subscribed": False}
+
+
+def test_the_summary_names_the_trip_owners_account_for_the_owner_and_a_companion(env):
+    """`storage.account_id` is the trip owner's whoever ran the scan (#727):
+    the client tells the owner (upgrade sheet) from a companion (owner line)."""
+    env.scan()
+    env.scan(env.mate, include_memories=False)
+    storage = env.client.get(env.url("/latest")).json()["scan"]["summary"]["storage"]
+    assert storage["account_id"] == env.owner
+    env.as_(env.mate)
+    storage = env.client.get(env.url("/latest")).json()["scan"]["summary"]["storage"]
+    assert storage["account_id"] == env.owner
 
 
 def test_a_companions_summary_gives_the_owners_storage(env, monkeypatch):
@@ -529,7 +543,10 @@ def test_a_companions_summary_gives_the_owners_storage(env, monkeypatch):
         sess.commit()
         owner_limit = limits_for_user(sess, env.owner).max_storage_bytes
         assert owner_limit != limits_for_user(sess, env.mate).max_storage_bytes
-    owners = {"used": 12345, "limit": owner_limit}
+        owner_plan = plan_state(sess, env.owner)
+        assert owner_plan.plan != plan_state(sess, env.mate).plan
+    owners = {"used": 12345, "limit": owner_limit, "account_id": env.owner,
+              "plan": owner_plan.plan, "subscribed": owner_plan.subscribed}
     env.as_(env.mate)
 
     assert env.client.get(env.url("/latest")).json()["scan"]["summary"]["storage"] == owners

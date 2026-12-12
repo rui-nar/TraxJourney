@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 
 import 'package:traxjourney_client/src/api/api_image.dart';
 import 'package:traxjourney_client/src/api/client.dart';
+import 'package:traxjourney_client/src/billing/plan_picker.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/photos/album_upgrade_notifier.dart';
 import 'package:traxjourney_client/src/photos/album_upgrade_screen.dart';
@@ -22,6 +23,19 @@ const _mb = 1024 * 1024;
 final _onePixelPng = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
 
+/// `_summary` without `account_id`: what an older server sends.
+const _noAccount = Object();
+
+/// The signed-in account of the tests that name one (`sub` of the token).
+const _me = 11;
+const _owner = 22;
+
+String _tokenFor(int userId) {
+  String part(Map<String, dynamic> m) =>
+      base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
+  return '${part({'alg': 'none'})}.${part({'sub': '$userId'})}.sig';
+}
+
 Map<String, dynamic> _summary({
   Map<String, int> counts = const {},
   int high = 0,
@@ -30,6 +44,7 @@ Map<String, dynamic> _summary({
   int delta = 0,
   int used = 0,
   int? limit,
+  Object? accountId = _noAccount,
 }) =>
     {
       'counts': {
@@ -42,7 +57,12 @@ Map<String, dynamic> _summary({
       'confidence': {'high': high, 'low': low},
       'selected': selected,
       'selected_bytes_delta': delta,
-      'storage': {'used': used, 'limit': limit},
+      'storage': {
+        'used': used,
+        'limit': limit,
+        if (accountId != _noAccount) 'account_id': accountId,
+        if (accountId != _noAccount) 'plan': 'free',
+      },
     };
 
 Map<String, dynamic> _scan({
@@ -437,7 +457,7 @@ void main() {
       expect(find.text('Upgrade your plan'), findsNothing);
     });
 
-    testWidgets('over storage the bar blocks Replace and links to the plan', (tester) async {
+    testWidgets('over storage the bar blocks Replace and opens the upgrade sheet', (tester) async {
       review(summary: _summary(counts: {'proposed': 3}, high: 3, selected: 3, delta: 80 * _mb, used: 40 * _mb, limit: 100 * _mb));
       await _pumpApp(tester);
 
@@ -446,7 +466,35 @@ void main() {
       expect(find.text('Not enough storage for these photos.'), findsOneWidget);
       await tester.tap(find.text('Upgrade your plan'));
       await _settle(tester);
-      expect(find.text('plan page'), findsOneWidget);
+      // The shared sheet, not a navigation to the plan page.
+      expect(find.byType(PlanPicker), findsOneWidget);
+      expect(find.text('plan page'), findsNothing);
+    });
+
+    testWidgets('over storage as the account owner the button opens the upgrade sheet',
+        (tester) async {
+      api.setToken(_tokenFor(_me));
+      review(summary: _summary(counts: {'proposed': 3}, high: 3, selected: 3, delta: 80 * _mb, used: 40 * _mb, limit: 100 * _mb, accountId: _me));
+      await _pumpApp(tester);
+
+      await tester.tap(find.text('Upgrade your plan'));
+      await _settle(tester);
+      expect(find.byType(PlanPicker), findsOneWidget);
+      expect(find.text('plan page'), findsNothing);
+    });
+
+    testWidgets('over the owner\'s storage a companion gets the owner line, no upgrade button',
+        (tester) async {
+      api.setToken(_tokenFor(_me));
+      review(summary: _summary(counts: {'proposed': 3}, high: 3, selected: 3, delta: 80 * _mb, used: 40 * _mb, limit: 100 * _mb, accountId: _owner));
+      await _pumpApp(tester);
+
+      expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Replace')).onPressed,
+          isNull);
+      expect(find.text('Upgrade your plan'), findsNothing);
+      expect(find.text("Their plan's photo storage is full."), findsOneWidget);
+      expect(find.byType(PlanPicker), findsNothing);
+      expect(find.text('plan page'), findsNothing);
     });
 
     testWidgets('Select all confident and Clear call select; Replace calls apply', (tester) async {
@@ -631,6 +679,38 @@ void main() {
       await tester.tap(find.text('Resume'));
       await _settle(tester);
       expect(_server.where('POST', '/apply'), hasLength(1));
+    });
+
+    testWidgets('a stop for storage as the owner opens the upgrade sheet, not the plan page',
+        (tester) async {
+      api.setToken(_tokenFor(_me));
+      _server.rows = [_row(1)];
+      _server.scan = _scan(
+          apply: 'stopped',
+          reason: 'storage_full',
+          summary: _summary(counts: {'proposed': 1}, high: 1, selected: 1, delta: _mb, accountId: _me));
+      await _pumpApp(tester);
+
+      await tester.tap(find.text('Upgrade your plan'));
+      await _settle(tester);
+      expect(find.byType(PlanPicker), findsOneWidget);
+      expect(find.text('plan page'), findsNothing);
+    });
+
+    testWidgets('a stop for the owner\'s full storage tells a companion it is the owner\'s plan',
+        (tester) async {
+      api.setToken(_tokenFor(_me));
+      _server.rows = [_row(1)];
+      _server.scan = _scan(
+          apply: 'stopped',
+          reason: 'storage_full',
+          summary: _summary(counts: {'proposed': 1}, high: 1, selected: 1, delta: _mb, accountId: _owner));
+      await _pumpApp(tester);
+
+      expect(find.textContaining('the trip owner’s storage is full'), findsOneWidget);
+      expect(find.text('Upgrade your plan'), findsNothing);
+      expect(find.text("Their plan's photo storage is full."), findsOneWidget);
+      expect(find.text('Resume'), findsOneWidget);
     });
 
     testWidgets('an interrupted apply offers Resume', (tester) async {

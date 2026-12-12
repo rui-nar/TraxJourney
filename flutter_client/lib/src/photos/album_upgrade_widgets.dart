@@ -620,6 +620,10 @@ class ReplaceBar extends StatelessWidget {
   final VoidCallback onClear;
   final VoidCallback onUpgradePlan;
 
+  /// Set when the storage is someone else's (the trip owner's): it replaces
+  /// the upgrade button, since this account cannot lift the limit.
+  final String? ownerLine;
+
   const ReplaceBar({
     super.key,
     required this.summary,
@@ -628,6 +632,7 @@ class ReplaceBar extends StatelessWidget {
     required this.onSelectConfident,
     required this.onClear,
     required this.onUpgradePlan,
+    this.ownerLine,
   });
 
   @override
@@ -654,10 +659,15 @@ class ReplaceBar extends StatelessWidget {
                       child: Text('Not enough storage for these photos.',
                           style: TextStyle(color: theme.colorScheme.error, fontSize: 12)),
                     ),
-                    TextButton(
-                        onPressed: onUpgradePlan, child: const Text('Upgrade your plan')),
+                    if (ownerLine == null)
+                      TextButton(
+                          onPressed: onUpgradePlan, child: const Text('Upgrade your plan')),
                   ],
                 ),
+              if (blocked && ownerLine != null)
+                Text(ownerLine!,
+                    key: const ValueKey('owner-limit-line'),
+                    style: TextStyle(color: theme.colorScheme.error, fontSize: 12)),
               Wrap(
                 spacing: 8,
                 runSpacing: 4,

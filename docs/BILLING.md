@@ -463,7 +463,6 @@ limits.
 
 Out of scope of #716, to be tracked as issues:
 
-- the album-upgrade banner keeps its own "Upgrade your plan" route;
 - the pending-sync dialog uploads each step's photos from the device, not
   through the from-url route: a photo it could not store is not recorded as
   left out, so the banner and "Complete the import" do not know about it.
