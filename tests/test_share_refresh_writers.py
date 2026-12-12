@@ -131,7 +131,7 @@ def env(tmp_path, monkeypatch):
 
     e = Env()
     e.client, e.engine, e.tiles_dir = TestClient(app), engine, tiles_dir
-    e.uid, e.pid, e.other_pid = uid, pid, other_pid
+    e.uid, e.pid, e.other_uid, e.other_pid = uid, pid, other_uid, other_pid
     return e
 
 
@@ -376,11 +376,11 @@ def test_deleting_an_account_whose_rows_sat_in_another_users_trip_bumps_its_gene
         sess.add(DBProjectItem(project_id=env.pid, position=2,
                                item_type="activity", activity_id=222))
         sess.commit()
-    before = geo_mod._geo_generation(env.pid)
+    before = geo_mod.project_cache_generation(env.pid)
 
     delete_account(env.other_uid)
 
     with Session(env.engine) as sess:
         assert sess.get(DBActivity, 222) is None
         assert sess.get(DBProject, env.pid) is not None
-    assert geo_mod._geo_generation(env.pid) > before
+    assert geo_mod.project_cache_generation(env.pid) > before
