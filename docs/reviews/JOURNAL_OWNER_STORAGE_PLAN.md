@@ -85,3 +85,17 @@ plan's envelope. Only the owner can run a Replace import, so it is the owner
 racing their own import; the placement code is not changed by this plan. It
 is filed as a follow-up issue so the end state "no photo file that no row
 names" can be extended to it later.
+
+## Unit review U2, round 1 — 2026-12-12, reviewed at a47852af (Opus)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12.
+
+### U2R1-1 — No test pins the two lock orderings U2 depends on, so moving either one back reopens the R1-2 window and every test still passes
+- Trigger: a maintainer moves create_journal's lock bump back to just before the commit, or reads the entries in the removal helper before its bump → the suite stays green → a companion saves an entry while the owner removes them and an entry of a non-member stays in the trip, readable and deletable by nobody
+- Scores: trigger=plausible, impact=maintainability, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: two single-threaded regression tests that commit the competing write (the membership delete; a photo name and its file) in another session at the moment the bump runs, each shown to fail on the swapped order
+- Override: —
+- Outcome: open
