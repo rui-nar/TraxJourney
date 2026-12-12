@@ -98,4 +98,4 @@ Triage approved by the orchestrator under the owner's delegation of
 - Revisit when: —
 - Guard: two single-threaded regression tests that commit the competing write (the membership delete; a photo name and its file) in another session at the moment the bump runs, each shown to fail on the swapped order
 - Override: —
-- Outcome: open
+- Outcome: guard added (d3d69a4f; test 2 also commits a new entry of the author, since a new photo alone could not tell the two orders apart)
