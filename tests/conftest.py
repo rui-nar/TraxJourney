@@ -64,6 +64,18 @@ def _reset_session_epochs():
     session_epoch.reset()
 
 
+@pytest.fixture(autouse=True)
+def _restore_traxjourney_role():
+    """Put TRAXJOURNEY_ROLE back as found after every test: worker.main() sets
+    it process-wide, which would send later tests down the worker branch."""
+    before = os.environ.get("TRAXJOURNEY_ROLE")
+    yield
+    if before is None:
+        os.environ.pop("TRAXJOURNEY_ROLE", None)
+    else:
+        os.environ["TRAXJOURNEY_ROLE"] = before
+
+
 def release_per_test_engines():
     """Drop the library caches that keep each test's engine alive (issue #540).
 

@@ -172,7 +172,7 @@ envelope.
 - Revisit when: a 0-byte or non-PNG file is found under data/tiles, or a blank or broken tile is reported on a share link; or a later change makes the worker's pre-render outlive its job or moves more tile writing into the worker
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (ae939c08 — a worker no longer writes tiles, so no work-horse exit can truncate one)
 
 ### I1-2 — A share refresh already past its token read re-creates the tile folder and the cached features of a trip or account deleted meanwhile
 - Trigger: an owner's edit or a background job ending starts the share refresh; while it loads the trip and builds features the owner deletes the trip or the account → the deletion clears the folder, then the refresh stores features and pre-renders for the dead token → the rendered routes of a deleted trip or account are on disk again until the next API start; a tile request already past the link lookup can write one tile the same way
@@ -181,4 +181,37 @@ envelope.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (94f36e3f; completed by I2-1)
+
+## Integrated review, round 2 — 2026-12-12, reviewed at 94f36e3f (fixes only; Opus reviewer and triager: Fable limit reached)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12.
+
+Envelope question, answered by the orchestrator (owner to confirm): a writer
+killed between its write and its check is inside the envelope. Round 1
+accepted that a worker's pre-render may die with its job, not that what it
+wrote after a deletion's clear stays on disk.
+
+### I2-1 — In a worker, the pre-render's "check after the write" can be cut off by the work-horse exit, so tiles written after a deletion's clear can stay on disk
+- Trigger: on a server with a broker, an owner edits a shared trip; the worker's job starts the pre-render and returns, and the work-horse exits; the trip or account is deleted, or the link revoked, between the pre-render's last check and its next tile write, and the horse is killed before the next check → the tiles written after the deletion's clear stay on disk until the next API start
+- Scores: trigger=plausible, impact=silent-wrong, detect=silent, later=cheap, fix=S/local, confidence=verified (corrected from inferred)
+- Decision: Fix now (D3, floor F3)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (ae939c08; plan Decision 7 updated)
+
+## Integrated review, round 3 — 2026-12-12, reviewed at 22939340 (fixes only; Opus)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12. Round cap reached.
+
+### I3-1 — worker.main() leaves TRAXJOURNEY_ROLE=worker set for the rest of the pytest session, so later refresh tests run the new worker branch and the #132 coalescing guards fail
+- Trigger: CI runs the full suite in default order → a worker-start test sets the role in the process environment and nothing restores it → the share-refresh coalescing tests take the worker branch and fail (reproduced: test_heif_config_startup.py then test_share_tile_coalescing.py, 2 failed)
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified (corrected from inferred)
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: fixed (4ff2a996)

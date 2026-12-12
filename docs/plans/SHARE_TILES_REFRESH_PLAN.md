@@ -121,8 +121,9 @@ The owner states that no trip is encrypted on the production server today
    the link is already correct without it; the call evicts the 60 s share
    lookups (low-res geometry, details, preview card) in the calling process
    and, where the refresh runs in the API process, renders the tiles ahead of
-   the next visitor (in a worker the render is best effort; tiles are then
-   drawn on demand). For the encrypted-field
+   the next visitor (a worker renders nothing and writes nothing under
+   `data/tiles/`: a render killed with its job could leave tiles behind a
+   deletion, ledger I2-1; the API draws them on demand). For the encrypted-field
    write, which runs in a request of the API process, that makes every share
    route follow at once. For the three that can run in a worker the 60 s
    residual of #712's Decision 7a remains for those lookups; it holds no
