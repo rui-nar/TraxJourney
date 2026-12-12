@@ -21,6 +21,7 @@ import 'package:traxjourney_client/src/billing/plan_picker.dart';
 import 'package:traxjourney_client/src/core/project_ref.dart';
 import 'package:traxjourney_client/src/projects/polarsteps_import_notifier.dart';
 import 'package:traxjourney_client/src/projects/polarsteps_import_screen.dart';
+import 'package:traxjourney_client/src/projects/trip_import_signal.dart';
 import 'package:traxjourney_client/src/projects/project_notifier.dart';
 import 'package:traxjourney_client/src/projects/project_service.dart';
 
@@ -545,6 +546,31 @@ void main() {
     expect(find.textContaining('outside the days'), findsNothing);
     expect(find.byType(PlanPicker), findsOneWidget);
     _expectNoRawText();
+  });
+
+  testWidgets(
+      'a run that added memories says so once, app-wide; a run that added '
+      'nothing says nothing (#730)', (tester) async {
+    final changed = <ProjectRef?>[];
+    void listen() => changed.add(tripImportSignal.last);
+    tripImportSignal.addListener(listen);
+    addTearDown(() => tripImportSignal.removeListener(listen));
+
+    final refused = _Server()
+      ..memory = ((_) => _json(402, _quota('storage')))
+      ..summaries = [_summary()];
+    await _pumpScreen(tester, refused, steps: [_step(1), _step(2)]);
+    await _tap(tester, find.text('Import 2 steps'));
+    expect(changed, isEmpty);
+    await _closeSheet(tester);
+
+    final partly = _Server()
+      ..memory = ((step) => step == 2 ? _json(402, _quota('trip_days')) : null)
+      ..summaries = [_summary()];
+    await _pumpScreen(tester, partly, steps: [_step(1), _step(2)]);
+    await _tap(tester, find.text('Import 2 steps'));
+    expect(changed, hasLength(1));
+    expect(changed.single?.id, 'Trip');
   });
 
   testWidgets(
