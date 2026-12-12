@@ -124,3 +124,22 @@ window, since it then has no way to know Redis came back.
 - Guard: —
 - Override: —
 - Outcome: pending
+
+## Unit review U2, round 1 — 2026-12-12, reviewed at f31eda7f (unit/735-u2 against 1dfcd827)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12.
+
+Envelope question, answered by the orchestrator (owner to confirm): after an
+account deletion, the 60 s share lookups of other users' trips the account
+had rows in are not evicted; that is covered by the plan leaving the 60 s
+share lookups as they are.
+
+### U2R1-1 — Without a broker the share refresh runs inline in the three jobs, between the bust and the cache warm, and can hold the job on the token's tile lock
+- Trigger: a visitor opens the share link of a long trip on a server with no Redis (the pre-render holds the token lock); the owner re-fetches an activity, resolves a route, or an enrichment batch ends → the job waits in the share refresh until the pre-render ends, before the geo and meta caches are warmed; the owner's reload hits a cold compute
+- Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=S/local, confidence=verified
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: the inline share refresh logs a warning with the trip id and the elapsed seconds when it takes more than 5 s (no token in the line); if it fires, the call moves after the warm calls
+- Override: —
+- Outcome: open
