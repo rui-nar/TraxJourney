@@ -99,3 +99,17 @@ Triage approved by the orchestrator under the owner's delegation of
 - Guard: two single-threaded regression tests that commit the competing write (the membership delete; a photo name and its file) in another session at the moment the bump runs, each shown to fail on the swapped order
 - Override: —
 - Outcome: guard added (d3d69a4f; test 2 also commits a new entry of the author, since a new photo alone could not tell the two orders apart)
+
+## Unit review U5, round 1 — 2026-12-12, reviewed at 63cd5f79 (Opus)
+
+Triage approved by the orchestrator under the owner's delegation of
+2026-12-12.
+
+### U5R1-1 — On a server that predates U5, the album-upgrade storage button opens a picker that marks no plan as current, treats a Free user as a subscriber and offers "Cancel subscription"
+- Trigger: a mobile build with U5 talks to a server that does not send `storage.plan` / `storage.subscribed`; the user is over storage and taps "Upgrade your plan" → the picker marks no plan as current; a Free user sees "Cancel subscription", a Plus user "Choose Plus"
+- Scores: trigger=plausible, impact=wrong-visible, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Defer (D10)
+- Revisit when: a mobile build containing U5 is released while any server it talks to lacks `storage.plan`/`subscribed` in the album-upgrade summary, or a user reports the picker marking no plan as current or offering "Cancel subscription" on Free
+- Guard: —
+- Override: —
+- Outcome: open
