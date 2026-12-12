@@ -131,3 +131,23 @@ checks it before merging.
 - Guard: —
 - Override: —
 - Outcome: open
+
+## Delivery
+
+Split not shown to the owner before dispatch: silent run (owner's delegation
+of 2026-12-12). Reviews ran on Opus from U1 on: the Fable limit was reached.
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Journal photos stored and counted in the trip owner's folder | Opus | S5 | 1 (relaunched after Docker went down) | no | yes | — |
+| U2 | A companion's journal goes when they leave or are removed; owner delete-journal route | Opus | S4 | 1 (relaunched after Docker went down) | no | yes | U2R1-1 (guard), I1-1 (deferred) |
+| U3 | Album upgrade writes a journal photo's upgrade to the owner's folder | Opus | S5 | 1 (relaunched after Docker went down) | no | yes | — |
+| U4 | Companions list says what leaving deletes; owner's delete-journal action | Sonnet | — | 1 | no | yes | — |
+| U5 | Album-upgrade screen says why replacing stopped (#727) | Sonnet | — | 1 | no | yes | U5R1-1 (deferred) |
+| U6 | Deleting a trip removes its photo files | Opus | S5 | 1 (relaunched after Docker went down) | no | yes | — |
+
+U5 lives on its own branch (unit/726-u5) and ships as a separate pull
+request for #727, after this one.
+
+Checks on the integrated branch (e1a2118e, main merged in): full Python suite
+9585 passed, 41 skipped; `flutter analyze` clean; `flutter test` 3459 passed.
