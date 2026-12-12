@@ -143,3 +143,13 @@ share lookups as they are.
 - Guard: the inline share refresh logs a warning with the trip id and the elapsed seconds when it takes more than 5 s (no token in the line); if it fires, the call moves after the warm calls
 - Override: —
 - Outcome: open
+
+## Unit review U1, round 2 — 2026-12-12, reviewed at daabb260 (fixes only)
+
+No findings.
+
+Envelope question, answered by the orchestrator (owner to confirm): "a
+successful shared read" means the generation reads and bumps in `api/geo.py`,
+not every Redis call the API makes (queueing a job, the log-level store). No
+path was found where the difference matters: the one handler that hands a
+route change to a worker bumps the generation before it queues the job.
