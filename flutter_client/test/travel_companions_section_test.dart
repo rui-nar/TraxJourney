@@ -70,6 +70,18 @@ class _FakeMembersService extends MembersService {
   Future<void> removeMember(ProjectRef ref, int userId) async {
     removedIds.add(userId);
   }
+
+  /// Journal deletes (issue #726); [journalError] makes the call fail.
+  final journalDeletedIds = <int>[];
+  ApiException? journalError;
+
+  @override
+  Future<int> deleteMemberJournal(ProjectRef ref, int userId) async {
+    journalDeletedIds.add(userId);
+    final err = journalError;
+    if (err != null) throw err;
+    return 0;
+  }
 }
 
 AuthNotifier _loggedInAuth(String userId) {
@@ -101,6 +113,7 @@ ProjectNotifier _notifierWith(_FakeMembersService svc, ProjectRef ref) {
 Widget _harness({
   required ProjectNotifier notifier,
   required String authUserId,
+  MembersService? svc,
 }) =>
     MaterialApp(
       home: Scaffold(
@@ -110,7 +123,8 @@ Widget _harness({
                 value: _loggedInAuth(authUserId)),
             ChangeNotifierProvider<ProjectNotifier>.value(value: notifier),
           ],
-          child: const SingleChildScrollView(child: TravelCompanionsSection()),
+          child: SingleChildScrollView(
+              child: TravelCompanionsSection(membersService: svc)),
         ),
       ),
     );
@@ -217,6 +231,130 @@ void main() {
     expect(svc.removedIds, [7]);
     expect(find.text('Bob'), findsNothing);
   });
+
+  testWidgets('remove dialog says the companion\'s journal is deleted (#726)',
+      (tester) async {
+    final svc = _FakeMembersService([_owner, _editor]);
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
+
+    await tester.pumpWidget(_harness(notifier: notifier, authUserId: '1'));
+    await tester.pump();
+    await tester.pump();
+
+    await tester.tap(find.byIcon(Icons.person_remove_outlined));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining(
+            'Their journal entries and photos in this trip are deleted.'),
+        findsOneWidget);
+    expect(find.textContaining('stay private'), findsNothing);
+  });
+
+  testWidgets('leave dialog says your journal is deleted (#726)',
+      (tester) async {
+    final svc = _FakeMembersService([_owner, _editor]);
+    final notifier = _notifierWith(
+        svc, const ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: 'editor'));
+
+    await tester.pumpWidget(_harness(notifier: notifier, authUserId: '7'));
+    await tester.pump();
+    await tester.pump();
+
+    await tester.tap(find.text('Leave trip'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining(
+            'Your journal entries and photos in this trip are deleted.'),
+        findsOneWidget);
+  });
+
+  // ── Owner deletes a companion's journal (issue #726) ────────────────────
+
+  testWidgets('owner: Delete journal confirms, calls the service once with '
+      'the member id and says so', (tester) async {
+    final svc = _FakeMembersService([_owner, _editor]);
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
+
+    await tester.pumpWidget(
+        _harness(notifier: notifier, authUserId: '1', svc: svc));
+    await tester.pump();
+    await tester.pump();
+
+    // One per non-owner row: only Bob here.
+    await tester.tap(find.byTooltip('Delete journal'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete Bob\'s journal?'), findsOneWidget);
+    expect(find.text('Their journal entries and photos in this trip are '
+        'deleted for good. You cannot read them first.'), findsOneWidget);
+    expect(svc.journalDeletedIds, isEmpty);
+
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Delete'));
+    await tester.pumpAndSettle();
+
+    expect(svc.journalDeletedIds, [7]);
+    expect(find.text('Journal deleted.'), findsOneWidget);
+    // The companion stays a member.
+    expect(find.text('Bob'), findsOneWidget);
+  });
+
+  testWidgets('owner: cancelling Delete journal calls nothing (#726)',
+      (tester) async {
+    final svc = _FakeMembersService([_owner, _editor]);
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
+
+    await tester.pumpWidget(
+        _harness(notifier: notifier, authUserId: '1', svc: svc));
+    await tester.pump();
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Delete journal'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(svc.journalDeletedIds, isEmpty);
+    expect(find.text('Journal deleted.'), findsNothing);
+  });
+
+  testWidgets('owner: a failing Delete journal shows the error feedback '
+      '(#726)', (tester) async {
+    final svc = _FakeMembersService([_owner, _editor])
+      ..journalError =
+          ApiException(403, jsonEncode({'detail': 'Owner only'}));
+    final notifier = _notifierWith(svc, const ProjectRef(id: 'Trip', name: 'Trip', role: 'owner'));
+
+    await tester.pumpWidget(
+        _harness(notifier: notifier, authUserId: '1', svc: svc));
+    await tester.pump();
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Delete journal'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Delete'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Owner only'), findsOneWidget);
+    expect(find.text('Journal deleted.'), findsNothing);
+  });
+
+  for (final (label, role, self, members) in [
+    ('co-owner', 'co-owner', '3', [_owner, _coowner, _editor]),
+    ('editor', 'editor', '7', [_owner, _editor]),
+    ('viewer', 'viewer', '9', [_owner, _viewer]),
+  ]) {
+    testWidgets('$label is not offered Delete journal (#726)', (tester) async {
+      final svc = _FakeMembersService(members);
+      final notifier = _notifierWith(
+          svc, ProjectRef(id: 'Trip', name: 'Trip', ownerId: 1, role: role));
+
+      await tester.pumpWidget(
+          _harness(notifier: notifier, authUserId: self, svc: svc));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byTooltip('Delete journal'), findsNothing);
+    });
+  }
 
   testWidgets('editor sees a read-only member list and Leave trip — no '
       'remove buttons, no invite block', (tester) async {

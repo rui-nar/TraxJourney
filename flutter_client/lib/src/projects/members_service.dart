@@ -212,6 +212,15 @@ class MembersService {
     await _api.delete(ref.path('/members/$userId'));
   }
 
+  /// DELETE /api/projects/{trip_id}/members/{userId}/journal — strict owner
+  /// only. Deletes that member's journal entries and photos in this trip for
+  /// good and returns how many entries were deleted (0 is not an error).
+  Future<int> deleteMemberJournal(ProjectRef ref, int userId) async {
+    final data =
+        await _api.delete(ref.path('/members/$userId/journal'));
+    return data is Map ? (data['deleted'] as num?)?.toInt() ?? 0 : 0;
+  }
+
   /// GET /api/invites/{token} — throws [ApiException] 404 when the token is
   /// unknown or revoked.
   Future<InvitePreview> previewInvite(String token) async {
