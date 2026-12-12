@@ -7,7 +7,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
-import '../billing/billing_service.dart' show kPlanRoute;
+import '../api/client.dart';
+import '../billing/owner_limit_dialog.dart' show ownerLimitLine;
+import '../billing/upgrade_sheet.dart';
 import '../core/design_tokens.dart';
 import '../core/project_ref.dart';
 import '../projects/project_notifier.dart';
@@ -55,7 +57,15 @@ class _AlbumUpgradeScreenState extends State<AlbumUpgradeScreen> {
     });
   }
 
-  void _openPlan() => context.push(kPlanRoute);
+  /// The upgrade sheet for the storage figure's account. Only reached when that
+  /// account is the caller's; [_ownerLine] stands in for anyone else.
+  void _openPlan(UpgradeSummary s) => showUpgradeSheet(context, s.storageQuota);
+
+  /// The storage is the trip owner's, not the caller's: nothing to buy here.
+  String? _ownerLine(UpgradeSummary s) {
+    final q = s.storageQuota;
+    return q.isOwnAccount(api.tokenUserId) ? null : ownerLimitLine(q);
+  }
 
   /// The user may connect Immich in Settings: read the connection again on return.
   Future<void> _openSettings(AlbumUpgradeNotifier n) async {
@@ -115,7 +125,8 @@ class _AlbumUpgradeScreenState extends State<AlbumUpgradeScreen> {
                     onReplace: n.apply,
                     onSelectConfident: n.selectAllConfident,
                     onClear: n.clearSelection,
-                    onUpgradePlan: _openPlan,
+                    onUpgradePlan: () => _openPlan(n.summary!),
+                    ownerLine: _ownerLine(n.summary!),
                   ),
                 ),
               )
@@ -327,6 +338,7 @@ class _AlbumUpgradeScreenState extends State<AlbumUpgradeScreen> {
     final theme = Theme.of(context);
     final scan = n.scan!;
     final failed = s.count('failed');
+    final ownerLine = _ownerLine(s);
     return [
       if (scan.applyActive)
         UpgradeBanner(
@@ -341,14 +353,20 @@ class _AlbumUpgradeScreenState extends State<AlbumUpgradeScreen> {
           icon: Icons.pause_circle_outline,
           color: kWarning,
           message: scan.applyStoppedReason == 'storage_full'
-              ? 'Replacing stopped because your storage is full. Free some space or '
-                  'upgrade your plan, then resume. The photos still to do stay ticked.'
+              ? (ownerLine == null
+                  ? 'Replacing stopped because your storage is full. Free some space or '
+                      'upgrade your plan, then resume. The photos still to do stay ticked.'
+                  : 'Replacing stopped because the trip owner’s storage is full. Only '
+                      'they can make room; then resume. The photos still to do stay ticked.')
               : 'Replacing was interrupted. Resume to finish the photos still to do.',
           actions: [
             FilledButton(
                 onPressed: n.applyStarting ? null : n.apply, child: const Text('Resume')),
-            if (scan.applyStoppedReason == 'storage_full')
-              TextButton(onPressed: _openPlan, child: const Text('Upgrade your plan')),
+            if (scan.applyStoppedReason == 'storage_full' && ownerLine == null)
+              TextButton(
+                  onPressed: () => _openPlan(s), child: const Text('Upgrade your plan')),
+            if (scan.applyStoppedReason == 'storage_full' && ownerLine != null)
+              Text(ownerLine, key: const ValueKey('owner-limit-line')),
           ],
         ),
       if (scan.applyStatus == 'done')
