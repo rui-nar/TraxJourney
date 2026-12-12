@@ -142,7 +142,7 @@ share lookups as they are.
 - Revisit when: —
 - Guard: the inline share refresh logs a warning with the trip id and the elapsed seconds when it takes more than 5 s (no token in the line); if it fires, the call moves after the warm calls
 - Override: —
-- Outcome: open
+- Outcome: guard added (5a067d7b)
 
 ## Unit review U1, round 2 — 2026-12-12, reviewed at daabb260 (fixes only)
 
