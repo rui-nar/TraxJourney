@@ -1,0 +1,42 @@
+# Review ledger — Retire the share links' raster tiles (#768)
+
+Subject: docs/plans/RETIRE_SHARE_TILES_PLAN.md
+Envelope: the plan's "Review envelope" section (REVIEW.md defaults)
+
+## Round 1 — 2026-12-13, reviewed at 047f66cb (Opus reviewer and triager)
+
+### R1-1 — U1's Scope and acceptance miss four tests that use removed names, so U1 can pass while the full suite fails
+- Trigger: the U1 implementer renames queue_share_tiles_refresh and deletes _refresh_share_tiles → tests/test_jobs_never_call_strava.py:249 still asserts "_refresh_share_tiles" is queued, and test_activity_encrypted_edit.py, test_activity_encrypted_split.py and test_activity_shared_rows.py patch "queue_share_tiles_refresh" by name → the suite fails outside U1's checks; the edit/split ("tiles", trip) assertions are the #735 check that an encrypted track leaves the share link and must become eviction assertions, not be deleted
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
+
+### R1-2 — The share /geo loses single-flight; "as the owner's own map already can" does not hold for a public many-viewer link
+- Trigger: a shared long trip is edited → several viewers open the link at once and some call the full /geo → each cold request builds the full-resolution features itself, where today one build per token and stamp is shared
+- Scores: trigger=plausible, impact=degraded-ux, detect=silent, later=cheap, fix=M/shared, confidence=inferred
+- Decision: Guard (D9)
+- Revisit when: —
+- Guard: shared_project_geo counts builds in flight per (project_id, False); a build starting while another runs for the same key logs one WARNING with the trip id and the count (never the token); a build over 5 s logs its duration
+- Override: —
+- Outcome: open
+
+### R1-3 — RQ jobs queued at deploy name the removed _refresh_share_tiles and fail on the upgraded worker
+- Trigger: with a broker, an owner edits a shared trip just before the deploy → the old API enqueues _refresh_share_tiles → the new worker cannot resolve it, the job fails, is retried and lands in the failed registry
+- Scores: trigger=plausible, impact=cosmetic, detect=logged, later=cheap, fix=S/local, confidence=inferred
+- Decision: Defer (D10)
+- Revisit when: failed RQ jobs raise alerts, or the deploy runbook needs an empty failed registry after an upgrade (then keep a no-op stub for one release, or drain the queue before deploying)
+- Guard: —
+- Override: —
+- Outcome: open
+
+### R1-4 — Decision 6 says the startup cleanup runs in a thread, but empty_tile_cache runs synchronously
+- Trigger: the implementer follows Decision 6 and moves the removal to a background thread → test (f) asserts right after start while the thread is still deleting → it passes or fails by timing; Do 6 says "same placement as today", which is synchronous
+- Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified
+- Decision: Fix now (D7)
+- Revisit when: —
+- Guard: —
+- Override: —
+- Outcome: open
