@@ -118,12 +118,16 @@ class _ForgetsWorkHorses:
     RQ forks a work-horse per job, and each one writes its own files to
     ``PROMETHEUS_MULTIPROC_DIR`` (issue #437). ``horse_pid`` is read before
     monitoring because RQ resets it to 0 once the horse has exited.
+
+    The arguments are passed through untouched: RQ 3 added ``execution`` to
+    this hook, and an override with RQ 2's ``(job, queue)`` made the worker
+    raise TypeError on its first job.
     """
 
-    def monitor_work_horse(self, job, queue):
+    def monitor_work_horse(self, *args, **kwargs):
         horse = self.horse_pid
         try:
-            super().monitor_work_horse(job, queue)
+            super().monitor_work_horse(*args, **kwargs)
         finally:
             forget_process(horse)
 
