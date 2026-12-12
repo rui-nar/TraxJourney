@@ -204,6 +204,33 @@ class TestWorkHorseMetricFiles:
         assert callable(Worker.monitor_work_horse)
         assert isinstance(Worker.horse_pid, property)
 
+    def test_the_override_takes_what_the_installed_rq_passes(self, monkeypatch):
+        """Against the real rq.Worker, not a fake: the fake above kept rq 2's
+        (job, queue) after rq 3 added ``execution``, and the suite stayed green
+        over a worker that raised TypeError on its first job."""
+        import inspect
+
+        from rq import Worker
+
+        # One stand-in per argument rq itself requires of the hook.
+        params = [p for p in inspect.signature(Worker.monitor_work_horse).parameters.values()
+                  if p.name != "self" and p.default is inspect.Parameter.empty]
+        args = tuple(object() for _ in params)
+
+        received = []
+        monkeypatch.setattr(Worker, "monitor_work_horse",
+                            lambda self, *a, **kw: received.append((a, kw)))
+        monkeypatch.setattr(Worker, "horse_pid", property(lambda self: 4242))
+        forgotten = []
+        monkeypatch.setattr(worker_mod, "forget_process", forgotten.append)
+
+        worker = object.__new__(type("W", (worker_mod._ForgetsWorkHorses, Worker), {}))
+
+        worker.monitor_work_horse(*args)
+
+        assert received == [(args, {})]
+        assert forgotten == [4242]
+
     def test_main_runs_the_forgetting_worker(self, monkeypatch):
         monkeypatch.setenv("REDIS_URL", "redis://fake")
         monkeypatch.setattr(worker_mod, "_connect_with_retry", lambda: object())
