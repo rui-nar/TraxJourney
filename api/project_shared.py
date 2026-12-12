@@ -234,7 +234,7 @@ def _refresh_share_tiles(project_id: int) -> None:
 def _refresh_share_tiles_once(project_id: int) -> None:
     """One share-tile render pass — see :func:`_refresh_share_tiles`."""
     from api.geo import project_cache_stamp
-    from api.share import _build_features, invalidate_share_cache
+    from api.share import _build_features, _link_alive, invalidate_share_cache
     from src.tile_renderer import refresh_tile_cache
 
     with get_session() as sess:
@@ -255,8 +255,11 @@ def _refresh_share_tiles_once(project_id: int) -> None:
         return
     features = _build_features(project)
 
+    # The renderer asks the DB again after it writes: a deletion or a revoke
+    # that lands from here on removes the write, in this process or a worker's
+    # (#735, I1-2).
     for token in tokens:
-        refresh_tile_cache(token, stamp, lambda f=features: f)
+        refresh_tile_cache(token, stamp, lambda f=features: f, alive=_link_alive)
 
 
 def _refresh_stats_background(project_id: int) -> None:

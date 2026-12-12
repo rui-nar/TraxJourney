@@ -490,6 +490,23 @@ def _resolve_link(token: str):
     return project_id, token_type, project_cache_stamp(project_id)
 
 
+def _link_alive(token: str) -> bool:
+    """Whether *token* is still a live share link, read fresh from the DB.
+
+    Not the 60 s lookups: the tile cache asks this after it has written, so a
+    trip or an account deleted, or a link revoked, while it was writing has
+    the write removed again — from any process (#735, I1-2). One lookup on
+    the two indexed token columns.
+    """
+    with get_session() as sess:
+        return sess.exec(
+            select(DBProject.id).where(
+                (DBProject.share_token == token)
+                | (DBProject.share_token_no_memories == token)
+            )
+        ).first() is not None
+
+
 def _link_features(token: str, project_id: int, stamp: str) -> List[Dict[str, Any]]:
     """The link's full-resolution features for *stamp*, built at most once.
 
@@ -506,7 +523,7 @@ def _link_features(token: str, project_id: int, stamp: str) -> List[Dict[str, An
                                 detail="Shared project not found")
         return _build_features(project)
 
-    return get_or_build_features(token, stamp, build)
+    return get_or_build_features(token, stamp, build, alive=_link_alive)
 
 
 def _load_shared_project(project_id: int):
@@ -655,7 +672,7 @@ async def shared_project_tile(request: Request, token: str, z: int, x: int, y: i
 
         def _compute():
             features = _link_features(token, project_id, stamp)
-            data = get_or_create_tile(token, stamp, features, z, x, y)
+            data = get_or_create_tile(token, stamp, features, z, x, y, alive=_link_alive)
             return data, _tile_etag(data)
 
         png, etag = await run_in_threadpool(_compute)

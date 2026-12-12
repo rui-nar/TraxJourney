@@ -25,6 +25,14 @@ Lifecycle
 * invalidate_tile_cache(token) is a plain clear with no re-render (used when
   a share token is revoked). empty_tile_cache() empties the whole cache at
   API start.
+
+* Write, then check. The writers take an optional ``alive(token)`` from the
+  caller, a fresh database read. After they store features, write a tile, or
+  finish a zoom level of a pre-render, they ask it; a link that no longer
+  resolves has everything removed again, as invalidate_tile_cache does, and
+  the writer stops. Deleting a trip or an account, or revoking a link, clears
+  the cache after its commit; with the check after the write, one of the two
+  always runs last, in whatever process the writer runs (#735, I1-2).
 """
 from __future__ import annotations
 
@@ -86,6 +94,11 @@ _token_locks: Dict[str, threading.Lock] = {}
 _token_locks_guard = threading.Lock()
 
 
+# The caller's "is this share token still a live link?", a fresh database
+# read. None: no check (callers that are not a share link's).
+LinkCheck = Optional[Callable[[str], bool]]
+
+
 def _token_lock(token: str) -> threading.Lock:
     with _token_locks_guard:
         return _token_locks.setdefault(token, threading.Lock())
@@ -107,6 +120,20 @@ def _safe_rmtree(d: Path) -> None:
         except OSError:
             time.sleep(0.05)
     shutil.rmtree(d, ignore_errors=True)
+
+
+def _link_gone(token: str, alive: LinkCheck) -> bool:
+    """Whether *alive* says the link no longer resolves. A check that fails
+    counts as gone: what it guards is a cache, rebuilt on demand."""
+    if alive is None:
+        return False
+    try:
+        return not alive(token)
+    except Exception as exc:  # noqa: BLE001 — dropping a cache is always safe
+        # The type only: the text may carry the token.
+        _log.warning("share link check failed (%s); its tiles are dropped",
+                     type(exc).__name__)
+        return True
 
 
 # ── Rendering helpers ─────────────────────────────────────────────────────────
@@ -264,10 +291,24 @@ def _enter_generation(token: str, generation: str) -> Path:
     return gen_dir
 
 
-def _do_prerender(token: str, generation: str, features: List[Dict[str, Any]]) -> None:
-    """Render and cache only tiles that intersect track segments, zoom 0–max."""
+def _do_prerender(
+    token: str,
+    generation: str,
+    features: List[Dict[str, Any]],
+    alive: LinkCheck = None,
+) -> None:
+    """Render and cache only tiles that intersect track segments, zoom 0–max.
+
+    With *alive*, the link is checked before the first tile and after each
+    zoom level: once it is gone, what was written is removed and the render
+    stops.
+    """
     if not _bbox_from_features(features):
         return
+    if _link_gone(token, alive):
+        invalidate_tile_cache(token)
+        return
+    gone = False
     # Hold the token lock for the whole write loop so a concurrent clear's
     # rmtree can't delete the dir out from under us mid-render (and vice versa).
     with _token_lock(token):
@@ -287,6 +328,12 @@ def _do_prerender(token: str, generation: str, features: List[Dict[str, Any]]) -
                         "Pre-render failed for generation=%s tile=%s/%s/%s",
                         generation, tile.z, tile.x, tile.y, exc_info=True,
                     )
+            if _link_gone(token, alive):
+                gone = True
+                break
+    if gone:
+        # Outside the token lock, which the removal takes.
+        invalidate_tile_cache(token)
 
 
 def _submit(token: str, work: Callable[[], None]) -> None:
@@ -310,21 +357,28 @@ def _submit(token: str, work: Callable[[], None]) -> None:
         _pending_futures[token] = fut
 
 
-def _submit_prerender(token: str, generation: str, features: List[Dict[str, Any]]) -> None:
+def _submit_prerender(
+    token: str,
+    generation: str,
+    features: List[Dict[str, Any]],
+    alive: LinkCheck = None,
+) -> None:
     """Submit a pre-render job, replacing any previously queued (not running) job."""
-    _submit(token, lambda: _do_prerender(token, generation, features))
+    _submit(token, lambda: _do_prerender(token, generation, features, alive))
 
 
 def _features_for(
     token: str,
     generation: str,
     build: Callable[[], List[Dict[str, Any]]],
+    alive: LinkCheck = None,
 ) -> Tuple[List[Dict[str, Any]], bool]:
     """The token's features for *generation*, and whether this call built and
     stored them.
 
     One build per token and generation: callers arriving while it runs wait
-    for it and share its result (or its exception).
+    for it and share its result (or its exception). A build that was stored
+    for a link *alive* finds gone is removed again and counts as not stored.
     """
     key = (token, generation)
     with _feature_cache_lock:
@@ -357,6 +411,9 @@ def _features_for(
         if stored:
             _feature_cache[token] = (generation, features)
     pending.set_result(features)
+    if stored and _link_gone(token, alive):
+        invalidate_tile_cache(token)
+        stored = False
     return features, stored
 
 
@@ -366,6 +423,7 @@ def get_or_build_features(
     token: str,
     generation: str,
     build: Callable[[], List[Dict[str, Any]]],
+    alive: LinkCheck = None,
 ) -> List[Dict[str, Any]]:
     """Return the token's features for *generation*, building them via build().
 
@@ -373,10 +431,12 @@ def get_or_build_features(
     other stamp rebuilds. build() runs at most once per token and generation
     at a time: concurrent callers wait for it and share its result. A build
     that is stored schedules a background pre-render for its generation.
+    With *alive*, a build stored for a link that is gone by then is removed
+    again and nothing is pre-rendered; the caller still gets the features.
     """
-    features, stored = _features_for(token, generation, build)
+    features, stored = _features_for(token, generation, build, alive)
     if stored:
-        _submit_prerender(token, generation, features)
+        _submit_prerender(token, generation, features, alive)
     return features
 
 
@@ -406,8 +466,14 @@ def get_or_create_tile(
     z: int,
     x: int,
     y: int,
+    alive: LinkCheck = None,
 ) -> bytes:
-    """Return cached PNG bytes, generating and saving to disk on cache miss."""
+    """Return cached PNG bytes, generating and saving to disk on cache miss.
+
+    With *alive*, a tile written for a link that is gone by then is removed
+    again with the rest of the token's cache; the bytes are still returned. A
+    tile read from disk costs no check.
+    """
     path = _tile_path(token, generation, z, x, y)
     if path is None:
         return render_tile(features, z, x, y)
@@ -421,6 +487,8 @@ def get_or_create_tile(
     path.parent.mkdir(parents=True, exist_ok=True)
     data = render_tile(features, z, x, y)
     path.write_bytes(data)
+    if _link_gone(token, alive):
+        invalidate_tile_cache(token)
     return data
 
 
@@ -428,21 +496,23 @@ def refresh_tile_cache(
     token: str,
     generation: str,
     build: Callable[[], List[Dict[str, Any]]],
+    alive: LinkCheck = None,
 ) -> None:
     """Build the features for *generation* and pre-render its tiles.
 
     Call this after any project mutation, with the stamp read before the trip
     was loaded. If a render is already queued it is cancelled so only the
     latest edit's state is ever rendered. build() is called inside the
-    background thread, so the caller returns immediately.
+    background thread, so the caller returns immediately. With *alive*, a
+    link gone meanwhile keeps nothing of it (see the module docstring).
     """
     def _work() -> None:
-        features, _stored = _features_for(token, generation, build)
+        features, _stored = _features_for(token, generation, build, alive)
         with _feature_cache_lock:
             entry = _feature_cache.get(token)
             current = entry is not None and entry[0] == generation
         if current:
-            _do_prerender(token, generation, features)
+            _do_prerender(token, generation, features, alive)
 
     _submit(token, _work)
 
