@@ -26,7 +26,7 @@ TraxJourney/
 │   ├── groups.py                 # Groups of people CRUD + membership
 │   ├── encounters.py             # People-you-met CRUD, tied to a day/place
 │   ├── encryption.py             # Zero-knowledge E2EE enable/status, device register/approve, recovery
-│   ├── share.py                  # Public read-only share endpoints + tiles
+│   ├── share.py                  # Public read-only share endpoints
 │   ├── strava.py                 # Strava OAuth + activity browsing/sync
 │   ├── polarsteps.py             # Polarsteps connect + trip/step listing
 │   ├── poster.py                 # A0 trip poster generation (async job + status/download)
@@ -63,7 +63,6 @@ TraxJourney/
 │   ├── services/
 │   │   ├── hafas_service.py      # Train schedules (DB/ÖBB/DSB/VR digitraffic)
 │   │   └── overpass_service.py   # OSM rail/ferry/bus route geometry
-│   ├── tile_renderer.py          # Raster tile cache for share links / posters
 │   └── utils/logging.py          # Logger setup
 │
 ├── flutter_client/               # Flutter frontend (web / Android / iOS)
