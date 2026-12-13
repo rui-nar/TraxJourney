@@ -63,3 +63,15 @@ No findings: the R2-1 fix holds.
 ## Unit review U1, round 1 — 2026-12-13, reviewed at 21e41b36 (unit/768-u1 against 7f72fabd; Fable)
 
 No findings.
+
+## Integrated review, round 1 — 2026-12-13, reviewed at dfa37bad (feat/768-retire-share-tiles against origin/main e7196ea1; Fable reviewer, Opus triager)
+
+### I1-1 — .env.example still lists "share tiles" as a background job; no unit had the file in scope
+
+- Location: .env.example:372
+- Trigger: A self-hoster reads the REDIS_URL section of .env.example to decide whether to run workers -> the comment lists "route resolution, poster rendering, share tiles, stats" -> they size or debug the queue for a job that no longer exists.
+- Scores: concrete · cosmetic · user-visible · cheap · S · local · verified
+- Decision: Fix now — D7
+- Reason: Confirmed live-tense mention. The fix is one comment, and the plan's Conventions already require it. No ledger entry matches.
+- Approved by: orchestrator under the owner's silent delegation (2026-12-13), strictly by REVIEW.md.
+- Outcome: pending
