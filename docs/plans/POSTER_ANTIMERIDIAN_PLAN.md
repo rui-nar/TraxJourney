@@ -47,6 +47,13 @@ Issue #749 found this while fixing the share preview card (#737). Its other half
    - `west == east`;
    - a width over 360°.
 
+   **Width check (review R1-1):**
+   - The width is measured *before* the shift.
+   - A width within `1e-6`° of 360 is snapped to exactly 360: `east = west + 360`.
+   - Only a width above that tolerance is refused.
+
+   A frame the app capped at 360° (Decision 5) has a non-integer centre more often than not, and the shift alone can push its width one float step past 360.
+
    Today such a box fails deep in the render instead. *Ruled out:* normalising in the renderer only, which would leave the job's stored request ambiguous.
 
 3. **Tiles wrap east–west.**
@@ -55,13 +62,16 @@ Issue #749 found this while fixing the share preview card (#737). Its other half
    - y is still clamped (the Mercator limit).
    - `zoom_for_target_size` and `crop_rect_for_bounds` need no change: they already work on continuous pixels.
    - *Ruled out:* the video's per-world-copy pieces. They exist because the video plans sheets across many frames. One poster box is a single stitch, and `tx % n` is the smaller change for the same tiles.
-   - The video calls `tile_range_for_bounds` only with boxes already inside the world, so its numbers do not change.
+   - The video calls `tile_range_for_bounds` only with boxes inside the world. One caveat (review R1-5): a piece of a video sheet can end exactly at `east = 180.0`, and from zoom 15 up the far-edge `1e-9` epsilon is below the float step, so the unclamped `x_max` comes out as `2**zoom`.
+     - Today's clamp hides this. Without the clamp, the video's prefetcher would ask for one invalid tile per row.
+     - `tile_range_for_bounds` therefore keeps clamping `x_max` to `2**zoom − 1` for a box whose `east ≤ 180`. It unclamps only a box past 180°.
+     - It also logs a WARNING, with the zoom and the bounds, if a box inside `[−180, 180]` ever yields `x_max ≥ 2**zoom` before that clamp. That is the guard for R1-5.
 
 4. **Projection by whole turns, relative to the frame's centre.**
    - **A point (pin, card anchor):** shifted to the copy nearest the frame's centre longitude, `lon − 360·round((lon − centre)/360)`.
-   - **A route line:** unwrapped point to point, as `unwrap_lons` does. The whole line is then shifted by the one whole number of turns that brings its longitude midpoint `(min + max)/2` nearest the centre.
+   - **A route line:** unwrapped point to point, as `unwrap_lons` does, then drawn once for every whole turn `k` at which its shifted extent `[min + 360k, max + 360k]` overlaps the frame's `[west, east]` (review R1-2).
 
-   A line keeps its shape, so a leg across the date line is drawn the short way, as one stroke. *Ruled out:* shifting each route point on its own to the copy nearest the centre, which tears a line that runs out of the frame.
+   On an ordinary frame, where the line's span plus the frame's width is at most 360°, exactly one copy overlaps. The result is then the line drawn once, the short way across the date line, as one stroke. On a frame as wide as the world, a leg that runs off one edge comes back in at the other, as it does on the map. *Ruled out:* shifting each route point on its own to the copy nearest the centre, which tears a line that runs out of the frame.
 
 5. **The app sends the frame it shows.**
    - `_confirm` builds the bounds from the camera: centre longitude ± half the visible width in degrees, from the zoom and the map's size. It no longer uses `visibleBounds`, whose `worldSafe` clipping is the cause.
@@ -73,6 +83,8 @@ Issue #749 found this while fixing the share preview card (#737). Its other half
 ## Review envelope
 
 REVIEW.md defaults apply. Nothing new crosses a trust boundary: the bounds come from an authenticated user's own request, as today. The new 422 is input validation on an existing route. No new service, concurrency or client.
+
+**A new app against an older server is outside the envelope** (orchestrator, under the owner's silent delegation, 2026-12-14; owner to confirm). One tag ships both, and docs/RELEASING.md has the server deployed right after tagging. On an older server, a box past 180° would come back with a black band east of the date line, and a whole-world frame (now sent as centre ± 180) likewise.
 
 ## Boundaries crossed
 
@@ -106,15 +118,15 @@ None. The trip map's fit (Decision 6) is a follow-up issue, filed when this plan
   - Examples to follow: `src/video/legs.py` `unwrap_lons` for the line unwrap, and `src/share_preview.py` `_projected` for shifting a whole line by whole turns.
   - `tests/test_tile_stitcher.py` `_ramp_fetcher` shows how to assert which tile landed where.
 - **Do:**
-  1. Add `normalise_bounds` (Decision 2, Conventions). It raises `ValueError` with a message saying which rule failed.
+  1. Add `normalise_bounds` (Decision 2, Conventions): width measured before the shift and snapped to 360 within `1e-6`. It raises `ValueError` with a message saying which rule failed.
   2. `api/poster.py`: validate `BoundsIn` through `normalise_bounds` (a pydantic model validator, so the error is a 422), and store the normalised box in the job request and in the preview's render call.
-  3. `tile_range_for_bounds`: stop clamping x (Decision 3), and update its docstring.
+  3. `tile_range_for_bounds`: unclamp x only for a box past 180°. Keep the `x_max` clamp and add the WARNING guard for a box with `east ≤ 180` (Decision 3, R1-5). Update its docstring.
   4. `render_basemap`: fetch `fetcher(zoom, tx % n, ty)` while placing the tile at its unwrapped position. Keep the `max_tiles` count on the unwrapped range.
   5. `poster_renderer.py`:
      - `render_poster` and `render_poster_preview` call `normalise_bounds` on the request's bounds first, as the guard for older stored jobs.
      - `_Projector` gains the frame's centre longitude.
      - `project` shifts a point to the copy nearest it (Decision 4).
-     - A new `project_line` unwraps a line and shifts it whole; `_project_route` uses it.
+     - A new `project_line` unwraps a line and returns one projected copy per whole turn whose extent overlaps the frame (Decision 4). `_project_route` uses it, adding each copy as a line.
      - Pins and card anchors go through `project`.
 - **Acceptance:** new tests in `tests/test_poster_antimeridian.py`, each failing on main:
   - `normalise_bounds` maps `{west: -190, east: -170}` and `{west: 170, east: -170}` both to `{west: 170, east: 190}`. It leaves a box already inside ±180° unchanged, and raises for `south >= north`, `west == east`, `|lat| > 90` and a width over 360.
@@ -122,7 +134,10 @@ None. The trip map's fit (Decision 6) is a follow-up issue, filed when this plan
   - `render_basemap` on that box asks the fetcher only for x in `[0, 2**z)`. Using the `_ramp_fetcher` pattern, the tile left of the date line is on the canvas's left half and the tile right of it on the right half.
   - `_Projector` on `{west: 170, east: 190}`: a pin at lon −175 projects inside the canvas, right of the pin at 175. A line `[(178, -17), (-172, -14)]` projects to two points closer together than a fifth of the canvas width.
   - A poster rendered with the fake fetcher for a trip whose track crosses the date line has no route pixel in the canvas's outer fifths. The box is 170..190 and the route runs 175..185.
-  - API: posting a crossing box gives 202 or 200, and the stored `request_json` has the normalised bounds. Each invalid box gives 422.
+  - API: posting a crossing box to the job route gives 201, and to the preview gives 200. With `run_poster_job` stubbed, as `tests/test_poster_api.py` does (the runner's `scrub_request` drops `bounds` once a job ends), the stored `request_json` has the normalised bounds. Each invalid box gives 422.
+  - A whole-world box with a non-integer centre (`west = -180.1`, `east = 179.9`, and the same after a float round trip through `c ± 180` for `c = -0.1`) is accepted, with a width of exactly 360 (R1-1).
+  - On a frame `{west: -180, east: 180}`, a line from 151° to −118° (Sydney → Los Angeles) is drawn at both edges: its projected copies cover both the canvas's left and right edges (R1-2).
+  - `tile_range_for_bounds` with a box ending at `east = 180.0` at zoom 16 returns `x_max = 2**16 − 1`. A box inside the world that would exceed it logs the WARNING (R1-5 guard).
   - `tests/test_tile_stitcher.py`, `tests/test_poster_renderer.py` and `tests/test_poster_api.py` pass unchanged, apart from the docstring assertion if one pins the old clamping.
   - `pytest --collect-only -q` over the whole suite passes.
 - **Out of scope:** the client; the trip video; route styling; any change to how the frame's aspect is chosen.
@@ -133,16 +148,21 @@ None. The trip map's fit (Decision 6) is a follow-up issue, filed when this plan
   - the video's `basemap_bands` turns out to call `tile_range_for_bounds` with a box outside the world.
 - **Depends on:** nothing.
 
+### Wave 2
+
 #### U2 — App: send the frame the poster picker shows
 
 - **Goal:** confirming the frame picker over the date line sends a continuous box past ±180°.
-- **Scope:** `flutter_client/lib/src/projects/map_panel.dart` (`FramePickerOverlay._confirm`, `posterBoundsFromLatLngBounds` or a new sibling); the `onNext` call sites in `flutter_client/lib/src/projects/app_screen.dart`; a new `flutter_client/test/poster_frame_bounds_test.dart`.
+- **Scope:**
+  - `flutter_client/lib/src/projects/map_panel.dart`: `FramePickerOverlay._confirm` and `posterBoundsFromLatLngBounds`, which is replaced by the new function.
+  - `flutter_client/lib/src/projects/app_screen.dart`: wherever the frame's bounds travel, namely `_onFrameConfirmed`, `_showPosterTitleDialog`, `_showPosterPreview`, `_startPosterJob`, `_PosterPreviewDialog.bounds` and the two `posterBoundsFromLatLngBounds` calls. These carry the poster bounds map instead of a `LatLngBounds`.
+  - Two existing tests, extended or edited, not created: `flutter_client/test/poster_frame_bounds_test.dart` (it holds the `frameRectFor` tests, which stay, and the `posterBoundsFromLatLngBounds` tests, which move to the new function) and `flutter_client/test/poster_frame_picker_overlay_test.dart` (its `onNext` callback type).
 - **Context:**
   - Read Decisions 1 and 5.
   - Example to follow: `flutter_client/test/map_panel_fit_bounds_test.dart`, for pumping a `FlutterMap` with a controller and reading its camera.
 - **Do:**
   1. Add a pure function `posterBoundsFromCamera(MapCamera camera) -> Map<String, double>`. It returns north and south from `visibleBounds`, and west and east as the centre longitude ± half the visible width in degrees (`width_px / (256 · 2^zoom) · 360`), with the width capped at 360.
-  2. `_confirm` uses it. `onNext`'s signature changes from `LatLngBounds` to the map, and its two callers in `app_screen.dart` follow.
+  2. `_confirm` uses it. `onNext`'s signature changes from `LatLngBounds` to the bounds map, and the app_screen.dart chain listed in Scope follows.
 - **Acceptance:**
   - Unit tests: a camera centred at (−17, 180) at a zoom showing 20° gives west 170 and east 190. A camera centred at (48, 2) gives the same west and east as `visibleBounds`. A camera zoomed out past one world gives a width of exactly 360.
   - `flutter analyze` is clean, and `flutter test` passes.
@@ -151,7 +171,7 @@ None. The trip map's fit (Decision 6) is a follow-up issue, filed when this plan
 - **Escalate if:**
   - flutter_map 8.4's `MapCamera` gives no unclipped centre or size;
   - a file other than `map_panel.dart`, `app_screen.dart` or the new test is needed.
-- **Depends on:** nothing. It can be merged before U1: a box past 180 sent to an unpatched server fails, as today's crossing boxes already do.
+- **Depends on:** U1. Both ship in one PR. An older server is outside the envelope (see Review envelope).
 
 ## Definition of done
 
