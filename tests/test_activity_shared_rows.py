@@ -117,7 +117,7 @@ def env(monkeypatch):
                                    item_type="activity", activity_id=aid))
         sess.commit()
 
-    for fn in ("bust_geo_cache", "queue_stats_refresh", "queue_share_tiles_refresh"):
+    for fn in ("bust_geo_cache", "queue_stats_refresh", "evict_share_links"):
         monkeypatch.setattr(activities_mod, fn, lambda *a: None)
 
     caller = {"id": ids["owner"]}

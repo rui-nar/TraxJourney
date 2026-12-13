@@ -1,5 +1,6 @@
 """Combines all REST API sub-routers into a single FastAPI app."""
 import os
+import shutil
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -36,7 +37,6 @@ from src.jobs.route_jobs import (
 from src.poster.poster_job_runner import sweep_orphaned_poster_jobs, sweep_poster_jobs
 from src.people.avatar_move import move_companion_avatars
 from src.project.project_repo import StaleWriteError
-from src.tile_renderer import empty_tile_cache
 from src.video.job_runner import sweep_video_jobs
 
 from api.activities import router as activities_router, activity_fields_router
@@ -122,6 +122,24 @@ _scheduler = AsyncIOScheduler()
 _ROLE = os.environ.get("TRAXJOURNEY_ROLE", "api").strip().lower()
 _IS_API_PROCESS = _ROLE != "worker"
 
+# Where the share links' raster tiles were cached until they were retired
+# (#768). Nothing writes there any more; the API removes the folder at start.
+_RETIRED_TILES_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "tiles")
+
+
+def _remove_retired_tile_cache() -> None:
+    """Delete the retired share tile cache, best-effort (#768, Decision 6).
+
+    One ``isdir`` once it is gone; kept for a server restored from an older
+    backup. A failure is logged by exception type only, since an OSError's
+    text carries a tile path, share token and all, and never stops the start.
+    """
+    try:
+        if os.path.isdir(_RETIRED_TILES_DIR):
+            shutil.rmtree(_RETIRED_TILES_DIR)
+    except Exception as exc:  # noqa: BLE001 — a dead cache; the start goes on
+        _log.warning("could not remove the retired tile cache: %s", type(exc).__name__)
+
 # Single source of truth for the running version: the git tag baked in at build
 # time (Dockerfile ARG/ENV APP_VERSION, set from the tag by CI). Defaults to
 # "dev" locally. Used for both the OpenAPI `version` and the /api/version probe.
@@ -190,10 +208,9 @@ async def lifespan(_app: FastAPI):
     # folder; move them once into the trip owner's, with their storage usage.
     # Idempotent, so it simply runs at every start.
     move_companion_avatars()
-    # Share tiles from before this start cannot be trusted by their folder's
-    # generation: without Redis the counter restarted with the process (#735).
-    # The API only — a worker never empties it. Logs and carries on on failure.
-    empty_tile_cache()
+    # The share links' raster tiles are retired (#768): remove what an older
+    # version left on disk. The API only. Logs and carries on on failure.
+    _remove_retired_tile_cache()
     _scheduler.add_job(backup_db, "cron", hour=2, minute=0, id="daily_backup", replace_existing=True)
     _scheduler.add_job(checkpoint_wal, "interval", seconds=60, id="wal_checkpoint", replace_existing=True)
     # Correct any drift between the per-user storage counters used for quota

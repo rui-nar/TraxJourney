@@ -1,16 +1,16 @@
-"""Every route writer refreshes the share link; deleting a trip clears it (#735, U2).
+"""Every route writer refreshes the share link; deleting a trip clears it (#735, U2; #768).
 
-Five writers changed a trip's routes without queueing the share refresh: the
+Five writers changed a trip's routes without refreshing the share link: the
 Strava enrichment task, the activity re-fetch job, the encrypted-field write,
-the route-resolve job and the Strava sync. Each now queues it for the trip it
-wrote (``enqueue`` is stubbed to record, as a broker would take the job and
-run it elsewhere). For the encrypted-field write, which runs in a request of
-the API process, the link's cached lookups are gone before the response.
+the route-resolve job and the Strava sync. Each now evicts the share lookups
+of the trip it wrote and bumps its geo generation, which is what the link's
+full ``/geo`` is served under (#768, Decision 2). ``enqueue`` is stubbed to
+record, as a broker would take a job and run it elsewhere. For the
+encrypted-field write, which runs in a request of the API process, the link's
+cached lookups are gone before the response.
 
-Deleting a trip, or an account, removes its links' cached lookups and then
-their tiles, after the commit, as a revoke does: no tile folder is left, the
-links answer 404, and a tile eviction that fails is logged (type only, never
-the token) and does not undo the deletion. An account deletion that takes
+Deleting a trip, or an account, removes its links' cached lookups after the
+commit, as a revoke does: the links answer 404. An account deletion that takes
 rows out of another user's trip bumps that trip's generation.
 
 A file-backed SQLite: the routes and jobs open sessions of their own, and the
@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import base64
 import json
-import logging
 
 import polyline as polyline_lib
 import pytest
@@ -34,7 +33,6 @@ import api.share as share_mod
 import api.strava as strava_module
 import models.db as db_module
 import src.jobs.queue as queue_module
-import src.tile_renderer as tile_renderer
 from api.activities import activity_fields_router, router as activities_router
 from api.deps import get_current_user
 from api.projects import router as projects_router
@@ -85,11 +83,6 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(share_mod, attr, share_mod._TTLCache(ttl=60.0))
     monkeypatch.setattr(share_mod, "_invalidated", {})
 
-    tiles_dir = tmp_path / "tiles"
-    monkeypatch.setattr(tile_renderer, "_CACHE_ROOT", tiles_dir)
-    monkeypatch.setattr(tile_renderer, "_submit_prerender", lambda *a, **k: None,
-                        raising=False)
-
     with Session(engine) as sess:
         owner = UserInfo(display_name="Owner", email="owner@e.com")
         stranger = UserInfo(display_name="Other", email="other@e.com")
@@ -130,7 +123,7 @@ def env(tmp_path, monkeypatch):
         pass
 
     e = Env()
-    e.client, e.engine, e.tiles_dir = TestClient(app), engine, tiles_dir
+    e.client, e.engine = TestClient(app), engine
     e.uid, e.pid, e.other_uid, e.other_pid = uid, pid, other_uid, other_pid
     return e
 
@@ -157,21 +150,23 @@ def events(monkeypatch):
     return log
 
 
-def _share_refreshes(events) -> list:
-    return [args for kind, *rest in events if kind == "enqueue"
-            for name, args in [rest] if name == "_refresh_share_tiles"]
-
-
 def _trip_id(env) -> str:
     with Session(env.engine) as sess:
         return sess.get(DBProject, env.pid).public_id
 
 
-def _assert_refreshed_once_for_the_trip(env, events) -> None:
-    assert _share_refreshes(events) == [(env.pid,)]
+def _generation(env) -> int:
+    import api.geo as geo_mod
+
+    return geo_mod.project_cache_generation(env.pid)
+
+
+def _assert_refreshed_for_the_trip(env, events, generation_before: int) -> None:
     evicted = {e[1] for e in events if e[0] == "evict"}
     assert {TOKEN, TOKEN_NO_MEM} <= evicted
     assert OTHER_TOKEN not in evicted
+    # The link's /geo is the trip's geo cache entry: the writer must bust it.
+    assert _generation(env) > generation_before
 
 
 # ── The five writers ─────────────────────────────────────────────────────────
@@ -195,25 +190,28 @@ class _FakeStrava:
 def test_strava_enrichment_queues_the_share_refresh_for_its_trip(env, events, monkeypatch):
     monkeypatch.setattr(activities_module, "_strava_client_for_user",
                         lambda _uid: _FakeStrava())
+    before = _generation(env)
     activities_module._enrich_activities_background([111], env.uid, env.pid)
-    _assert_refreshed_once_for_the_trip(env, events)
+    _assert_refreshed_for_the_trip(env, events, before)
 
 
 def test_activity_refetch_job_queues_the_share_refresh_for_its_trip(env, events, monkeypatch):
     monkeypatch.setattr(activities_module, "_strava_client_for_user",
                         lambda _uid: _FakeStrava())
+    before = _generation(env)
     activities_module._refresh_activity_job(env.uid, env.pid, 111)
     with Session(env.engine) as sess:
         assert sess.get(DBActivity, 111).refresh_status == "resolved"
-    _assert_refreshed_once_for_the_trip(env, events)
+    _assert_refreshed_for_the_trip(env, events, before)
 
 
 def test_route_resolve_job_queues_the_share_refresh_for_its_trip(env, events, monkeypatch):
     line = [[7.36, 46.23], [7.6, 46.3], [7.99, 46.32]]
     monkeypatch.setattr(segments_module, "_compute_segment_geometry",
                         lambda seg, params: (line, 2, False, "relation_endpoints"))
+    before = _generation(env)
     segments_module._resolve_route_job(env.pid, "seg-1", {})
-    _assert_refreshed_once_for_the_trip(env, events)
+    _assert_refreshed_for_the_trip(env, events, before)
 
 
 def test_strava_sync_queues_the_share_refresh_for_its_trip(env, events, monkeypatch):
@@ -226,10 +224,11 @@ def test_strava_sync_queues_the_share_refresh_for_its_trip(env, events, monkeypa
     monkeypatch.setattr(strava_module, "_fetch_all_strava", lambda _c, **_k: list(listed))
     monkeypatch.setattr(strava_module, "_save_cache", lambda *_a: None)
 
+    before = _generation(env)
     resp = env.client.post(f"/api/projects/{_trip_id(env)}/strava/sync")
     assert resp.status_code == 200, resp.text
     assert resp.json()["added"] == 1
-    _assert_refreshed_once_for_the_trip(env, events)
+    _assert_refreshed_for_the_trip(env, events, before)
 
 
 def test_encrypted_field_write_evicts_the_holder_trips_share_lookups_before_the_response(
@@ -238,17 +237,14 @@ def test_encrypted_field_write_evicts_the_holder_trips_share_lookups_before_the_
         assert env.client.get(f"/api/share/{token}").status_code == 200
         assert share_mod._project_cache.get(token) is not None
     events.clear()
+    before = _generation(env)
 
     resp = env.client.put("/api/activities/111", json={"summary_polyline": _env(1)})
     assert resp.status_code == 200, resp.text
 
-    # Evicted in the request itself, before the refresh is handed on: the
-    # queued job never runs here, so nothing else could have evicted them.
-    tiles_at = next(i for i, e in enumerate(events)
-                    if e[0] == "enqueue" and e[1] == "_refresh_share_tiles")
-    assert ("evict", TOKEN) in events[:tiles_at]
-    assert ("evict", TOKEN_NO_MEM) in events[:tiles_at]
-    _assert_refreshed_once_for_the_trip(env, events)
+    # Evicted in the request itself: the queued jobs never run here, so
+    # nothing else could have evicted them.
+    _assert_refreshed_for_the_trip(env, events, before)
     assert share_mod._project_cache.get(TOKEN) is None
     assert share_mod._project_cache.get(TOKEN_NO_MEM) is None
     assert share_mod._project_cache.get(OTHER_TOKEN) is not None
@@ -259,50 +255,23 @@ def test_encrypted_field_write_evicts_the_holder_trips_share_lookups_before_the_
 
 # ── Deleting a trip ──────────────────────────────────────────────────────────
 
-def _put_tiles(env, *tokens) -> None:
+def _assert_links_gone(env, *tokens) -> None:
     for token in tokens:
-        tile = env.tiles_dir / token / "0" / "0" / "0.png"
-        tile.parent.mkdir(parents=True, exist_ok=True)
-        tile.write_bytes(b"\x89PNG old route")
+        assert env.client.get(f"/api/share/{token}").status_code == 404
+        assert env.client.get(f"/api/share/{token}/geo").status_code == 404
+        assert env.client.get(f"/api/share/{token}/tiles/0/0/0.png").status_code == 410
 
 
-def test_deleting_a_trip_leaves_no_tile_folder_and_its_links_answer_404(env):
-    _put_tiles(env, TOKEN, TOKEN_NO_MEM, OTHER_TOKEN)
+def test_deleting_a_trip_makes_its_links_answer_404(env):
     for token in (TOKEN, TOKEN_NO_MEM):
         assert env.client.get(f"/api/share/{token}").status_code == 200  # cached lookup
+        assert env.client.get(f"/api/share/{token}/geo").status_code == 200
 
     resp = env.client.delete(f"/api/projects/{_trip_id(env)}")
     assert resp.status_code == 204, resp.text
 
-    for token in (TOKEN, TOKEN_NO_MEM):
-        assert not (env.tiles_dir / token).exists()
-        assert env.client.get(f"/api/share/{token}").status_code == 404
-        assert env.client.get(f"/api/share/{token}/tiles/0/0/0.png").status_code == 404
-    assert (env.tiles_dir / OTHER_TOKEN / "0" / "0" / "0.png").exists()
-
-
-def test_a_failing_tile_eviction_does_not_undo_the_trip_deletion(env, monkeypatch, caplog):
-    _put_tiles(env, TOKEN, TOKEN_NO_MEM)
-    for token in (TOKEN, TOKEN_NO_MEM):
-        assert env.client.get(f"/api/share/{token}").status_code == 200
-
-    def failing_eviction(token):
-        raise OSError(f"cannot remove {env.tiles_dir / token}")
-
-    monkeypatch.setattr(tile_renderer, "invalidate_tile_cache", failing_eviction)
-    with caplog.at_level(logging.WARNING):
-        resp = env.client.delete(f"/api/projects/{_trip_id(env)}")
-    assert resp.status_code == 204, resp.text
-
-    with Session(env.engine) as sess:
-        assert sess.get(DBProject, env.pid) is None
-    for token in (TOKEN, TOKEN_NO_MEM):
-        assert env.client.get(f"/api/share/{token}").status_code == 404
-    warnings = [r for r in caplog.records if "tiles failed" in r.getMessage()]
-    assert len(warnings) == 2
-    assert all("OSError" in r.getMessage() for r in warnings)
-    assert not any(t in f"{r.getMessage()} {r.exc_text or ''}"
-                   for r in caplog.records for t in (TOKEN, TOKEN_NO_MEM))
+    _assert_links_gone(env, TOKEN, TOKEN_NO_MEM)
+    assert env.client.get(f"/api/share/{OTHER_TOKEN}").status_code == 200
 
 
 # ── Deleting an account ──────────────────────────────────────────────────────
@@ -323,44 +292,15 @@ def delete_account(env, monkeypatch):
     return run
 
 
-def test_deleting_an_account_leaves_no_tile_folder_and_its_links_answer_404(
-        env, delete_account):
-    _put_tiles(env, TOKEN, TOKEN_NO_MEM, OTHER_TOKEN)
+def test_deleting_an_account_makes_its_links_answer_404(env, delete_account):
     for token in (TOKEN, TOKEN_NO_MEM):
         assert env.client.get(f"/api/share/{token}").status_code == 200  # cached lookup
+        assert env.client.get(f"/api/share/{token}/geo").status_code == 200
 
     delete_account(env.uid)
 
-    for token in (TOKEN, TOKEN_NO_MEM):
-        assert not (env.tiles_dir / token).exists()
-        assert env.client.get(f"/api/share/{token}").status_code == 404
-        assert env.client.get(f"/api/share/{token}/tiles/0/0/0.png").status_code == 404
-    assert (env.tiles_dir / OTHER_TOKEN / "0" / "0" / "0.png").exists()
-
-
-def test_a_failing_tile_eviction_does_not_undo_the_account_deletion(
-        env, delete_account, monkeypatch, caplog):
-    _put_tiles(env, TOKEN, TOKEN_NO_MEM)
-    for token in (TOKEN, TOKEN_NO_MEM):
-        assert env.client.get(f"/api/share/{token}").status_code == 200
-
-    def failing_eviction(token):
-        raise OSError(f"cannot remove {env.tiles_dir / token}")
-
-    monkeypatch.setattr(tile_renderer, "invalidate_tile_cache", failing_eviction)
-    with caplog.at_level(logging.WARNING):
-        delete_account(env.uid)
-
-    with Session(env.engine) as sess:
-        assert sess.get(UserInfo, env.uid) is None
-        assert sess.get(DBProject, env.pid) is None
-    for token in (TOKEN, TOKEN_NO_MEM):
-        assert env.client.get(f"/api/share/{token}").status_code == 404
-    warnings = [r for r in caplog.records if "tiles failed" in r.getMessage()]
-    assert len(warnings) == 2
-    assert all("OSError" in r.getMessage() for r in warnings)
-    assert not any(t in f"{r.getMessage()} {r.exc_text or ''}"
-                   for r in caplog.records for t in (TOKEN, TOKEN_NO_MEM))
+    _assert_links_gone(env, TOKEN, TOKEN_NO_MEM)
+    assert env.client.get(f"/api/share/{OTHER_TOKEN}").status_code == 200
 
 
 def test_deleting_an_account_whose_rows_sat_in_another_users_trip_bumps_its_generation(

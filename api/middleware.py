@@ -32,7 +32,7 @@ _log = get_logger(__name__)
 DEBUG_ROUTE_TEMPLATES = frozenset(
     {
         "/api/projects/{trip_id}/poster/{job_id}",  # poster job-status polling
-        "/api/share/{token}/tiles/{z}/{x}/{y}.png",  # raster tile serving
+        "/api/share/{token}/tiles/{z}/{x}/{y}.png",  # retired raster tiles (410)
         "/api/geo/project",  # full-res project GeoJSON
         "/api/geo/project/low-res",  # low-res project GeoJSON
         "/api/version",  # client staleness probe

@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from api.deps import get_current_user
 from api.geo import bust_geo_cache
 from api.project_access import journal_visible_positions, resolve_trip
-from api.project_shared import _refresh_share_tiles, _refresh_stats_background, _repo, queue_share_tiles_refresh, queue_stats_refresh
+from api.project_shared import _refresh_stats_background, _repo, evict_share_links, queue_stats_refresh
 from src.project.project_io import ProjectIO
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -72,7 +72,7 @@ def delete_item(
             sess.commit()
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
 
 
 class ReorderRequest(BaseModel):
@@ -107,7 +107,7 @@ def reorder_items(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
     visible = journal_visible_positions(project.items, user_info_id, owner_id)
     return [ProjectIO._serialise_item(project.items[i]) for i in visible]
 
@@ -207,4 +207,4 @@ def sort_items(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)

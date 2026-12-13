@@ -45,7 +45,7 @@ from api.photo_write import PhotoWriteConflict, mutate_photos
 from api.project_access import resolve_trip
 import api.project_shared as project_shared
 from api.project_shared import (
-    _DATA_DIR, _repo, bust_project_payloads, queue_share_tiles_refresh, queue_stats_refresh,
+    _DATA_DIR, _repo, bust_project_payloads, evict_share_links, queue_stats_refresh,
 )
 from src.billing.entitlements import (
     ensure_project_quota, ensure_storage_quota, ensure_trip_span_quota,
@@ -438,7 +438,7 @@ async def import_project(
     if replaced is not None:
         _remove_photos(replaced.removals)
         queue_stats_refresh(background_tasks, written.project_id)
-        queue_share_tiles_refresh(background_tasks, written.project_id)
+        evict_share_links(written.project_id)
     # Cached payloads of this trip are now wrong: the replaced trip's, or, as
     # SQLite can reuse a deleted row's id, a deleted trip's (issue #178).
     bust_geo_cache(written.project_id)
@@ -688,7 +688,7 @@ async def import_project_zip(
 
     if removals is not None:
         queue_stats_refresh(background_tasks, written.project_id)
-        queue_share_tiles_refresh(background_tasks, written.project_id)
+        evict_share_links(written.project_id)
     # Cached payloads of this trip are now wrong: the replaced trip's, or, as
     # SQLite can reuse a deleted row's id, a deleted trip's (issue #178).
     bust_geo_cache(written.project_id)

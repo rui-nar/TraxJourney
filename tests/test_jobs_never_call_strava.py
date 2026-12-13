@@ -246,7 +246,7 @@ def test_finds_the_queued_jobs():
     """Guards the scanner: a scan that finds nothing passes trivially."""
     modules = queued_job_modules([(_ROOT, _APP_SOURCES)], [_ROOT])
     names = set().union(*modules.values())
-    assert {"_resolve_route_job", "run_poster_job", "_refresh_share_tiles"} <= names, modules
+    assert {"_resolve_route_job", "run_poster_job"} <= names, modules
     assert modules.get("src.poster.poster_job_runner") == {"run_poster_job"}
     # The wrapper's own rq call enqueues the forwarder, never a parameter name.
     assert modules.get(_WRAPPER_MODULE) == _FORWARDERS[_WRAPPER_MODULE], modules

@@ -26,7 +26,7 @@ from api.project_access import (
     resolve_trip,
     translate_insert_after,
 )
-from api.project_shared import _refresh_share_tiles, _refresh_stats_background, _repo, queue_share_tiles_refresh, queue_stats_refresh, warm_meta_cache
+from api.project_shared import _refresh_stats_background, _repo, evict_share_links, queue_stats_refresh, warm_meta_cache
 from src.models.value_bounds import Lat, Lon
 from src.billing.entitlements import ensure_trip_days_quota
 from src.billing.over_plan import ensure_can_add
@@ -193,7 +193,6 @@ def _resolve_route_job(
     ``started_at`` is the ``route_started_at`` stamped by the trigger. It is
     carried through and compared before writing, so a job superseded by a newer
     trigger cannot overwrite the fresh attempt's result.
-    Mirrors the fire-and-forget pattern of :func:`api.project_shared._refresh_share_tiles`.
     """
     _mode_for_type = {"train": "rail", "boat": "ferry", "bus": "bus"}
     mark_running(job_id)
@@ -327,9 +326,8 @@ def _resolve_route_job(
         raise
     finally:
         bust_geo_cache(project_id)
-        # The share link follows the resolved route (#735); already off the
-        # request path.
-        queue_share_tiles_refresh(None, project_id)
+        # The share link follows the resolved route (#735).
+        evict_share_links(project_id)
         # Warm the cache while still off the request path so returning to the
         # project after a resolve is a fast HIT, not a cold recompute that can
         # time out and leave activities as low-res straight lines. The /meta
@@ -443,7 +441,7 @@ def create_segment(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     bust_geo_cache(project_row_id)
     queue_stats_refresh(background_tasks, project_row_id)
-    queue_share_tiles_refresh(background_tasks, project_row_id)
+    evict_share_links(project_row_id)
     return {"id": seg.id}
 
 
@@ -509,7 +507,7 @@ def update_segment(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     bust_geo_cache(project_row_id)
     queue_stats_refresh(background_tasks, project_row_id)
-    queue_share_tiles_refresh(background_tasks, project_row_id)
+    evict_share_links(project_row_id)
     return
 
 
@@ -639,7 +637,7 @@ def edit_segment_track(
 
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
     return {
         "route_polyline": polyline,
         "route_mode": route_mode,
@@ -677,7 +675,7 @@ def delete_segment(
         sess.commit()
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
 
 
 class ResolveRouteRequest(BaseModel):
