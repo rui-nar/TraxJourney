@@ -347,8 +347,8 @@ def delete_person(
         for e in encounters:
             sess.delete(e)
 
-        if row.avatar_photo:
-            _delete_old_avatar(person_owner_dir_id(sess, row), person_id, row.avatar_photo)
+        avatar = row.avatar_photo
+        owner_dir = person_owner_dir_id(sess, row) if avatar else None
 
         # Make this delete visible to the optimistic lock too: a structural
         # rewrite that loaded before it would otherwise pass the CAS and
@@ -359,6 +359,10 @@ def delete_person(
         sess.delete(row)
         sess.commit()
         bust_project_payloads(cache_ref)
+    # After the commit (#767): the storage counter is updated in a session of
+    # its own, which would wait on this transaction's write lock.
+    if avatar:
+        _delete_old_avatar(owner_dir, person_id, avatar)
 
 
 # ── Avatar ────────────────────────────────────────────────────────────────────
@@ -433,13 +437,17 @@ def delete_avatar(
     user_info_id = int(current_user["sub"])
     with get_session() as sess:
         row = _get_owned_person(sess, person_id, user_info_id)
-        if row.avatar_photo:
-            _delete_old_avatar(person_owner_dir_id(sess, row), person_id, row.avatar_photo)
-            row.avatar_photo = None
-            sess.add(row)
-            cache_ref = project_cache_ref(sess, row.project_id)
-            sess.commit()
-            bust_project_payloads(cache_ref)
+        old = row.avatar_photo
+        if not old:
+            return
+        owner_dir = person_owner_dir_id(sess, row)
+        row.avatar_photo = None
+        sess.add(row)
+        cache_ref = project_cache_ref(sess, row.project_id)
+        sess.commit()
+        bust_project_payloads(cache_ref)
+    # After the commit, as delete_person (#767).
+    _delete_old_avatar(owner_dir, person_id, old)
 
 
 @router.get("/{person_id}/avatar", summary="Serve full-resolution avatar")
