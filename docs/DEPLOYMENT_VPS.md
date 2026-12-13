@@ -346,7 +346,7 @@ that has it. A screenshot is indexable only with `MARKETING_SITE` and
 ### Background job worker (optional, issue #173)
 
 The API serves fine on its own: with `REDIS_URL` unset, every background job
-(route resolution, poster rendering, share tiles, stats) runs inside the API
+(route resolution, poster rendering, stats) runs inside the API
 process via FastAPI `BackgroundTasks`. That is the original behaviour and a
 reasonable setup for this instance's load. Trip video export is the one
 exception: it never runs in-process, so without `REDIS_URL` and the
@@ -376,7 +376,7 @@ worker services rather than one scaled to three replicas (issue #188):
 public service, `poster` is capped at **1** because two concurrent A0 renders
 are what takes a small host out on memory, and `video` is capped at **1**
 because a trip video render holds a worker for minutes and its own service
-keeps it from delaying posters, resolves or tiles. Identical replicas can only
+keeps it from delaying posters or resolves. Identical replicas can only
 give every queue the same bound, so they cannot express this.
 
 `QUEUE_MAX_CONCURRENCY` in `src/jobs/queue.py` is the source of truth for those

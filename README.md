@@ -219,7 +219,7 @@ Routes are grouped by tag (router prefix):
 | `people` | `/api/people` | per-project people directory CRUD, avatars |
 | `groups` | `/api/groups` | groups of people CRUD + membership |
 | `encryption` | `/api/encryption` | E2EE enable/status, device register/approve, recovery |
-| `share` | `/api/share` | public read-only project access, tiles, shared-memory comments/likes/translations |
+| `share` | `/api/share` | public read-only project access, shared-memory comments/likes/translations |
 | `strava` | `/api/strava` | OAuth connect/callback/status, activity browsing, project sync |
 | `polarsteps` | `/api/polarsteps` | connect/disconnect, trip + step listing |
 | `backup` | `/api/backup` | list + restore database backups |

@@ -119,9 +119,9 @@ services:
   #               infrastructure, not a throughput dial.
   #   poster   1  An A0 render is memory-heavy. Two at once is the OOM case that
   #               running workers outside the API container exists to contain.
-  #   default  2  Share tiles and stats — short and cheap.
+  #   default  2  Stats — short and cheap.
   #   video    1  A trip video render holds a worker for minutes, and its own
-  #               service keeps it from delaying posters, resolves or tiles.
+  #               service keeps it from delaying posters or resolves.
   #   photos   1  Scans and applies of an Immich album, in chains of short jobs,
   #               on worker-poster: a poster waits behind one job at most.
   #
@@ -133,7 +133,7 @@ services:
   #   1. A service's dedicated queues come first, so they cannot starve. Only
   #      worker-poster consumes `poster` and `photos`; if they came last there,
   #      a busy `resolve` queue would leave a user waiting indefinitely.
-  #   2. Otherwise cheapest first, so a 1 s share tile is not stuck behind a
+  #   2. Otherwise cheapest first, so a 1 s stats job is not stuck behind a
   #      resolve, which can hold a worker for the full 600 s job timeout.
   #
   # Every worker service MUST stay on the same image tag as the API. They share one

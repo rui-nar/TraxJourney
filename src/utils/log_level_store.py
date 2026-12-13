@@ -4,7 +4,7 @@
 An admin's live override lives in the API process's memory (see
 ``src.utils.logging``). That's enough on its own only when the API process
 is doing everything — the moment ``REDIS_URL`` is set, route resolution,
-poster rendering, share-tile refresh, and stats run in the separate
+poster rendering, and stats run in the separate
 ``src/jobs/worker.py`` process instead (``src/jobs/queue.py``), which never
 sees the API process's memory. Redis is already the shared state in that
 deployment, so this module mirrors the override there — the worker reads it
