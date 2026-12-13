@@ -59,3 +59,7 @@ Triage approved by the owner on 2026-12-13.
 ## Round 3 — 2026-12-13, reviewed at f670617d (fixes only; Opus reviewer)
 
 No findings: the R2-1 fix holds.
+
+## Unit review U1, round 1 — 2026-12-13, reviewed at 21e41b36 (unit/768-u1 against 7f72fabd; Fable)
+
+No findings.
