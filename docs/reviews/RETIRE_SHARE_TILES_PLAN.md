@@ -55,3 +55,7 @@ Triage approved by the owner on 2026-12-13.
 - Guard: —
 - Override: —
 - Outcome: fixed (plan: U1 Do 8)
+
+## Round 3 — 2026-12-13, reviewed at f670617d (fixes only; Opus reviewer)
+
+No findings: the R2-1 fix holds.
