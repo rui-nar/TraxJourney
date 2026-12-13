@@ -56,3 +56,7 @@ R1-1 to R1-4 are resolved.
 - Revisit when: the WARNING appears in production logs, WARNING lines feed an alert, or the clamp condition changes so that a box inside the world could get past it.
 
 Approved by the orchestrator under the owner's silent delegation, strictly by REVIEW.md.
+
+## Round 3 — 2026-12-14, reviewed at 5ff00dea (fixes only; Fable reviewer)
+
+No findings. R2-1 is resolved. The review stops (§6).
