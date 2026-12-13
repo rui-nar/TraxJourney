@@ -45,6 +45,8 @@ Triage approved by the owner on 2026-12-13.
 
 ## Round 2 — 2026-12-13, reviewed at d61b0ab3 (fixes only; Opus reviewer and triager)
 
+Triage approved by the owner on 2026-12-13.
+
 ### R2-1 — The R1-1 rewrite asks for a share /geo check inside harnesses that stub bust_geo_cache, so the check either proves nothing or fails for a reason unrelated to the change
 - Trigger: the U1 implementer follows Do 8 and adds a share /geo plaintext check to the encrypted edit/split tests → both fixtures replace bust_geo_cache with a recorder → fetched after the edit only, the check passes regardless; warmed before, it fails on the stubbed bust and pushes the implementer to bend the fixture
 - Scores: trigger=concrete, impact=maintainability, detect=user-visible, later=cheap, fix=S/local, confidence=verified (triager corrected trigger from plausible and confidence from inferred)
@@ -52,4 +54,4 @@ Triage approved by the owner on 2026-12-13.
 - Revisit when: —
 - Guard: —
 - Override: —
-- Outcome: open
+- Outcome: fixed (plan: U1 Do 8)
