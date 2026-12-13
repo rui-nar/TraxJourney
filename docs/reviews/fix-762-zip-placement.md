@@ -20,3 +20,19 @@
 - Decision: Reject — D11
 - Reason: Not a floor finding; the trigger is a future edit no current path produces.
 - Approved by: orchestrator under the owner's silent delegation.
+
+## Round 2 — 2026-12-14, reviewed at aae3f777 (fixes only, against f7bb951f; Fable reviewer, Opus triager)
+
+R1-1 is closed for this writer: the second read sees a deletion committed after the first, and any rmtree overlapping the renames leaves only this placement's own paths, which the take-back removes.
+
+### R2-1 — _take_back removes the shared <kind> and user folders, so a concurrent first upload of that kind can fail in its mkdir
+
+- Location: src/project/photo_placement.py (_take_back); src/utils/photo_store.py (write_photo_files)
+- Trigger: The take-back runs (a deletion landed between the two reads) at the instant another trip's first upload of that kind has created users/<id>/<kind>/ but not its row folder -> rmdir removes the empty <kind>/ -> the upload's mkdir raises, and the upload fails; a retry succeeds.
+- Scores: plausible · wrong-visible · user-visible · cheap · S · local · verified (triager corrected from inferred)
+- Decision: Defer — D10
+- Reason: Not a floor finding: nothing persisted is lost, the failure is visible and a retry succeeds. The race sits inside another race.
+- Revisit when: an upload or placement fails with FileNotFoundError from mkdir under users/<id>/<kind>/, or another writer starts removing shared parent folders (the account purge, a reconcile sweep).
+- Approved by: orchestrator under the owner's silent delegation, strictly by REVIEW.md.
+
+Round 2 produced no Fix now, so the review stops (§6).
