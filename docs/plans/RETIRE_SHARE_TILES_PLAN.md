@@ -99,6 +99,11 @@ its track line; accepted.
    - Ruled out: keeping a per-token feature cache in a new module. It is a
      second cache of the same bytes, with its own invalidation to keep right,
      and the stamps exist only for it.
+   - Guard (R1-2): the share `/geo` counts its builds in flight per
+     `(project_id, False)`. A build that starts while another runs for the same
+     key logs one WARNING with the trip id and the count, never the token; a
+     build over 5 s logs its duration. That tells us whether a burst of viewers
+     after an edit ever rebuilds the same map in parallel.
    - Cost accepted: the owner route has no single-flight, so two cold requests
      for one trip may build twice, as the owner's own map already can.
 
@@ -130,8 +135,9 @@ its track line; accepted.
 
 6. **`data/tiles` is removed at API start, best-effort.** The startup call to
    `empty_tile_cache()` in `api/router.py` becomes a removal of the whole
-   `data/tiles` directory. It is done in a thread at start, as `empty_tile_cache`
-   ran, logs a failure by exception type only, and never stops the start. The
+   `data/tiles` directory. It runs synchronously in the lifespan, where
+   `empty_tile_cache()` runs today (it starts no thread), logs a failure by
+   exception type only, and never stops the start. (R1-4)
    step stays: it costs one `exists()` once the folder is gone, and it is what
    cleans a server restored from an older backup.
 
@@ -211,6 +217,8 @@ not needed for this plan.
     - `tests/test_import_replace.py`
     - `tests/test_share_geo_simplified.py`
     - `tests/test_geo_segment_route_status.py`
+    - `tests/test_jobs_never_call_strava.py` (its scan expects `_refresh_share_tiles` among the queued jobs; take it out of the expected set)
+    - `tests/test_activity_encrypted_edit.py`, `tests/test_activity_encrypted_split.py`, `tests/test_activity_shared_rows.py` (they patch `queue_share_tiles_refresh` by name; R1-1)
     - any other test that imports a removed name (found with `--collect-only`)
   - create: `tests/test_share_tiles_retired.py`.
 - **Context:**
@@ -225,6 +233,7 @@ not needed for this plan.
      - record the visit as now;
      - then serve as `project_geo` does with `encoded=False`: cache key `(project_id, False)`, `_geo_generation` read before a fresh `_repo.get_project(sess, project_id, include_elevation=False)`, `_build_features(project)`, `_gzip_geo`, `_geo_cache_store`, `Content-Encoding: gzip`.
      - A trip gone between lookup and load is a 404.
+     - Guard (Decision 2, R1-2): a module-level count of builds in flight per `(project_id, False)`, under a lock, incremented before the load and decremented in `finally`. When it is above 1 at increment, log one WARNING with the trip id and the count (never the token). Log the build duration as a WARNING when it exceeds 5 s.
      - Remove `_resolve_link`, `_link_alive` and `_link_features`, and every tile import.
   3. In `api/geo.py`, remove `project_cache_stamp`, `_STAMP_START`, `_local_stamp_epoch`, `_local_stamp_issued`, `_stamp_lock` and `_note_shared_success`, and the two calls of the latter.
   4. In `api/project_shared.py`:
@@ -233,9 +242,9 @@ not needed for this plan.
      - keep `_run_coalesced`, which stats still uses;
      - update every call site; a caller passing `background_tasks` now passes only the project id.
   5. Revoke, trip deletion and account deletion: drop the tile step, keep the rest (Decision 5).
-  6. `api/router.py`: replace `empty_tile_cache()` with a best-effort removal of the `data/tiles` directory (same root the renderer used: `<repo>/data/tiles`). Same thread placement and logging style as today.
+  6. `api/router.py`: replace `empty_tile_cache()` with a best-effort removal of the `data/tiles` directory (same root the renderer used: `<repo>/data/tiles`). Synchronously, in the lifespan where `empty_tile_cache()` is called today; same logging style (Decision 6, R1-4).
   7. `api/middleware.py`: drop the tile route from the DEBUG list only if the list is about high-volume routes and 410s are now negligible; otherwise keep it. Record the choice in the report.
-  8. Delete `src/tile_renderer.py` and the tile-only tests. Fix the mixed tests: remove the renderer stubs, and turn assertions that a refresh was queued into assertions that the share lookup was evicted.
+  8. Delete `src/tile_renderer.py` and the tile-only tests. Fix the mixed tests: remove the renderer stubs, and turn assertions that a refresh was queued into assertions that the share lookup was evicted. In `test_activity_encrypted_edit.py` and `test_activity_encrypted_split.py` the `("tiles", trip)` assertions are the #735 check that encrypting a track takes it off the share link: rewrite them to assert `evict_share_links` was called for the trip **and** that the share `/geo` no longer returns the plaintext track. Never just delete them (R1-1).
   9. `tests/test_share_tiles_retired.py` covers:
      - (a) the tile route answers 410 for a live token, a revoked one and garbage, with no DB access (patch `get_session` to fail);
      - (b) the share `/geo` returns the same feature list as the owner's `/api/geo/project?encoded=0`;
@@ -243,11 +252,13 @@ not needed for this plan.
      - (d) a bust from "another process" (patched `_shared_generation` advancing) makes the share `/geo` rebuild;
      - (e) a revoked link and a deleted trip are 404 on `/geo`;
      - (f) API start removes an existing `data/tiles` tree, and a failure to remove it does not stop the start;
+     - (h) two concurrent cold builds for one trip log the overlap WARNING with the trip id and no token (R1-2);
      - (g) no module under `api/` or `src/` imports `tile_renderer` or `mercantile` (source scan).
 - **Acceptance:**
   - `pytest --collect-only -q` on the whole suite: no import error;
+  - the four R1-1 test files pass;
   - `pytest tests/test_share_tiles_retired.py tests/test_share_refresh_writers.py tests/test_share_preview.py tests/test_share_geo_simplified.py tests/test_geo_segment_route_status.py tests/test_import_replace.py tests/test_project_shares_api.py tests/test_account_deletion.py` passes;
-  - `grep -rn "tile_renderer\|project_cache_stamp\|queue_share_tiles_refresh\|_link_alive" api src tests` returns nothing.
+  - `grep -rn "tile_renderer\|project_cache_stamp\|queue_share_tiles_refresh\|_refresh_share_tiles\|_link_alive" api src tests` returns nothing.
 - **Out of scope:**
   - the Flutter client;
   - docs;
