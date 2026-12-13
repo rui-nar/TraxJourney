@@ -65,16 +65,28 @@ def place_photos(
     for (kind, row_id), row_placements in by_row.items():
         with photo_lock(_LOCK_KEYS[kind], row_id):
             listed = _listed_photos(kind, row_id)
-            placed: List[Path] = []
+            placed: Dict[str, List[Path]] = {}
             for p in row_placements:
                 if p.uuid not in listed:
                     _log.info(
                         "import: %s %s no longer lists photo %s; not placed",
                         kind, row_id, p.uuid)
                     continue
-                if not _place_one(data_dir, importer, p, placed):
+                files: List[Path] = []
+                if not _place_one(data_dir, importer, p, files):
                     failed.append((p.kind, p.row_id, p.uuid))
-            record_written(importer, *placed)
+                if files:
+                    placed[p.uuid] = files
+            # Again after the renames (review R1-1): an account deletion
+            # removes the user's folder after its commit without this lock,
+            # so it can land between the check above and the renames, which
+            # then recreate the folder. As every upload does, take back the
+            # files of a photo the row no longer lists, uncounted.
+            if placed:
+                still = _listed_photos(kind, row_id)
+                for uuid in [u for u in placed if u not in still]:
+                    _take_back(placed.pop(uuid))
+            record_written(importer, *(f for files in placed.values() for f in files))
     return failed
 
 
@@ -88,6 +100,25 @@ def _listed_photos(kind: str, row_id: int) -> Set[str]:
     with get_session() as sess:
         row = sess.get(_MODELS[kind], row_id)
         return set(json.loads(row.photos_json or "[]")) if row is not None else set()
+
+
+def _take_back(files: List[Path]) -> None:
+    """Remove files just placed for a row that is gone, and the empty folders
+    their placement created, up to the user's own folder."""
+    for f in files:
+        try:
+            f.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            _log.error("import: could not remove %s after its row went", f, exc_info=True)
+    folder = files[0].parent
+    # <row id>, then <kind>, then the user's folder: whichever are left empty.
+    for d in (folder, folder.parent, folder.parent.parent):
+        try:
+            d.rmdir()
+        except OSError:
+            break
 
 
 def _place_one(data_dir: Union[str, Path], importer: int, p: Placement,

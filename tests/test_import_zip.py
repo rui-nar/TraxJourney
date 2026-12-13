@@ -566,6 +566,39 @@ def test_a_trip_deleted_before_its_photos_are_placed_keeps_none_of_them(env, mon
     assert _staging_dirs(data) == []
 
 
+def test_rows_deleted_while_their_photos_are_placed_keep_none_of_them(env, monkeypatch):
+    """#762, review R1-1: an account deletion removes the user's folder after
+    its commit without the photo lock, so it can land after the placement's
+    first check and before its renames, which recreate the folder. The
+    placement checks the row again after renaming and takes its files back."""
+    import shutil
+
+    client, engine, ids, act_as, data = env
+    archive, *_ = _source(client, act_as)
+    act_as("other")
+    real_listed = placement_mod._listed_photos
+
+    def _listed_then_account_deleted(kind, row_id):
+        listed = real_listed(kind, row_id)
+        if listed:
+            # As delete_account: the rows go in a commit, then the folder.
+            with Session(engine) as sess:
+                sess.delete(sess.get(placement_mod._MODELS[kind], row_id))
+                sess.commit()
+            shutil.rmtree(data / "users" / str(ids["other"]), ignore_errors=True)
+        return listed
+
+    monkeypatch.setattr(placement_mod, "_listed_photos", _listed_then_account_deleted)
+    before = _usage(engine, ids["other"])
+
+    r = _import_zip(client, "Alps.zip", archive)
+
+    assert r.status_code == 201, r.text
+    assert _files(data / "users" / str(ids["other"])) == set()
+    assert _usage(engine, ids["other"]) == before
+    assert _staging_dirs(data) == []
+
+
 def test_a_placement_whose_row_no_longer_names_the_photo_is_not_placed(env, tmp_path):
     """#762: SQLite can give a new row the id of a deleted one, so a row that
     exists is not enough: the photo goes in only while the row still lists it."""
