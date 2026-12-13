@@ -31,7 +31,7 @@ _log = get_logger(__name__)
 # how many may run at once and how long each holds a worker.
 QUEUE_RESOLVE = "resolve"   # HAFAS + Overpass; long-running, a few at a time
 QUEUE_POSTER = "poster"     # A0 rendering — memory-heavy, keep it to one
-QUEUE_DEFAULT = "default"   # share tiles, stats: short and cheap
+QUEUE_DEFAULT = "default"   # stats: short and cheap
 QUEUE_VIDEO = "video"       # trip video renders — minutes each, never in-process
 QUEUE_PHOTOS = "photos"     # Immich photo upgrade: chains of short jobs, one at a time
 

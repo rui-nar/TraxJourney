@@ -9,8 +9,7 @@ pin, beyond "it is a PNG":
 * long caching only under the address the page gives (``v``);
 * a second request neither builds features nor draws again, and an edit —
   rename, dates, an added activity — shows on the very next request without
-  any cache cleared by hand and without waiting for the tile refresh;
-* nothing touches the share tiles: no file, no lock, no pre-render;
+  any cache cleared by hand;
 * a revoke evicts after its commit, so the revoked link cannot be re-cached;
 * no visit, no index, no token in the log, no network.
 
@@ -22,7 +21,6 @@ import io
 import json
 import logging
 import socket
-import threading
 import time
 import urllib.request
 
@@ -41,7 +39,6 @@ import api.share as share_mod
 import models.db as db_module
 import src.jobs.queue as queue_module
 import src.share_preview as share_preview
-import src.tile_renderer as tile_renderer
 from api.activities import router as activities_router
 from api.deps import get_current_user
 from api.project_shares import router as project_shares_router
@@ -83,14 +80,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(share_preview, "_cards", share_preview.OrderedDict())
     monkeypatch.setattr(share_preview, "_memo", share_preview.OrderedDict())
     monkeypatch.setattr(share_preview, "_card_locks", {})
-
-    tiles_dir = tmp_path / "tiles"
-    monkeypatch.setattr(tile_renderer, "_CACHE_ROOT", tiles_dir)
-    tile_calls: list = []
-    monkeypatch.setattr(tile_renderer, "_submit_prerender",
-                        lambda *a, **k: tile_calls.append("prerender"))
-    monkeypatch.setattr(tile_renderer, "refresh_tile_cache",
-                        lambda *a, **k: tile_calls.append("refresh"))
 
     # Count draws and feature builds, still doing the real work.
     counts = {"render": 0, "build": 0}
@@ -155,7 +144,7 @@ def env(tmp_path, monkeypatch):
 
     e = Env()
     e.client, e.engine, e.pid, e.uid = TestClient(app), engine, pid, uid
-    e.counts, e.render_args, e.tile_calls, e.tiles_dir = counts, render_args, tile_calls, tiles_dir
+    e.counts, e.render_args = counts, render_args
     return e
 
 
@@ -273,8 +262,8 @@ def test_a_date_change_alone_shows_on_the_next_request(env):
 
 
 def test_an_added_activity_shows_on_the_next_request_with_a_broker(env, monkeypatch):
-    """The refresh is queued and never runs here, as with a worker: the
-    eviction in this process, before the enqueue, is what shows the edit."""
+    """The queued jobs never run here, as with a worker: the eviction in this
+    process, in the request, is what shows the edit."""
     events: list = []
     real_invalidate = share_mod.invalidate_share_cache
 
@@ -297,10 +286,8 @@ def test_an_added_activity_shows_on_the_next_request_with_a_broker(env, monkeypa
     assert resp.status_code == 200, resp.text
     assert resp.json()["added"] == 1
 
-    tiles_at = events.index(("enqueue", "_refresh_share_tiles"))
-    assert ("evict", TOKEN) in events[:tiles_at]
-    assert ("evict", TOKEN_NO_MEM) in events[:tiles_at]
-    assert env.tile_calls == []  # the refresh never ran
+    assert ("evict", TOKEN) in events
+    assert ("evict", TOKEN_NO_MEM) in events
     _assert_redrawn(env, before)
     assert env.counts["build"] == 2
 
@@ -330,46 +317,6 @@ def test_a_new_render_version_draws_again(env, monkeypatch):
     assert env.counts["render"] == 2
 
 
-# ── Kept apart from the share tiles ──────────────────────────────────────────
-
-def test_no_file_no_prerender(env, monkeypatch):
-    built: list = []
-    monkeypatch.setattr(tile_renderer, "get_or_build_features",
-                        lambda *a, **k: built.append(1))
-    for token in (TOKEN, TOKEN_NO_MEM, "no-such-token"):
-        _get(env.client, token)
-        env.client.head(f"/api/share/{token}/preview.png")
-    share_preview._cards.clear()
-    _get(env.client, TOKEN)  # a redraw from the remembered key
-
-    assert not env.tiles_dir.exists() or not any(env.tiles_dir.rglob("*"))
-    assert env.tile_calls == []
-    assert built == []
-
-
-def test_the_card_is_served_while_the_tiles_lock_is_held(env):
-    held, release = threading.Event(), threading.Event()
-
-    def hold():
-        with tile_renderer._token_lock(TOKEN):
-            held.set()
-            release.wait(30)
-
-    holder = threading.Thread(target=hold)
-    holder.start()
-    try:
-        assert held.wait(5)
-        result: dict = {}
-        worker = threading.Thread(target=lambda: result.update(resp=_get(env.client)))
-        worker.start()
-        worker.join(20)
-        assert not worker.is_alive(), "the card waited for the tiles' lock"
-        assert result["resp"].status_code == 200
-    finally:
-        release.set()
-        holder.join(5)
-
-
 # ── Revoke ───────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("path,token,column", [
@@ -381,7 +328,7 @@ def test_revoke_evicts_after_its_commit(env, monkeypatch, path, token, column):
 
     events: list = []
     real_commit = sqlmodel.Session.commit
-    real_tiles, real_share = tile_renderer.invalidate_tile_cache, share_mod.invalidate_share_cache
+    real_share = share_mod.invalidate_share_cache
 
     def committed():
         with Session(env.engine) as sess:
@@ -391,85 +338,20 @@ def test_revoke_evicts_after_its_commit(env, monkeypatch, path, token, column):
         events.append("commit")
         return real_commit(self, *a, **k)
 
-    def evict_tiles(t):
-        events.append(("tiles", t, committed()))
-        real_tiles(t)
-
     def evict_share(t):
         events.append(("share", t, committed()))
         real_share(t)
 
     monkeypatch.setattr(sqlmodel.Session, "commit", commit)
-    monkeypatch.setattr(tile_renderer, "invalidate_tile_cache", evict_tiles)
     monkeypatch.setattr(share_mod, "invalidate_share_cache", evict_share)
 
     assert env.client.delete(f"/api/projects/{_trip_id(env)}/{path}").status_code == 204
 
-    # The share lookups first: they are what turns every share route to 404,
-    # and the tile eviction can wait on a running pre-render (U1R1-1).
     evictions = [e for e in events if e != "commit"]
-    assert evictions == [("share", token, True), ("tiles", token, True)]
+    assert evictions == [("share", token, True)]
     last_commit = max(i for i, e in enumerate(events) if e == "commit")
     assert events.index(evictions[0]) > last_commit
     assert _get(env.client, token).status_code == 404
-
-
-@pytest.mark.parametrize("path,token", [
-    ("share", TOKEN), ("share/no-memories", TOKEN_NO_MEM),
-])
-def test_a_revoked_link_is_404_while_a_prerender_holds_the_tiles_lock(env, path, token):
-    """A pre-render holds the token's tile lock for its whole loop; the
-    revoke's tile eviction waits for it, the share routes must not."""
-    routes = [f"/api/share/{token}", f"/api/share/{token}/meta",
-              f"/api/share/{token}/preview.png"]
-    for route in routes:
-        assert env.client.get(route).status_code == 200, route  # all cached
-
-    held, release = threading.Event(), threading.Event()
-
-    def hold():
-        with tile_renderer._token_lock(token):
-            held.set()
-            release.wait(60)
-
-    holder = threading.Thread(target=hold)
-    holder.start()
-    revoke: dict = {}
-    revoker = threading.Thread(target=lambda: revoke.update(
-        resp=TestClient(env.client.app).delete(f"/api/projects/{_trip_id(env)}/{path}")))
-    try:
-        assert held.wait(5)
-        revoker.start()
-        deadline = time.monotonic() + 15
-        while env.client.get(routes[0]).status_code != 404:
-            assert time.monotonic() < deadline, "the revoked link still answers"
-            time.sleep(0.05)
-        for route in routes:
-            assert env.client.get(route).status_code == 404, route
-        assert revoker.is_alive()  # still waiting on the tiles' lock
-        assert not release.is_set()
-    finally:
-        release.set()
-        holder.join(5)
-        revoker.join(20)
-    assert revoke["resp"].status_code == 204
-
-
-def test_a_failing_tile_eviction_leaves_the_revoke_and_its_share_eviction(
-        env, monkeypatch, caplog):
-    assert _get(env.client).status_code == 200
-
-    def boom(token):
-        raise OSError(f"cannot remove data/tiles/{token}")
-
-    monkeypatch.setattr(tile_renderer, "invalidate_tile_cache", boom)
-    with caplog.at_level(logging.WARNING):
-        resp = TestClient(env.client.app, raise_server_exceptions=False).delete(
-            f"/api/projects/{_trip_id(env)}/share")
-    assert resp.status_code == 204
-    assert _get(env.client).status_code == 404
-    assert env.client.get(f"/api/share/{TOKEN}").status_code == 404
-    assert not any(TOKEN in f"{r.getMessage()} {r.exc_text or ''}" for r in caplog.records)
 
 
 # ── The words ────────────────────────────────────────────────────────────────

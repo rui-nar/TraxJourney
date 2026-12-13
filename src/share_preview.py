@@ -7,7 +7,7 @@ request, so an anonymous fetch costs CPU only and never Mapbox money.
 
 What may reach the card is deliberately narrow: the trip's name and dates
 (which the link already shows to anyone who opens it) and the features the
-share tiles draw — never a memory, whatever the token type, so both links of a
+share ``/geo`` serves — never a memory, whatever the token type, so both links of a
 trip give the same picture.
 
 The card is never written to disk. :func:`card_for` keeps the most recently
@@ -449,7 +449,7 @@ _card_locks_guard = threading.Lock()
 
 
 def _card_lock(token: str) -> threading.Lock:
-    """The card's own per-token lock — never the share tiles' one."""
+    """The card's own per-token lock — never a shared one."""
     with _card_locks_guard:
         return _card_locks.setdefault(token, threading.Lock())
 

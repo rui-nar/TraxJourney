@@ -408,9 +408,8 @@ def _decimate_pixels(points: Sequence[Tuple[float, float]], threshold: float = 1
                       ) -> List[Tuple[float, float]]:
     """Drop consecutive points that haven't moved a full pixel from the last
     kept one — same "why draw what nobody can tell apart" idea already used
-    for the live map's own tiles (``src/tile_renderer.py``'s per-tile
-    decimation), applied once in canvas-pixel space instead of per-tile in
-    geographic space.
+    for the live map's own track decimation, applied once in canvas-pixel
+    space instead of in geographic space.
 
     A real multi-week trip's full-resolution GPS track is hundreds of
     thousands of points (api/geo.py's own docstring: a 120-activity trip is

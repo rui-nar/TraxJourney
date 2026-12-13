@@ -29,7 +29,6 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 import api.share as share_mod
 import models.db as db_module
-import src.tile_renderer as tile_renderer
 from api.deps import get_current_user
 from api.geo import _geo_cache, _geo_gen, _track_cache, bust_geo_cache
 from api.geo import router as geo_router
@@ -75,7 +74,7 @@ def _track(offset: float = 0.0) -> list[tuple[float, float]]:
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(monkeypatch):
     engine = create_engine(
         "sqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -92,11 +91,6 @@ def env(tmp_path, monkeypatch):
     # reaches the ones under test.
     for attr in ("_project_cache", "_project_meta_cache", "_details_cache", "_meta_cache"):
         monkeypatch.setattr(share_mod, attr, share_mod._TTLCache(ttl=60.0))
-    # /{token}/geo would otherwise kick off a background raster pre-render of
-    # zoom 0-10 on first call. Nothing here is about tiles.
-    tile_renderer._feature_cache.clear()
-    monkeypatch.setattr(tile_renderer, "_CACHE_ROOT", tmp_path)
-    monkeypatch.setattr(tile_renderer, "_submit_prerender", lambda *_a, **_k: None)
 
     with Session(engine) as sess:
         owner = UserInfo(display_name="Owner", email="owner@e.com")

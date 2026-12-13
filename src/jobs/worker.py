@@ -96,7 +96,7 @@ def _work_horse_killed_handler(job, retpid, ret_val, rusage) -> None:
     real callable regardless of which queue it came from, and ``job.args[1]``
     is its job id. Only functions in ``_INTERRUPT_HANDLERS`` are handled: a
     route job's own resolve failure is already recoverable losslessly by the
-    next resolve trigger, and the default queue's jobs (share tiles, stats)
+    next resolve trigger, and the default queue's jobs (stats)
     aren't user-facing durable work.
     Never raises — a broken handler must not take the worker process down.
     """

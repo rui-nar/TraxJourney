@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from api.deps import get_current_user
 from api.geo import bust_geo_cache, warm_geo_cache
 from api.project_access import effective_role, resolve_trip, _role_satisfies
-from api.project_shared import _refresh_share_tiles, _refresh_stats_background, _repo, queue_share_tiles_refresh, queue_stats_refresh, warm_meta_cache
+from api.project_shared import _refresh_stats_background, _repo, evict_share_links, queue_stats_refresh, warm_meta_cache
 from api.strava import _strava_client_for_token
 from models.project_db import DBActivity, DBProject, DBProjectItem
 from models.user import StravaToken
@@ -395,9 +395,8 @@ def _enrich_activities_background(
             bump_lock_version(sess, project_id)
             sess.commit()
         bust_geo_cache(project_id)
-        # The share link follows the enriched tracks (#735). Already off the
-        # request path, so no background_tasks to defer to.
-        queue_share_tiles_refresh(None, project_id)
+        # The share link follows the enriched tracks (#735).
+        evict_share_links(project_id)
         # Recompute now (still in the background task) so the user's next geo
         # load is a fast cache HIT rather than a cold recompute.
         warm_geo_cache(project_id)
@@ -530,7 +529,7 @@ def add_activities(
         )
 
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
 
     return {
         "added": added,
@@ -1202,7 +1201,7 @@ async def import_gpx_activity(
 
     bust_geo_cache(project_row_id)
     queue_stats_refresh(background_tasks, project_row_id)
-    queue_share_tiles_refresh(background_tasks, project_row_id)
+    evict_share_links(project_row_id)
 
     return {"activity_id": activity.id, "total": len(project.activities)}
 
@@ -1379,7 +1378,7 @@ async def import_gpx_tracks(
     if imported:
         bust_geo_cache(project_row_id)
         queue_stats_refresh(background_tasks, project_row_id)
-        queue_share_tiles_refresh(background_tasks, project_row_id)
+        evict_share_links(project_row_id)
 
     return {"imported": imported, "skipped": skipped}
 
@@ -1528,9 +1527,8 @@ def _refresh_activity_job(
             _log.exception("could not mark activity=%s failed after a crashed refresh", activity_id)
     finally:
         bust_geo_cache(project_id)
-        # The share link follows the re-fetched track (#735); already off the
-        # request path.
-        queue_share_tiles_refresh(None, project_id)
+        # The share link follows the re-fetched track (#735).
+        evict_share_links(project_id)
         # Warm while still off the request path so reopening the project is a
         # fast cache HIT rather than a cold recompute.
         warm_geo_cache(project_id)
@@ -1861,7 +1859,7 @@ def edit_activity_track(
 
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
     result = _repo.to_dict(project)
     t2 = time.time()
     _log.info(
@@ -1939,7 +1937,7 @@ def reset_activity_track(
 
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
     return _repo.to_dict(project)
 
 
@@ -2038,7 +2036,7 @@ def split_activity(
 
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
     result = _repo.to_dict(project)
     t4 = time.time()
     _log.info(
@@ -2222,7 +2220,7 @@ def edit_activity_track_encrypted(
 
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
     return {"id": activity_id, "lock_version": body.lock_version + 1}
 
 
@@ -2262,7 +2260,7 @@ def split_activity_encrypted(
 
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
     return {"id": activity_id, "tail_id": tail_id, "lock_version": body.lock_version + 1}
 
 
@@ -2308,7 +2306,7 @@ def delete_local_activity(
             sess.commit()
     bust_geo_cache(project_id)
     queue_stats_refresh(background_tasks, project_id)
-    queue_share_tiles_refresh(background_tasks, project_id)
+    evict_share_links(project_id)
 
 
 # ── Activity field update (issue #29 — client-side E2EE migration) ────────────
@@ -2466,7 +2464,7 @@ def update_activity_fields(
         queue_stats_refresh(background_tasks, holder_id)
         # A track encrypted here must leave the trip's share link at once
         # (#735): this evicts the link's cached lookups before the response.
-        queue_share_tiles_refresh(background_tasks, holder_id)
+        evict_share_links(holder_id)
 
     if cas_project_id is not None:
         return {"id": activity_id, "lock_version": expected_version + 1}

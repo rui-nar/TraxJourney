@@ -111,34 +111,6 @@ def _release_per_test_engines():
     release_per_test_engines()
 
 
-@pytest.fixture(autouse=True)
-def _drain_tile_prerender(monkeypatch):
-    """Finish the test's share-tile pre-renders before the next test starts.
-
-    A pre-render job outlives the request that queued it and asks the database
-    whether its link is still live (#735). Left running, it reached the next
-    test's patched in-memory engine — one connection shared by every thread —
-    and its session's rollback erased that test's import mid-request. The
-    queued jobs are dropped, the running ones awaited (no wait when idle), and
-    the renderer's in-memory state emptied. Depends on ``monkeypatch`` so it
-    runs before the test's engine patch is undone.
-    """
-    yield
-    import concurrent.futures
-
-    from src import tile_renderer
-
-    # A running render stops at its next link check, as for a deleted link.
-    monkeypatch.setattr(tile_renderer, "_link_gone", lambda *_a: True)
-    tile_renderer._prerender_pool.shutdown(wait=True, cancel_futures=True)
-    tile_renderer._prerender_pool = concurrent.futures.ThreadPoolExecutor(
-        max_workers=2, thread_name_prefix="tile-prerender")
-    for state in (tile_renderer._feature_cache, tile_renderer._builds,
-                  tile_renderer._build_ticket, tile_renderer._pending_futures,
-                  tile_renderer._token_locks):
-        state.clear()
-
-
 @pytest.fixture
 def metric():
     """Read a Prometheus sample by name + labels, 0.0 if the series is absent.

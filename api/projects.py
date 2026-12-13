@@ -62,7 +62,6 @@ from api.project_shared import (
     details_cache_key,
     gzip_json,
     meta_cache_key,
-    queue_share_tiles_refresh,
     queue_stats_refresh,
 )
 from models.project_db import (
@@ -1262,18 +1261,8 @@ def delete_project(
         # A deleted trip's share link answers 404 at once, not after the
         # share cache expires. Mirrors the rename path above.
         from api.share import invalidate_share_cache
-        from src.tile_renderer import invalidate_tile_cache
         for token in share_tokens:
             invalidate_share_cache(token)
-        # Then its tiles (#735), as a revoke does (_evict_revoked): a failure
-        # is logged and the deletion stands.
-        for token in share_tokens:
-            try:
-                invalidate_tile_cache(token)
-            except Exception as exc:
-                # The type only: an OSError's text carries the tile path, token and all.
-                _log.warning("delete trip: clearing a share link's tiles failed (%s)",
-                             type(exc).__name__)
         # Its photos, now that no row names them.
         _remove_trip_photo_files(project_id, owner_id, memory_ids, journal_ids)
     # Another trip holding the surviving pieces shows them renumbered.
