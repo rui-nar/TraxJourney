@@ -367,35 +367,18 @@ def delete_person(
 
 # ── Avatar ────────────────────────────────────────────────────────────────────
 
-@router.post("/{person_id}/avatar", status_code=status.HTTP_201_CREATED,
-             response_model=IDOut, summary="Upload or replace the avatar photo")
-async def upload_avatar(
-    person_id: int,
-    file: Annotated[UploadFile, File()],
-    current_user: Annotated[dict, Depends(get_current_user)],
-):
-    """Upload a JPEG avatar; a 400×400 thumbnail is generated. Replaces any existing avatar.
 
-    The files live in the trip owner's folder and count against the owner's
-    storage (issue #470). Permission, size and quota are all checked before
-    anything is written, so a refused upload leaves no file and no usage.
-    """
-    user_info_id = int(current_user["sub"])
+def _avatar_owner_dir(person_id: int, user_info_id: int) -> str:
+    """The avatar upload's access and plan checks; the owner whose tree it goes to."""
     with get_session() as sess:
         row = _get_owned_person(sess, person_id, user_info_id, min_role="editor")
         owner_dir = person_owner_dir_id(sess, row)
         ensure_can_add(sess, int(owner_dir))
-    raw = await file.read()
-    if len(raw) > _MAX_AVATAR_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=f"Photo exceeds the {_MAX_AVATAR_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
-        )
-    new_uuid = str(uuid_lib.uuid4())
-    # Decode + LANCZOS resize is CPU-bound: keep it off the event loop. The
-    # quota is checked there, on the bytes that will be stored.
-    await run_in_threadpool(_save_avatar_files, owner_dir, person_id, new_uuid, raw)
+    return owner_dir
 
+
+def _store_avatar(owner_dir: str, person_id: int, user_info_id: int, new_uuid: str) -> None:
+    """Point the person at the saved avatar *new_uuid* and drop the old one."""
     try:
         with get_session() as sess:
             row = _get_owned_person(sess, person_id, user_info_id, min_role="editor")
@@ -424,6 +407,36 @@ async def upload_avatar(
     if stray:
         _log.warning("stray avatar files person_id=%s owner_dir=%s files=%s",
                      person_id, owner_dir, stray)
+
+
+@router.post("/{person_id}/avatar", status_code=status.HTTP_201_CREATED,
+             response_model=IDOut, summary="Upload or replace the avatar photo")
+async def upload_avatar(
+    person_id: int,
+    file: Annotated[UploadFile, File()],
+    current_user: Annotated[dict, Depends(get_current_user)],
+):
+    """Upload a JPEG avatar; a 400×400 thumbnail is generated. Replaces any existing avatar.
+
+    The files live in the trip owner's folder and count against the owner's
+    storage (issue #470). Permission, size and quota are all checked before
+    anything is written, so a refused upload leaves no file and no usage.
+    """
+    user_info_id = int(current_user["sub"])
+    # Every database step goes to the thread pool (#759): on the event loop,
+    # one waiting for SQLite's write lock would stall every other request.
+    owner_dir = await run_in_threadpool(_avatar_owner_dir, person_id, user_info_id)
+    raw = await file.read()
+    if len(raw) > _MAX_AVATAR_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"Photo exceeds the {_MAX_AVATAR_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
+        )
+    new_uuid = str(uuid_lib.uuid4())
+    # Decode + LANCZOS resize is CPU-bound: keep it off the event loop. The
+    # quota is checked there, on the bytes that will be stored.
+    await run_in_threadpool(_save_avatar_files, owner_dir, person_id, new_uuid, raw)
+    await run_in_threadpool(_store_avatar, owner_dir, person_id, user_info_id, new_uuid)
     return {"id": person_id}
 
 

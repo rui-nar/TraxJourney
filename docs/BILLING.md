@@ -475,8 +475,6 @@ Also known:
   background, so a slow or failing write slows or fails the post itself — not
   other requests. (When the write of a `left_out` record fails, it is logged
   and the 402 still goes out.)
-- The two photo upload routes (memories and journal) still read the database
-  on the event loop before they hand the file to the thread pool.
 
 ## Stripe setup
 
