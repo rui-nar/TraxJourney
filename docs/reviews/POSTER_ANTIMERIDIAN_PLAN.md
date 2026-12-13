@@ -30,7 +30,7 @@ Envelope question, answered by the orchestrator under the owner's silent delegat
 - Scores: plausible · degraded-ux · silent · cheap · S · shared · verified (triager corrected from inferred)
 - Decision: Guard — D9
 - Reason: A sheet piece ending at east = 180.0 at zoom ≥ 15 gives x_max = 2**z without the clamp.
-- Outcome: guard added (the x_max clamp is kept for east ≤ 180; a WARNING fires if a box inside the world yields x_max ≥ 2**z; Decision 3 corrected)
+- Outcome: guard added (the x_max clamp is kept for east ≤ 180; a WARNING fires if a box inside the world yields x_max ≥ 2**z; Decision 3 corrected). Round 2 (R2-2) showed the WARNING can only fire on the benign east = 180.0 case, so the clamp is the real protection and the WARNING is no signal.
 
 ### R1-6 — normalise_bounds has no rule for non-finite or huge longitudes
 - Scores: plausible (triager corrected from theoretical: E2 hostile client) · degraded-ux · logged · cheap · S · local · inferred
@@ -39,3 +39,20 @@ Envelope question, answered by the orchestrator under the owner's silent delegat
 - Revisit when: a 500 or a poster job failure shows non-finite or huge bounds in the logs, or poster bounds become reachable from an unauthenticated route.
 
 All decisions approved by the orchestrator under the owner's silent delegation, strictly by REVIEW.md.
+
+## Round 2 — 2026-12-14, reviewed at b73c90f3 (fixes only; Fable reviewer, Opus triager)
+
+R1-1 to R1-4 are resolved.
+
+### R2-1 — U2's "Escalate if" still names "the new test", contradicting the corrected Scope
+- Scores: concrete · maintainability · user-visible · cheap · S · local · verified
+- Decision: Fix now — D7
+- Outcome: fixed (the Escalate bullet lists the four files in Scope)
+
+### R2-2 — The R1-5 WARNING can only fire on the case the plan already calls benign
+- Scores: plausible · cosmetic · logged · cheap · S · local · verified (triager corrected from inferred)
+- Decision: Defer — D10
+- Reason: The only in-world box that trips it is a video sheet piece ending at east = 180.0 at zoom ≥ 15, which the kept clamp already answers correctly. The result is log noise.
+- Revisit when: the WARNING appears in production logs, WARNING lines feed an alert, or the clamp condition changes so that a box inside the world could get past it.
+
+Approved by the orchestrator under the owner's silent delegation, strictly by REVIEW.md.

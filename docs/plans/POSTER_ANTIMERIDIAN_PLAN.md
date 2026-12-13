@@ -170,7 +170,7 @@ None. The trip map's fit (Decision 6) is a follow-up issue, filed when this plan
 - **Latitude:** local design for where the function lives and how the callers adapt.
 - **Escalate if:**
   - flutter_map 8.4's `MapCamera` gives no unclipped centre or size;
-  - a file other than `map_panel.dart`, `app_screen.dart` or the new test is needed.
+  - a file outside Scope is needed (X3): anything but `map_panel.dart`, `app_screen.dart`, `poster_frame_bounds_test.dart` and `poster_frame_picker_overlay_test.dart`.
 - **Depends on:** U1. Both ship in one PR. An older server is outside the envelope (see Review envelope).
 
 ## Definition of done
