@@ -74,4 +74,36 @@ No findings.
 - Decision: Fix now — D7
 - Reason: Confirmed live-tense mention. The fix is one comment, and the plan's Conventions already require it. No ledger entry matches.
 - Approved by: orchestrator under the owner's silent delegation (2026-12-13), strictly by REVIEW.md.
-- Outcome: pending
+- Outcome: fixed (cb984c86, fix unit F1, Sonnet, verified first time)
+
+## Integrated review, round 2 — 2026-12-13, reviewed at cb984c86 (fixes only, against 1548c84c; Fable reviewer, Opus triager)
+
+I1-1 is resolved. One sibling was found outside the fix's diff.
+
+### I2-1 — A test docstring still names "share tiles" as a live default-queue job
+
+- Location: tests/test_job_queue.py:151
+- Trigger: A maintainer reads test_every_queue_wraps_its_job_with_the_refresh to learn what runs on the default queue -> the docstring says "poster and default (share tiles, stats) jobs" -> they look for a job that no longer exists.
+- Scores: concrete · maintainability (triager corrected from cosmetic: only a maintainer reads it) · user-visible · cheap · S · local · verified
+- Decision: Defer — D8
+- Reason: Maintainability in a file this branch does not touch. Under §5 it does not widen the change, and §6 limits round 2 to the fixes.
+- Revisit when: the next change that edits tests/test_job_queue.py or the default queue's job list fixes the docstring in the same commit.
+- Approved by: orchestrator under the owner's silent delegation, strictly by REVIEW.md.
+
+Round 2 produced no Fix now, so the review stops (§6).
+
+## Delivery
+
+- **Units:**
+  - U1 (server) on Opus, route S4. Verified first time. Its verifier was blocked once by a Docker outage and resumed. Unit review: Fable, no findings.
+  - U2 (Flutter) on Sonnet. Verified first time.
+  - U3 (dependencies and docs) on Sonnet. Its Scope was widened by an X3 ruling during U1: U1's acceptance grep hit stale tile comments in src/ outside U1's Scope, so those comments moved to U3.
+  - Fix unit F1 (I1-1) on Sonnet. Verified first time.
+- **Escalations:** one X3, the U1 acceptance grep. It was resolved by excluding tests/test_share_tiles_retired.py from the grep and moving the comments to U3.
+- **Checks:**
+  - U1: full pytest locally, 9590 passed and 41 skipped.
+  - U2: flutter analyze clean; flutter test 3465 passed.
+  - U3: uv lock --check passes; the mercantile and removed-name greps are clean; the src diff is comment-only.
+- **Deviation:** U3's local full pytest could not run. The host was out of memory: another session's parallel pytest runs had exhausted the commit charge, and Docker crashed three times. The full suite therefore ran on PR #772's CI against the integrated branch.
+- **Integrated review:** two rounds. I1-1 fixed; I2-1 deferred.
+- **Plan-review deferral:** R1-3 remains deferred.
