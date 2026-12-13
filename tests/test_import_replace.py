@@ -34,7 +34,6 @@ import api.people as people_mod
 import api.project_shared as project_shared_mod
 import models.db as db_module
 import src.admin.storage as storage_mod
-import src.tile_renderer as tile_renderer
 from api.deps import get_current_user
 from models.billing import UserUsage
 from models.project_db import (
@@ -80,10 +79,6 @@ def env(monkeypatch, tmp_path):
         poolclass=StaticPool,
     )
     monkeypatch.setattr(db_module, "engine", engine)
-    # No share-tile pre-render: it reads the database from a pool thread while
-    # the test goes on (#735), and on this one shared connection its session's
-    # rollback split a request's transaction. Tiles are not under test here.
-    monkeypatch.setattr(tile_renderer, "_submit", lambda *a, **k: None)
     for mod in (project_shared_mod, storage_mod, journal_mod, memories_mod, people_mod):
         monkeypatch.setattr(mod, "_DATA_DIR", str(tmp_path))
     for var in ("BILLING_ENABLED", "BILLING_ENFORCE_QUOTAS", "STRIPE_SECRET_KEY",

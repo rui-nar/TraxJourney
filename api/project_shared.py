@@ -1,18 +1,16 @@
 """Shared infra for the api.projects.* route modules — no routes of its own.
 
 Holds the single ``ProjectRepo`` instance, the data directory, the
-background-task helpers (stats refresh, share-tile refresh) that are reused
-across the Core/Activities/Item-ordering/Segments route modules, and the
+background-task helpers (stats refresh) and the share-link eviction that are
+reused across the Core/Activities/Item-ordering/Segments route modules, and the
 ``/meta`` payload cache shared by the endpoint and its warmers.
 """
 from __future__ import annotations
 
 import gzip as gzip_lib
 import json
-import logging
 import os
 import threading
-import time
 from typing import Any, Callable, Dict
 
 from models.db import get_session
@@ -21,12 +19,7 @@ from api.project_access import effective_role
 from models.project_db import DBProject
 from src.project.project_repo import ProjectRepo
 
-_log = logging.getLogger(__name__)
-
 _repo = ProjectRepo()
-
-# A share-tile refresh slower than this logs a warning (guard for U2R1-1).
-_SLOW_SHARE_REFRESH_SECONDS = 5.0
 
 _DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
@@ -169,13 +162,13 @@ def warm_meta_cache(project_id: int) -> None:
 
 
 # ── Coalesced background refreshes (issues #45, #132) ──────────────────────────
-# Every mutation queues background work (stats recompute, share-tile re-render)
-# that reads the project and then writes a derived artefact. Running a burst of
-# those concurrently is wrong twice over: on SQLite the stats writers serialise
+# Every mutation queues background work (the stats recompute) that reads the
+# project and then writes a derived artefact. Running a burst of those
+# concurrently is wrong twice over: on SQLite the stats writers serialise
 # behind each other and behind the next save's own commit via busy_timeout (30 s),
 # so a save could wait the full window and fail with "database is locked" (#45);
-# and for tiles, the task that *writes last* need not be the one that *read last*,
-# so a burst could leave tiles rendered from an older state (#132).
+# and the task that *writes last* need not be the one that *read last*, so a
+# burst could leave the artefact computed from an older state (#132).
 #
 # Since only the latest project state matters, we coalesce per key: at most one
 # worker runs at a time, and requests arriving while one is in flight set a rerun
@@ -207,75 +200,6 @@ def _run_coalesced(key: tuple, work: Callable[[], None]) -> None:
     finally:
         with _coalesce_lock:
             _coalesce_state[key]["running"] = False
-
-
-def _refresh_share_tiles(project_id: int) -> None:
-    """Re-render raster tiles for any active share token(s) after a project mutation.
-
-    Coalesced per project so a burst of mutations collapses into one render that
-    always reflects the final state (and skips the redundant intermediate ones).
-
-    By the trip's row id (#681, D7): a render queued before a rename still
-    finds the trip after it.
-    """
-    started = time.monotonic()
-    try:
-        _run_coalesced(("tiles", project_id),
-                       lambda: _refresh_share_tiles_once(project_id))
-    finally:
-        # Guard for U2R1-1: with no broker this runs inline in the job, ahead of
-        # the cache warm calls. The trip id only, never a share token.
-        elapsed = time.monotonic() - started
-        if elapsed > _SLOW_SHARE_REFRESH_SECONDS:
-            _log.warning("share tile refresh for project %s took %.1f s",
-                         project_id, elapsed)
-
-
-def _in_worker() -> bool:
-    """Whether this process is a job worker: ``TRAXJOURNEY_ROLE=worker``, set
-    by the worker image and by :func:`src.jobs.worker.main` at start (the
-    variable ``api.router`` reads). Read at call time."""
-    return os.environ.get("TRAXJOURNEY_ROLE", "api").strip().lower() == "worker"
-
-
-def _refresh_share_tiles_once(project_id: int) -> None:
-    """One share-tile render pass — see :func:`_refresh_share_tiles`.
-
-    In a worker it only evicts this process's share lookups: no features, no
-    pre-render, nothing written under the tile folder. The work-horse exits
-    as soon as the job returns and can kill a pre-render between a tile write
-    and its liveness check, leaving a deleted link's tiles on disk (#735,
-    I2-1). The API draws the tiles on demand, and the first one it draws
-    retires the old generation's folder.
-    """
-    from api.geo import project_cache_stamp
-    from api.share import _build_features, _link_alive, invalidate_share_cache
-    from src.tile_renderer import refresh_tile_cache
-
-    with get_session() as sess:
-        row = sess.get(DBProject, project_id)
-        if row is None:
-            return
-        tokens = [t for t in (row.share_token, row.share_token_no_memories) if t]
-    if not tokens:
-        return
-
-    for token in tokens:
-        invalidate_share_cache(token)
-    if _in_worker():
-        return
-
-    stamp = project_cache_stamp(project_id)  # before the read, so a bust wins
-    with get_session() as sess:
-        project = _repo.get_project_by_id(sess, project_id)
-    if project is None:
-        return
-    features = _build_features(project)
-
-    # The renderer asks the DB again after it writes: a deletion or a revoke
-    # that lands from here on removes the write (#735, I1-2).
-    for token in tokens:
-        refresh_tile_cache(token, stamp, lambda f=features: f, alive=_link_alive)
 
 
 def _refresh_stats_background(project_id: int) -> None:
@@ -311,16 +235,16 @@ def queue_stats_refresh(background_tasks, project_id: int) -> None:
             background_tasks=background_tasks)
 
 
-def queue_share_tiles_refresh(background_tasks, project_id: int) -> None:
-    """Re-render a shared project's map tiles off the request path (issue #173).
+def evict_share_links(project_id: int) -> None:
+    """Evict the share lookups this process holds for the trip's links.
 
-    The share lookups cached in *this* process are evicted first, before the
-    refresh is queued (#712, Decision 7a): with a broker the refresh runs in a
-    worker whose own eviction never reaches this process, and the link's page,
-    map and preview would show the old trip for up to 60 s.
+    Called after a mutation, so the link's page, map and preview stop showing
+    the old trip at once rather than after the 60 s lookup cache expires (#712,
+    Decision 7a). The link's geometry needs nothing more: its full ``/geo`` is
+    served from the trip's geo cache entry, which ``bust_geo_cache`` drops in
+    every process.
     """
     from api.share import invalidate_share_cache
-    from src.jobs.queue import QUEUE_DEFAULT, enqueue
 
     with get_session() as sess:
         row = sess.get(DBProject, project_id)
@@ -328,5 +252,3 @@ def queue_share_tiles_refresh(background_tasks, project_id: int) -> None:
                   if row is not None else [])
     for token in tokens:
         invalidate_share_cache(token)
-    enqueue(QUEUE_DEFAULT, _refresh_share_tiles, project_id,
-            background_tasks=background_tasks)

@@ -106,8 +106,8 @@ def env(monkeypatch):
                         lambda project_id: calls.append(("geo", project_id)))
     monkeypatch.setattr(activities_mod, "queue_stats_refresh",
                         lambda bt, project_id: calls.append(("stats", project_id)))
-    monkeypatch.setattr(activities_mod, "queue_share_tiles_refresh",
-                        lambda bt, project_id: calls.append(("tiles", project_id)))
+    monkeypatch.setattr(activities_mod, "evict_share_links",
+                        lambda project_id: calls.append(("evict", project_id)))
 
     app = FastAPI()
     app.dependency_overrides[get_current_user] = lambda: {"sub": str(uid)}
@@ -186,7 +186,7 @@ def test_split_creates_the_tail_after_the_head_with_the_sent_values(env):
     assert h["split_base_name"] is None
 
     trip = env["pid"]
-    assert sorted(env["calls"]) == [("geo", trip), ("stats", trip), ("tiles", trip)]
+    assert sorted(env["calls"]) == [("evict", trip), ("geo", trip), ("stats", trip)]
 
 
 def test_the_head_snapshots_its_pre_split_track_and_the_tail_its_own_values(env):

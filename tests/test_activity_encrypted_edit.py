@@ -4,7 +4,7 @@ The track of an encrypted activity is edited on the device. The route stores
 the geometry envelopes and figures the device sends, exactly, with the same
 bookkeeping as ``PUT …/track``: the first edit snapshots the previous track
 and figures, the trip's lock version advances (compare-and-swap, required),
-and the stats, share tiles and geo cache are refreshed.
+and the stats and geo cache are refreshed and the share links' lookups evicted.
 
 Only well-formed envelopes are taken — the strict shape of
 ``EncryptedField.isWellFormed``, standard base64 with padding (R5-2) — and
@@ -111,8 +111,8 @@ def env(monkeypatch):
                         lambda project_id: calls.append(("geo", project_id)))
     monkeypatch.setattr(activities_mod, "queue_stats_refresh",
                         lambda bt, project_id: calls.append(("stats", project_id)))
-    monkeypatch.setattr(activities_mod, "queue_share_tiles_refresh",
-                        lambda bt, project_id: calls.append(("tiles", project_id)))
+    monkeypatch.setattr(activities_mod, "evict_share_links",
+                        lambda project_id: calls.append(("evict", project_id)))
 
     caller = {"id": ids["owner"]}
     app = FastAPI()
@@ -162,7 +162,7 @@ def test_edit_stores_exactly_what_was_sent_and_snapshots_the_previous_track(env)
         assert row[f"original_{field}"] == _STORED[field], field
     assert _lock(env["engine"]) == 8
     trip = env["pid"]
-    assert sorted(env["calls"]) == [("geo", trip), ("stats", trip), ("tiles", trip)]
+    assert sorted(env["calls"]) == [("evict", trip), ("geo", trip), ("stats", trip)]
 
 
 def test_a_second_edit_keeps_the_first_snapshot(env):
