@@ -1198,11 +1198,6 @@ class MapPanel extends StatefulWidget {
   /// When set and non-null, a VectorTileLayer replaces the raster TileLayer.
   final String? basemapStyleUri;
 
-  /// When set, a raster TileLayer is added for the track base layer and
-  /// the PolylineLayer is filtered to the selected item only (for highlights).
-  /// Template variables `{z}`, `{x}`, `{y}` are filled in by flutter_map.
-  final String? trackTileUrlTemplate;
-
   /// When true, changing the selection zooms the map to the selected
   /// activity/segment instead of leaving the viewport as-is (view-mode
   /// "auto-zoom to selection", issue #34).
@@ -1260,7 +1255,6 @@ class MapPanel extends StatefulWidget {
     this.basemapSubdomains = const [],
     this.labelsUrl,
     this.basemapStyleUri,
-    this.trackTileUrlTemplate,
     this.autoZoom = false,
     this.initialLat,
     this.initialLng,
@@ -1690,7 +1684,6 @@ class _MapPanelState extends State<MapPanel>
     final geoOrStyleChanged = specKey != _specKey;
     if (geoOrStyleChanged || selectionWritten || refitSelection) {
       _specKey = specKey;
-      final tilesActive = widget.trackTileUrlTemplate != null;
       // Multi-select takes priority over single-day selection, mirroring
       // ManageMapPanel's day-highlighting (issue #199 view-mode carousel).
       final effectiveDays = selDays.isNotEmpty
@@ -1738,7 +1731,7 @@ class _MapPanelState extends State<MapPanel>
       }
       perfSpans.blocking('style_markers', () {
       _cachedPolylines = _stylePolylines(_polylineSpecs, selActId, selSegId, trackWidth,
-          selectedOnly: tilesActive, dayActIds: dayActIds, daySegIds: daySegIds);
+          dayActIds: dayActIds, daySegIds: daySegIds);
       final hasSelection = selActId != null || selSegId != null ||
           effectiveDays.isNotEmpty || selMemId != null || selJournalId != null;
       _cachedActivityMarkers = _styleActivityMarkers(
@@ -1922,12 +1915,6 @@ class _MapPanelState extends State<MapPanel>
                   minZoom: 10,
                 ),
             ],
-            if (widget.trackTileUrlTemplate != null)
-              TileLayer(
-                urlTemplate: widget.trackTileUrlTemplate!,
-                userAgentPackageName: kAppPackageId,
-                maxNativeZoom: 15,
-              ),
             if (polylines.isNotEmpty)
               // Timed for the same reason as the marker layers: flutter_map
               // re-walks every point of every polyline overlapping the
@@ -2241,7 +2228,6 @@ List<Polyline> _stylePolylines(
   dynamic selectedActivityId,
   dynamic selectedSegmentId,
   double trackWidth, {
-  bool selectedOnly = false,
   Set<String>? dayActIds,
   Set<String>? daySegIds,
 }) {
@@ -2263,9 +2249,6 @@ List<Polyline> _stylePolylines(
       isHighlighted = selectedActivityId != null &&
           spec.featureId == selectedActivityId.toString();
     }
-
-    // When tile layer handles the base rendering, only draw the selected item.
-    if (selectedOnly && !isHighlighted) continue;
 
     final Color color;
     final double strokeWidth;
