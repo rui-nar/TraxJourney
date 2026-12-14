@@ -419,13 +419,40 @@ def _fetch_md5(get: Callable, url: str) -> str:
     return response.text.split()[0].lower()
 
 
-def _stream_to_file(get: Callable, url: str, dest: Path) -> tuple[str, str]:
-    """Write *url* to *dest*, returning the md5 of what was written and the URL
-    that actually served it, after redirects."""
+def _md5_of(path: Path):
     digest = hashlib.md5()
-    with get(url, stream=True, timeout=60) as response:
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest
+
+
+def _stream_to_file(
+    get: Callable, url: str, dest: Path, seen: dict, resume_from: int = 0,
+) -> tuple[str, str]:
+    """Write *url* to *dest*, returning the md5 of the whole file and the URL
+    that actually served it, after redirects.
+
+    With *resume_from*, ask for the rest of the file only (an HTTP Range
+    request) and append to the *resume_from* bytes already in *dest*. A server
+    that ignores the range answers 200 with the whole file, which then
+    replaces the partial one. *seen* records the serving URL as soon as the
+    response opens, so a connection that breaks mid-body still says where to
+    resume from.
+    """
+    headers = {"Range": f"bytes={resume_from}-"} if resume_from else None
+    with get(url, stream=True, timeout=60, headers=headers) as response:
+        if resume_from and response.status_code == 416:
+            # The range no longer fits the file: it was replaced or shrank.
+            dest.unlink()
+            seen.clear()
         response.raise_for_status()
-        with dest.open("wb") as handle:
+        seen["url"] = response.url
+        if resume_from and response.status_code == 206:
+            digest, mode = _md5_of(dest), "ab"
+        else:
+            digest, mode = hashlib.md5(), "wb"
+        with dest.open(mode) as handle:
             for chunk in response.iter_content(chunk_size=1 << 20):
                 digest.update(chunk)
                 handle.write(chunk)
@@ -463,17 +490,33 @@ def download(
     an hour, six at a time, so a transient failure is expected rather than
     exceptional: retry with a doubling backoff (``download_backoff``), and only
     give up after that.
+
+    A retry after a broken connection resumes where the bytes stopped, from
+    the host that was sending them, instead of starting over (#782). Run
+    49347797219 spent two hours on France's first gigabyte, lost it to
+    ``IncompleteRead`` and took 3 h 40 min more to fetch all 5.1 GB again: a
+    5 h 42 min build that a resume would have cut by two hours. A resumed file
+    is still checked whole against the md5, and one that fails the check (the
+    ``-latest`` file may have been replaced between attempts) is discarded so
+    the next attempt starts from zero.
     """
     if get is None:
         import requests  # noqa: PLC0415 — CI-only, see the note beside the imports
 
         get = requests.get
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        dest.unlink()  # never resume a file this call did not start
+    seen: dict = {}
     for attempt in range(1, attempts + 1):
+        resume_from = dest.stat().st_size if dest.exists() and seen else 0
+        source = seen.get("url", url) if resume_from else url
         try:
-            digest, served_by = _stream_to_file(get, url, dest)
+            digest, served_by = _stream_to_file(get, source, dest, seen, resume_from)
             expected = _fetch_md5(get, f"{served_by}.md5")
             if digest != expected:
+                dest.unlink()
+                seen.clear()
                 raise RuntimeError(
                     f"{url}: md5 mismatch — got {digest}, "
                     f"{served_by}.md5 says {expected}"
@@ -482,7 +525,9 @@ def download(
         except Exception as exc:  # noqa: BLE001 — every failure here is retryable
             if attempt == attempts:
                 raise
-            print(f"[{url}] attempt {attempt}/{attempts} failed: {exc}", flush=True)
+            kept = dest.stat().st_size if dest.exists() and seen else 0
+            note = f"; resuming from {kept >> 20} MiB" if kept else ""
+            print(f"[{url}] attempt {attempt}/{attempts} failed: {exc}{note}", flush=True)
             sleep(download_backoff(attempt))
 
 

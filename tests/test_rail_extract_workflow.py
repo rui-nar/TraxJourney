@@ -1125,3 +1125,16 @@ def test_only_the_published_layers_reach_the_manifest_and_the_release(
     uploaded = set(upload[0].split()[3:]) - {"--clobber"}
     assert uploaded == {f"dist/rail/denmark-{layer}.osm.pbf" for layer in published} \
         | {"dist/rail/manifest.json"}
+
+
+def test_a_cancelled_scheduled_build_is_reported(jobs):
+    """Publish skips a cancelled build and the retry workflow re-runs only
+    failures, so a scheduled run cut by GitHub's six-hour job limit would
+    otherwise end with no release and no report (#782 review, R1-2)."""
+    steps = jobs["notify"]["steps"]
+    step = next(s for s in steps if "cancelled" in s.get("name", ""))
+    condition = step["if"]
+    assert "needs.build.result == 'cancelled'" in condition
+    assert "github.event_name == 'schedule'" in condition
+    assert "needs.build.result != 'cancelled'" in jobs["publish"]["if"]
+    assert "rail-data" in step["run"]

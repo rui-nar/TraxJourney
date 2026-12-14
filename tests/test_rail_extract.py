@@ -1648,6 +1648,10 @@ class _Response:
         # in the requested URL when a test does not stage a redirect.
         self.url = url
 
+    @property
+    def status_code(self):
+        return self.status
+
     def raise_for_status(self):
         if self.status >= 400:
             raise RuntimeError(f"HTTP {self.status}")
@@ -1795,3 +1799,122 @@ def test_the_download_gives_up_eventually(tmp_path):
         rail.download(url, tmp_path / "denmark.osm.pbf", get=get,
                       attempts=3, sleep=lambda s: None)
     assert calls.count(url) == 3
+
+
+# ---------------------------------------------------------------------------
+# Resuming a broken download (#782)
+# ---------------------------------------------------------------------------
+
+class _Broken(_Response):
+    """Sends *sent* bytes, then the connection breaks, as requests reports it."""
+
+    def __init__(self, sent: bytes, url: str | None = None):
+        super().__init__(body=sent, url=url)
+
+    def iter_content(self, chunk_size=None):
+        yield self.body
+        raise ConnectionError("Connection broken: IncompleteRead")
+
+
+def _ranged_transport(pairs):
+    """Like _transport, also recording the Range header each call asked for."""
+    calls = []
+
+    def get(url, headers=None, **kwargs):
+        calls.append((url, (headers or {}).get("Range")))
+        queue = pairs.get(url, [_Response(status=404)])
+        response = queue.pop(0) if len(queue) > 1 else queue[0]
+        response.url = response.url or url
+        return response
+    return get, calls
+
+
+BIG = bytes(range(256)) * 40
+
+
+def test_a_broken_download_resumes_where_it_stopped(tmp_path):
+    """Run 49347797219 lost France's first gigabyte, two hours of it, to a
+    broken connection and fetched all 5.1 GB again (#782). The retry asks the
+    host that was sending for the rest only, and the whole file still has to
+    match the md5."""
+    import hashlib
+    url = "https://download.geofabrik.de/europe/france-latest.osm.pbf"
+    mirror = "https://mirror.example/france-latest.osm.pbf"
+    get, calls = _ranged_transport({
+        url: [_Broken(BIG[:4000], url=mirror)],
+        mirror: [_Response(body=BIG[4000:], status=206)],
+        f"{mirror}.md5": [_Response(text=f"{hashlib.md5(BIG).hexdigest()}  f")],
+    })
+
+    dest = rail.download(url, tmp_path / "france.osm.pbf", get=get,
+                         sleep=lambda s: None)
+
+    assert dest.read_bytes() == BIG
+    assert (mirror, "bytes=4000-") in calls
+    assert [c for c in calls if c[0] == url] == [(url, None)]
+
+
+def test_a_server_that_ignores_the_range_replaces_the_partial(tmp_path):
+    import hashlib
+    url = "https://download.geofabrik.de/europe/france-latest.osm.pbf"
+    get, calls = _ranged_transport({
+        url: [_Broken(BIG[:4000]), _Response(body=BIG, status=200)],
+        f"{url}.md5": [_Response(text=f"{hashlib.md5(BIG).hexdigest()}  f")],
+    })
+
+    dest = rail.download(url, tmp_path / "france.osm.pbf", get=get,
+                         sleep=lambda s: None)
+
+    assert dest.read_bytes() == BIG
+    assert calls[1] == (url, "bytes=4000-")
+
+
+def test_a_resumed_file_that_fails_the_md5_starts_over(tmp_path):
+    """The ``-latest`` file can be replaced between attempts; two halves of
+    different files must never pass, and must not be resumed again."""
+    import hashlib
+    url = "https://download.geofabrik.de/europe/france-latest.osm.pbf"
+    other = bytes(reversed(BIG))
+    get, calls = _ranged_transport({
+        url: [_Broken(BIG[:4000]), _Response(body=other[4000:], status=206),
+              _Response(body=other, status=200)],
+        f"{url}.md5": [_Response(text=f"{hashlib.md5(other).hexdigest()}  f")],
+    })
+
+    dest = rail.download(url, tmp_path / "france.osm.pbf", get=get,
+                         sleep=lambda s: None)
+
+    assert dest.read_bytes() == other
+    assert [r for u, r in calls if u == url] == [None, "bytes=4000-", None]
+
+
+def test_a_refused_range_starts_over(tmp_path):
+    import hashlib
+    url = "https://download.geofabrik.de/europe/france-latest.osm.pbf"
+    get, calls = _ranged_transport({
+        url: [_Broken(BIG[:4000]), _Response(status=416),
+              _Response(body=BIG, status=200)],
+        f"{url}.md5": [_Response(text=f"{hashlib.md5(BIG).hexdigest()}  f")],
+    })
+
+    dest = rail.download(url, tmp_path / "france.osm.pbf", get=get,
+                         sleep=lambda s: None)
+
+    assert dest.read_bytes() == BIG
+    assert [r for u, r in calls if u == url] == [None, "bytes=4000-", None]
+
+
+def test_a_file_left_by_an_earlier_run_is_never_resumed(tmp_path):
+    import hashlib
+    url = "https://download.geofabrik.de/europe/france-latest.osm.pbf"
+    dest = tmp_path / "france.osm.pbf"
+    dest.write_bytes(b"stale bytes from another run")
+    get, calls = _ranged_transport({
+        url: [_Response(body=BIG)],
+        f"{url}.md5": [_Response(text=f"{hashlib.md5(BIG).hexdigest()}  f")],
+    })
+
+    rail.download(url, dest, get=get, sleep=lambda s: None)
+
+    assert dest.read_bytes() == BIG
+    assert calls[0] == (url, None)
