@@ -329,21 +329,40 @@ def recorded(monkeypatch):
     return calls
 
 
+def _listing_rows(env, memory_photos=(), journal_photos=()) -> tuple[int, int]:
+    """A committed memory and journal entry listing those photos, as an
+    import leaves them before placing (#762: only listed photos are placed)."""
+    with Session(env["engine"]) as sess:
+        trip = DBProject(user_info_id=env["owner"], name="Placed")
+        sess.add(trip)
+        sess.commit()
+        mem = DBMemory(project_id=trip.id, date="2024-06-01",
+                       photos_json=json.dumps(list(memory_photos)))
+        jnl = DBJournalEntry(project_id=trip.id, date="2024-06-01",
+                             photos_json=json.dumps(list(journal_photos)))
+        sess.add(mem)
+        sess.add(jnl)
+        sess.commit()
+        return mem.id, jnl.id
+
+
 def test_place_photos_moves_the_files_under_the_new_row_and_counts_them_once(env, recorded):
     staged = _stage(env, A, B)
-    placements = [Placement("memories", 42, A, staged[A]),
-                  Placement("journal", 43, B, staged[B])]
+    mid, jid = _listing_rows(env, memory_photos=[A], journal_photos=[B])
+    placements = [Placement("memories", mid, A, staged[A]),
+                  Placement("journal", jid, B, staged[B])]
 
     failed = place_photos(env["data"], env["owner"], placements)
 
     assert failed == []
-    placed = [_folder(env, "memories", 42) / f"{A}.jpg",
-              _folder(env, "memories", 42) / f"{A}_thumb.jpg",
-              _folder(env, "journal", 43) / f"{B}.jpg",
-              _folder(env, "journal", 43) / f"{B}_thumb.jpg"]
+    placed = [_folder(env, "memories", mid) / f"{A}.jpg",
+              _folder(env, "memories", mid) / f"{A}_thumb.jpg",
+              _folder(env, "journal", jid) / f"{B}.jpg",
+              _folder(env, "journal", jid) / f"{B}_thumb.jpg"]
     assert [p.read_bytes()[:1] for p in placed] == [b"f", b"t", b"f", b"t"]
     assert not any(s.full.exists() or s.thumb.exists() for s in staged.values())
-    assert recorded == [(env["owner"], tuple(placed))]
+    # One count per row, each under that row's photo lock (#762): every file once.
+    assert recorded == [(env["owner"], tuple(placed[:2])), (env["owner"], tuple(placed[2:]))]
 
 
 def test_place_photos_returns_a_failed_rename_instead_of_raising(env, recorded, monkeypatch, caplog):
@@ -355,18 +374,20 @@ def test_place_photos_returns_a_failed_rename_instead_of_raising(env, recorded, 
             raise OSError("disk error")
         real(src, dst)
 
+    mid, _jid = _listing_rows(env, memory_photos=[A, B])
     monkeypatch.setattr(os, "replace", failing)
     with caplog.at_level(logging.ERROR, logger=placement_mod.__name__):
         failed = place_photos(env["data"], env["owner"], [
-            Placement("memories", 42, A, staged[A]), Placement("memories", 42, B, staged[B])])
+            Placement("memories", mid, A, staged[A]), Placement("memories", mid, B, staged[B])])
 
-    assert failed == [("memories", 42, A)]
-    assert not (_folder(env, "memories", 42) / f"{A}.jpg").exists()
-    assert (_folder(env, "memories", 42) / f"{B}.jpg").exists()
-    assert recorded == [(env["owner"], (_folder(env, "memories", 42) / f"{B}.jpg",
-                                        _folder(env, "memories", 42) / f"{B}_thumb.jpg"))]
+    assert failed == [("memories", mid, A)]
+    assert not (_folder(env, "memories", mid) / f"{A}.jpg").exists()
+    assert (_folder(env, "memories", mid) / f"{B}.jpg").exists()
+    assert recorded == [(env["owner"], (_folder(env, "memories", mid) / f"{B}.jpg",
+                                        _folder(env, "memories", mid) / f"{B}_thumb.jpg"))]
     (rec,) = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert "memories" in rec.getMessage() and "42" in rec.getMessage() and A in rec.getMessage()
+    assert ("memories" in rec.getMessage() and str(mid) in rec.getMessage()
+            and A in rec.getMessage())
 
 
 def test_a_thumbnail_rename_failing_after_its_full_file_moved_is_logged(
@@ -381,18 +402,19 @@ def test_a_thumbnail_rename_failing_after_its_full_file_moved_is_logged(
             raise OSError("disk error")
         real(src, dst)
 
+    _mid, jid = _listing_rows(env, journal_photos=[A])
     monkeypatch.setattr(os, "replace", failing)
     with caplog.at_level(logging.ERROR, logger=placement_mod.__name__):
         failed = place_photos(env["data"], env["owner"], [
-            Placement("journal", 43, A, staged[A])])
+            Placement("journal", jid, A, staged[A])])
 
-    full = _folder(env, "journal", 43) / f"{A}.jpg"
-    assert failed == [("journal", 43, A)]
+    full = _folder(env, "journal", jid) / f"{A}.jpg"
+    assert failed == [("journal", jid, A)]
     assert full.exists()
     assert recorded == [(env["owner"], (full,))]
     (rec,) = [r for r in caplog.records if r.levelno == logging.ERROR]
     message = rec.getMessage()
-    for part in ("journal", "43", A, "thumbnail", "full file", str(full), "300 bytes"):
+    for part in ("journal", str(jid), A, "thumbnail", "full file", str(full), "300 bytes"):
         assert part in message, part
 
 

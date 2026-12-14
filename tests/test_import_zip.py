@@ -44,6 +44,8 @@ from models.billing import UserUsage
 from models.project_db import DBJournalEntry, DBMemory, DBProject
 from models.user import UserInfo
 from src.project.project_io import ProjectIO
+from src.project.repo_transfer import Placement
+from src.project.staged_photos import StagedPhoto
 
 _MB = 1024 * 1024
 
@@ -534,6 +536,97 @@ def test_a_new_trip_deleted_after_its_commit_answers_without_failing(env, monkey
     assert r.json() == {"trip_id": deleted["trip_id"], "name": "Alps", "outcome": "created"}
     assert busts == [(deleted["pk"],)]
     assert _staging_dirs(data) == []
+
+
+def test_a_trip_deleted_before_its_photos_are_placed_keeps_none_of_them(env, monkeypatch):
+    """#762: the owner deletes the trip between a Replace import's commit and
+    its photo placement. The deletion removes the rows' folders under their
+    photo locks; the placement, which comes after, must find the rows gone
+    and place nothing, rather than leave files no row names, counted against
+    the owner and out of reach of every route."""
+    import api.projects as projects_mod
+
+    client, engine, ids, act_as, data = env
+    archive, *_ = _source(client, act_as)
+    act_as("other")
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        assert _import_traxj(client, "Alps", zf.read(f"Alps{ProjectIO.EXTENSION}")).status_code == 201
+    trip_id = _trip_id(engine, ids["other"], "Alps")
+    before = _usage(engine, ids["other"])
+
+    _after_commit(monkeypatch, "replace_project", lambda: projects_mod.delete_project(
+        trip_id, current_user={"sub": str(ids["other"])}))
+
+    r = _import_zip(client, "Alps.zip", archive, on_conflict="replace")
+
+    assert r.status_code == 201, r.text
+    assert _names(engine, ids["other"]) == set()
+    assert _files(data / "users" / str(ids["other"])) == set()
+    assert _usage(engine, ids["other"]) == before
+    assert _staging_dirs(data) == []
+
+
+def test_rows_deleted_while_their_photos_are_placed_keep_none_of_them(env, monkeypatch):
+    """#762, review R1-1: an account deletion removes the user's folder after
+    its commit without the photo lock, so it can land after the placement's
+    first check and before its renames, which recreate the folder. The
+    placement checks the row again after renaming and takes its files back."""
+    import shutil
+
+    client, engine, ids, act_as, data = env
+    archive, *_ = _source(client, act_as)
+    act_as("other")
+    real_listed = placement_mod._listed_photos
+
+    def _listed_then_account_deleted(kind, row_id):
+        listed = real_listed(kind, row_id)
+        if listed:
+            # As delete_account: the rows go in a commit, then the folder.
+            with Session(engine) as sess:
+                sess.delete(sess.get(placement_mod._MODELS[kind], row_id))
+                sess.commit()
+            shutil.rmtree(data / "users" / str(ids["other"]), ignore_errors=True)
+        return listed
+
+    monkeypatch.setattr(placement_mod, "_listed_photos", _listed_then_account_deleted)
+    before = _usage(engine, ids["other"])
+
+    r = _import_zip(client, "Alps.zip", archive)
+
+    assert r.status_code == 201, r.text
+    assert _files(data / "users" / str(ids["other"])) == set()
+    assert _usage(engine, ids["other"]) == before
+    assert _staging_dirs(data) == []
+
+
+def test_a_placement_whose_row_no_longer_names_the_photo_is_not_placed(env, tmp_path):
+    """#762: SQLite can give a new row the id of a deleted one, so a row that
+    exists is not enough: the photo goes in only while the row still lists it."""
+    _client, engine, ids, _act_as, data = env
+    import uuid as uuid_mod
+    kept, gone = str(uuid_mod.uuid4()), str(uuid_mod.uuid4())
+    with Session(engine) as sess:
+        trip = DBProject(user_info_id=ids["owner"], name="Other trip")
+        sess.add(trip)
+        sess.commit()
+        mem = DBMemory(project_id=trip.id, date="2024-06-01", photos_json=json.dumps([kept]))
+        sess.add(mem)
+        sess.commit()
+        mid = mem.id
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / f"{gone}.jpg").write_bytes(_jpeg((1, 2, 3)))
+    (staged / f"{gone}_thumb.jpg").write_bytes(_jpeg((1, 2, 3)))
+    placement = Placement(
+        kind="memories", row_id=mid, uuid=gone,
+        staged=StagedPhoto(
+            full=staged / f"{gone}.jpg", thumb=staged / f"{gone}_thumb.jpg", bytes=0))
+
+    failed = placement_mod.place_photos(data, ids["owner"], [placement])
+
+    assert failed == []
+    assert _files(data / "users" / str(ids["owner"])) == set()
+    assert _usage(engine, ids["owner"]) == 0
 
 
 # ── Refusals ─────────────────────────────────────────────────────────────────
