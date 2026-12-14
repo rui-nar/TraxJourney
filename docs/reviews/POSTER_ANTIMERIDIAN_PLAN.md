@@ -60,3 +60,31 @@ Approved by the orchestrator under the owner's silent delegation, strictly by RE
 ## Round 3 — 2026-12-14, reviewed at 5ff00dea (fixes only; Fable reviewer)
 
 No findings. R2-1 is resolved. The review stops (§6).
+
+## Integrated review, round 1 — 2026-12-14, reviewed at dba541b2 (fix/749-poster-antimeridian against cbdbe82d; Fable reviewer, Opus triager)
+
+### I1-1 — A whole-world frame now needs one more tile column, which can push the preview over its 24-tile cap where the same view fitted before
+
+- Location: flutter_client/lib/src/projects/map_panel.dart (posterBoundsFromCamera) with src/poster/tile_stitcher.py (tile_range_for_bounds, render_basemap cap) and src/poster/poster_renderer.py (_PREVIEW_MAX_TILES = 24)
+- Trigger: A user on a very wide, short map viewport zooms out to the whole world, pans so the centre is off 0°, and confirms the frame picker -> the layout preview shows a flat colour with "Map imagery unavailable … exceeding the cap of 24", where the base commit showed the map. The full poster job (cap 4096) is unaffected.
+- Scores: plausible · degraded-ux · user-visible · cheap · S · local · inferred
+- Decision: Defer — D10
+- Reason: Not a floor; the trigger needs an unusual viewport and only the preview falls back, with a visible warning.
+- Revisit when: the preview's "exceeding the cap of 24" warning shows up for a whole-world frame in a report or the logs, or the preview tile cap or the app's whole-world bounds change.
+- Approved by: orchestrator under the owner's silent delegation, strictly by REVIEW.md.
+
+Round 1 produced no Fix now, so the review stops (§6).
+
+## Delivery
+
+- **Units:**
+  - U1 (server) on Opus. Escalated once (X3-style acceptance question, below); verified first time after the ruling.
+  - U2 (app) on Sonnet. Verified first time.
+- **Escalation:** U1's acceptance said the line [(178,-17),(-172,-14)] on the frame 170..190 projects to two points "closer together than a fifth of the canvas width". That is a plan error: the points are 10° apart on a 20° frame, so the right gap is half the canvas. Orchestrator ruling: the test asserts one projected copy, both points on the canvas and a gap of half the width (within 1%), which still fails for a leg drawn the long way round.
+- **Checks:**
+  - U1: the 24 new tests failed on 45a99108; 350 poster, tile and video tests passed; collect-only 9728 (tests/test_shell_script_line_endings.py ignored: the container has no git).
+  - U2: flutter analyze clean; flutter test 3468 run, one failure in test/project_load_retry_test.dart, which the diff does not touch and which passed 3 of 3 runs alone (timing flake).
+  - Full pytest: on the PR's CI (host memory constrained, see #768's delivery).
+- **Integrated review:** one round, I1-1 deferred.
+- **Plan-review deferrals:** R1-6 and R2-2 remain deferred.
+- **Follow-up:** #776, the trip map's fit across the date line (Decision 6).
