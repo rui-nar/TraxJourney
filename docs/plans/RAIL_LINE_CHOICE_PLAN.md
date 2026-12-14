@@ -46,6 +46,11 @@ Owner decisions, 2026-12-14:
 ## Decisions
 
 1. **A "line" is a group of relations that run the same way.** Two kept candidates belong to the same line when each has at least 90 % of its points (sampled every 2 km) within 1 km of the other. The line is drawn with the candidate the #764 rules would pick within the group. Paris Est → Strasbourg has 32 relations but two or three lines. *Ruled out:* offering relations, which would list 25 copies of the LGV; grouping by length alone, which puts different lines of similar length (157 against 160 km) together.
+   - **How the comparison is bounded** (review R1-6). A pairwise comparison of full tracks would be about 10⁹ distance computations on Paris Est → Strasbourg (32 candidates of about 6,500 points each).
+     - Each candidate is reduced to its 2 km samples once, which gives at most about 500 points for 1,000 km.
+     - Grouping is greedy. Candidates are taken in the #764 order, and each is compared only with the first member of each existing group. So there are at most candidates × groups comparisons, not candidates².
+     - "Within 1 km of the other" is measured from each sample to the nearest segment of the other candidate's sampled track. Those segments are found through a grid of cells about 2 km wide, so each sample checks only the segments in its own cell and the neighbouring ones.
+     - U2's acceptance bounds the cost in time (see U2).
 2. **Up to 3 lines, offered only when there are at least 2, from strategies A and B only.**
    - The default is the line the #764 rules choose today, so nothing changes for anyone who never opens the chooser.
    - The other lines are ordered by length.
@@ -69,16 +74,27 @@ Owner decisions, 2026-12-14:
    - Choosing a line re-resolves the segment with that line preferred. The segment shows "Resolving route…" as any resolve does. Against local stores this takes a few seconds.
    - *Ruled out:* storing every line's full track, which would triple a rail segment's share of `/meta` (#276, the map-load work).
 6. **A choice survives re-resolves.**
-   - Every resolve of a segment whose line the user chose passes that line's `relation_ids` as a preference. The resolver draws the line containing any of those relations, when it still exists. This covers retries, sweeps and a later `RESOLVER_VERSION` bump.
-   - When no line contains them, the default is drawn, `route_line_chosen` is cleared and `route_line_lost` is set. The hint then says so.
-   - Changing the segment's endpoints, date or train number clears the choice, because it belonged to another leg.
-   - *Ruled out:* pinning the geometry the way a manual edit does. That would freeze the line against data fixes like #359 or #764.
+   - **The choice is stored in its own field** (review R1-2). Choosing a line copies that line's `relation_ids` into `route_line_prefer`. No resolve result writes that field, so a verdict with no lines (`straight`, a degraded resolve, Overpass unreachable) cannot erase the choice.
+   - Every resolve of a segment with a non-empty `route_line_prefer` passes it as a preference. The resolver draws the line containing any of those relations, when it still exists. This covers retries, sweeps and a later `RESOLVER_VERSION` bump.
+   - **When the chosen line is not found**, the default is drawn and `route_line_lost` is set. This happens when the resolve was answered by strategy A or B and no line, kept or not, contains the preferred relations.
+     - The choice itself is kept, not deleted. A later resolve that finds the line again draws it and clears `route_line_lost`. That later resolve might run on local data after an Overpass one, or on fixed data.
+     - A resolve answered by C, `straight` or `motis_trip` cannot judge the choice, so it leaves `route_line_lost` as it was.
+   - **The lost notice is shown whatever the number of lines left** (review R1-1), including none. The user can dismiss it: dismissing clears the choice and the flag, and keeps the default line drawn.
+   - Changing the segment's endpoints, date or train number clears the choice and the flag, because they belonged to another leg.
+   - *Ruled out:*
+     - pinning the geometry the way a manual edit does, which would freeze the line against data fixes like #359 or #764;
+     - deleting the choice when it is not found, because an Overpass answer or a data gap would then destroy it for good (owner, 2026-12-14).
+6b. **Lines belong to the rail route only** (review R1-3). When a segment stops following rail lines, `route_lines` and `route_line` are cleared, but `route_line_prefer` is kept. That happens when "Follow rail lines" is turned off, or when its endpoints move, which already resets it to a great circle. The hint also requires `route_mode == "rail"`.
 7. **Intermediate stops choose the line when the user has not.**
    - When a resolve has more than two stops and no preference (a MOTIS match without a shape), the line whose track passes nearest the intermediate stops is drawn. Nearest means the smallest mean distance from each stop to the line.
    - This fixes R1-2.
    - A user's choice still wins over the stops.
 8. **The app: a quiet hint and a chooser.**
-   - **The hint** appears under a train segment whose `route_lines` has at least 2 entries, that is resolved, not degraded and not manually edited. It reads "via Champagne-Ardenne TGV · 438 km · 1 other line ›", in `labelSmall` and the panel's muted colour, not a warning colour. With `route_line_lost` it reads "Your chosen line is no longer in the map data · 2 lines ›". Tapping it opens the chooser.
+   - **The hint** appears under a train segment that is in `route_mode == "rail"`, resolved, not degraded, not manually edited, and has at least 2 entries in `route_lines`. It reads "via Champagne-Ardenne TGV · 438 km · 1 other line ›", in `labelSmall` and the panel's muted colour, not a warning colour. Tapping it opens the chooser.
+   - **The lost notice** replaces the hint when `route_line_lost` is set, whatever the number of lines.
+     - With at least 2 lines it reads "Your chosen line is no longer in the map data · 2 lines ›" and the tap opens the chooser.
+     - With fewer it reads "Your chosen line is no longer in the map data", with no chooser.
+     - Either way it has a small dismiss button, which sends `key: null` (see Conventions).
    - **The segment dialog** shows the same choice as a "Line" row under "Follow rail lines".
    - **The chooser** is a bottom sheet below 600 px wide and a dialog above. A map shows every line's preview: the selected one in `kColorTrain`, the others grey and dashed. Below it is a list of radio tiles (label, length, "shortest", relation name as subtitle) with Cancel and Save.
    - Save calls the new endpoint.
@@ -88,7 +104,12 @@ Owner decisions, 2026-12-14:
 ## Review envelope
 
 REVIEW.md defaults apply, with these additions:
-- **One new endpoint on the existing trip boundary.** `PUT …/segments/{seg_id}/route-line` takes the same `min_role="editor"` as the track edit. Its input is a line key, which must be one of the segment's own stored keys.
+- **One new endpoint on the existing trip boundary.** `PUT …/segments/{seg_id}/route-line` takes the same `min_role="editor"` as the track edit. Any trip editor, a companion included, can change the line, and can discard a manual track with `force` (owner, 2026-12-14). Its input is a line key, which must be one of the segment's own stored keys, or null to drop the choice.
+- **Overpass-backed resolves are inside the envelope** (owner, 2026-12-14).
+  - Their labels are relation names.
+  - Strategy B's cap of 10 candidates applies.
+  - A line chosen under one source may not be found under the other. The choice is then kept and flagged, not deleted (Decision 6).
+- **Accepted, not addressed** (owner, 2026-12-14): trains already drawn on the wrong line that carry a train number are reached by no sweep. They stay as drawn until their owner re-resolves them or picks a line.
 - **Concurrency.** The new endpoint triggers a resolve exactly as `resolve-route` does. It stamps `route_started_at`, so the existing token guard in `_resolve_route_job` decides between racing resolves. No new locking.
 - **Scale.**
   - Lines are built from candidates strategies A and B already score, so there is no extra Dijkstra work. Labels add at most 3 store station lookups per resolve.
@@ -98,11 +119,12 @@ REVIEW.md defaults apply, with these additions:
 ## Boundaries crossed
 
 - **API, additive.**
-  - Segment dicts gain `route_lines`, `route_line`, `route_line_chosen` and `route_line_lost`. Older apps ignore them.
+  - Segment dicts gain `route_lines`, `route_line`, `route_line_prefer` and `route_line_lost`. Older apps ignore them.
   - New endpoint: `PUT /api/projects/{trip_id}/segments/{seg_id}/route-line`.
   - A new app on an older server finds no `route_lines`, so it shows no hint and never calls the endpoint.
 - **Stored data.**
-  - The new fields go into `segment_json`, defaulting to `[]`, `None`, `False` and `False` for existing rows. No migration.
+  - The new fields go into `segment_json`, defaulting to `[]`, `None`, `[]` and `False` for existing rows. No migration.
+- **Route corpus (`config/route_corpus.yml`).** The Copenhagen → Odense leg stops requiring the Køge Nord line. It keeps Ringsted and Nyborg, which both lines pass, so either line passes (owner, 2026-12-14). That leg's choice is now the user's to make.
 - **Export format (`.traxj`).**
   - `_Segment` gains the four fields, so an exported trip keeps the user's choice.
   - An older export lacks them and imports with the defaults.
@@ -129,15 +151,26 @@ These are contracts between units. The units in wave 2, and the app unit in wave
     - `preview: str`, a Google-encoded polyline, precision 5, at most 150 points.
   - It has a `to_dict()` that gives these same keys.
 - **Resolver entry point.** `get_rail_geometry(stops, prefer_relations: Optional[Sequence[int]] = None) -> RailGeometry`. It keeps its existing behaviour when `prefer_relations` is None and there are two stops.
-- **Station names.** `RailSource.stations_near(lat, lon, radius_m) -> list[dict]` returns `{"lat", "lon", "name"}` per named station, nearest first. The local source reads schema 5's `station.name` and returns `[]` from older stores. The Overpass source returns `[]`.
-- **Segment fields.** `route_lines: list[dict]` holds `RailLine.to_dict()` entries, 0 or 2–3 of them. The others are `route_line: Optional[str]`, `route_line_chosen: bool = False` and `route_line_lost: bool = False`.
+- **Station names** (review R1-7).
+  - `RailSource.stations_near(lat, lon, radius_m) -> list[dict]` returns `{"lat", "lon", "name"}` per named station, nearest first.
+  - On the `RailSource` ABC it is a concrete method that returns `[]`, not an `@abstractmethod`. So `OverpassRailSource` and any test double keep working unchanged.
+  - `LocalRailSource` overrides it: it reads schema 5's `station.name`, and gets `[]` from older stores.
+- **Segment fields.**
+  - `route_lines: list[dict]` holds `RailLine.to_dict()` entries, 0 or 2–3 of them. It is written by every resolve.
+  - `route_line: Optional[str]` is the drawn line's key. It is written by every resolve.
+  - `route_line_prefer: list[int] = []` holds the chosen line's relation ids. It is the user's choice, and empty means none. Only the endpoint and the segment update write it, never a resolve.
+  - `route_line_lost: bool = False` is written by a strategy A or B resolve, the endpoint and the segment update.
+  - The app treats "chosen" as `route_line_prefer` being non-empty.
 - **Endpoint.**
-  - `PUT /api/projects/{trip_id}/segments/{seg_id}/route-line` takes the body `{"key": str, "force": bool = False}`.
-  - It returns 202 `{"status": "pending", "route_status": "pending"}`.
+  - `PUT /api/projects/{trip_id}/segments/{seg_id}/route-line` takes the body `{"key": Optional[str], "force": bool = False}`.
+  - **A key** sets `route_line_prefer` to that line's `relation_ids` and `route_line` to the key, clears `route_line_lost` and stamps pending, all in one payload write. It then enqueues the resolve and returns 202 `{"status": "pending", "route_status": "pending"}`.
+  - **`key: null`** drops the choice: it clears `route_line_prefer` and `route_line_lost`.
+    - If the drawn line was the chosen one (the choice was set and not lost), it also stamps pending, enqueues a resolve and returns 202.
+    - Otherwise the default is already drawn, so it returns 200 with the segment's route status and enqueues nothing.
   - Errors:
     - 404: unknown trip or segment;
-    - 400: not a train segment, or `key` not in its `route_lines`;
-    - 409: `route_edited` is set and `force` is false.
+    - 400: not a train segment, not in `route_mode == "rail"`, or a `key` not in its `route_lines`;
+    - 409: `route_edited` is set and `force` is false. This applies to a key only; `key: null` never touches the track.
 
 ## Open decisions
 
@@ -166,11 +199,12 @@ These are contracts between units. The units in wave 2, and the app unit in wave
      - accept 1–5, with a comment line for 5;
      - add `stations_near(lat, lon, radius_m) -> list[dict]`, returning `{lat, lon, name}`, named stations only, nearest first, in metres;
      - return `[]` for stores of schema 4 or older.
-  3. `rail_source.py`: add `stations_near` to the protocol. `LocalRailSource.stations_near` merges the stores covering the point and sorts by distance, as `nearest_station` does.
+  3. `rail_source.py`: add `stations_near` to the `RailSource` ABC as a concrete method returning `[]`, not an `@abstractmethod`, so `OverpassRailSource` in `overpass_service.py` needs no change. `LocalRailSource.stations_near` overrides it, merging the stores covering the point and sorting by distance, as `nearest_station` does.
 - **Acceptance:**
   - A store built from a small fixture `.osm.pbf` with named and unnamed stations reports `user_version` 5. `stations_near` returns the named ones nearest first and leaves out the unnamed ones.
   - A schema 4 store opens and returns `[]` from `stations_near`, and every other lookup answers as before.
   - Built from `E:\Dev\rail764\rail-france\france-rail.osm.pbf` (December 2026), the France store returns a station named "Nancy" (or "Nancy Ville") within 2 km of (48.6898, 6.1744).
+  - `OverpassRailSource()` still instantiates: `overpass_service` imports cleanly.
   - The existing rail store, source and corpus tests pass. `pytest --collect-only -q` over the whole suite passes.
 - **Out of scope:** the resolver; the extract script; ferry and bus layers (their stores get the column too, empty, since the builder is shared; nothing reads it).
 - **Latitude:** how `stations_near` is indexed and merged across stores.
@@ -187,7 +221,7 @@ These are contracts between units. The units in wave 2, and the app unit in wave
   - in `flutter_client/lib/src/projects/`: `activity_panel.dart` (`_segmentStatusLine`), `segment_dialog.dart` (a "Line" row), a new `route_line_chooser.dart`, `project_service.dart` (`setRouteLine`) and `project_segment_crud_mixin.dart` (a notifier method that marks the segment pending and calls the service);
   - tests: new `flutter_client/test/route_line_hint_test.dart` and `flutter_client/test/route_line_chooser_test.dart`.
 - **Context:**
-  - Read Decisions 5, 6 and 8, and Conventions (segment fields, endpoint).
+  - Read Decisions 5, 6, 6b and 8, and Conventions (segment fields, endpoint).
   - Examples to follow:
     - `segment_degraded_route_indicator_test.dart`, for pumping the panel with a segment map;
     - `LocationPickerDialog`, for a `FlutterMap` with a `PolylineLayer` in a dialog;
@@ -196,19 +230,20 @@ These are contracts between units. The units in wave 2, and the app unit in wave
     - `design_tokens.dart` for `kColorTrain`.
   - Use design tokens for all colours.
 - **Do:**
-  1. Hint (Decision 8): only for train segments with at least 2 `route_lines`, `route_status == 'resolved'`, not degraded, not `route_edited`. It has the text with the line count, the lost variant, and a tap that opens the chooser.
-  2. Chooser:
+  1. Hint (Decision 8): only for train segments with `route_mode == 'rail'`, at least 2 `route_lines`, `route_status == 'resolved'`, not degraded, not `route_edited`. It has the text with the line count and a tap that opens the chooser.
+  2. Lost notice (Decisions 6 and 8): shown when `route_line_lost` is set, whatever the number of lines. It opens the chooser only with at least 2 lines. A dismiss button calls the service with `key: null`.
+  3. Chooser:
      - a bottom sheet below 600 px wide, a dialog above;
      - a map fitted to all previews: selected line `kColorTrain`, others grey and dashed;
      - radio list tiles with label, length, "shortest" and subtitle;
      - Save disabled until the selection differs from `route_line`.
-  3. Segment dialog: a "Line" row under "Follow rail lines" when the segment has lines. On an edited segment it confirms with the existing discard dialog and sends `force`.
-  4. Service and notifier: `PUT …/route-line`, then mark the segment pending, as a retry does.
+  4. Segment dialog: a "Line" row under "Follow rail lines" when the segment has lines and follows rail lines. On an edited segment it confirms with the existing discard dialog and sends `force`.
+  5. Service and notifier: `PUT …/route-line` with a key or `null`. On a 202, mark the segment pending, as a retry does. On a 200 (a dismissal with nothing to redraw), clear `route_line_prefer` and `route_line_lost` locally.
 - **Acceptance:**
   - Widget tests:
     - The hint shows with 2 and with 3 lines.
-    - The hint is hidden with 0 or 1 lines, and when pending, degraded or edited.
-    - The lost text shows when `route_line_lost`.
+    - The hint is hidden with 0 or 1 lines, when pending, degraded or edited, and when `route_mode` is `great_circle` even though `route_lines` is not empty.
+    - The lost notice shows when `route_line_lost` with 2 lines, with 1 line and with none. It opens the chooser only with 2. Its dismiss button calls the service with `null`.
     - Tapping the hint opens the chooser.
     - The chooser lists every line with its label and length, marks the current one, and keeps Save disabled until another is picked.
     - Saving calls the service with the picked key.
@@ -228,6 +263,7 @@ These are contracts between units. The units in wave 2, and the app unit in wave
 - **Goal:** `get_rail_geometry` returns up to 3 labelled lines, draws a preferred line when asked, and lets intermediate stops choose.
 - **Scope:**
   - `src/services/overpass_service.py`;
+  - `config/route_corpus.yml`, the Copenhagen → Odense leg only;
   - tests: a new `tests/test_rail_lines.py`, plus `tests/test_rail_issue_764.py` and `tests/test_rail_relation_roles.py` if a signature they call changes.
 - **Context:**
   - Read Decisions 1, 2, 3 and 7, and Conventions (resolver result, entry point, station names).
@@ -237,10 +273,11 @@ These are contracts between units. The units in wave 2, and the app unit in wave
   - Python's `polyline` library is already a dependency (`src/models/track_edit.py`).
 - **Do:**
   1. `_best_relation_geometry` keeps its winner rule and also returns the kept candidates with their relation ids. Thread this through `_route_relation_segment`, `_via_route_relations` and `_via_train_relations_endpoints` without changing which polyline is drawn when there is no preference.
-  2. Group the candidates into lines (Decision 1), keep at most 3 (Decision 2), and label them (Decision 3) with `source.stations_near`. Add `OverpassRailSource.stations_near` returning `[]`.
-  3. `prefer_relations`: draw the line containing any of them and set `preference_found`.
+  2. Group the candidates into lines with the bounded method in Decision 1, keep at most 3 (Decision 2), and label them (Decision 3) with `source.stations_near`. U1 gives the ABC a default that returns `[]`, so the Overpass source needs no change.
+  3. `prefer_relations`: draw the line containing any of them, searching every line grouped, not only the 3 kept, and set `preference_found`. `preference_found` is None when no preference was given, or when the result is not from strategy A or B.
   4. More than two stops and no preference: draw the line nearest the intermediate stops (Decision 7).
   5. Fill `RailGeometry.lines` and `line_key`.
+  6. `config/route_corpus.yml`, Copenhagen → Odense: drop the Koege Nord `via` and keep Ringsted and Nyborg. Widen `length_km` only if Roskilde's 160 km falls outside it (it does not today: [150, 170]). Update the measured comment.
 - **Acceptance:**
   - Unit tests on synthetic relations:
     - two lines plus a near-duplicate of one give exactly 2 lines;
@@ -248,9 +285,12 @@ These are contracts between units. The units in wave 2, and the app unit in wave
     - one line gives `lines == []`;
     - the drawn polyline is the same as today with no preference;
     - `prefer_relations` draws the other line and sets `preference_found`, and an unknown id gives the default with `preference_found=False`;
+    - five distinct lines and a preference for the 5th (not kept) draws the 5th, with `preference_found=True`;
+    - a straight or strategy C result with a preference gives `preference_found=None`;
+    - grouping 32 synthetic candidates of 6,500 points each takes under 1 s on the CI runner;
     - three stops with the middle one on the longer line draw the longer line;
     - labels use `stations_near` when it returns names and fall back to the relation name, then "Line N".
-  - On a France store built by U1 from the December 2026 extract, Paris Est → Strasbourg gives at least 2 lines: the drawn one about 438 km, another about 500 km labelled with a station within 15 km of Nancy.
+  - On a France store built by U1 from the December 2026 extract, Paris Est → Strasbourg gives at least 2 lines: the drawn one about 438 km, another about 500 km labelled with a station within 15 km of Nancy. Its whole resolve takes no more than 1 s longer than on main (3.4 s measured on main for #764), timed the same way on both.
   - The route corpus on the December stores (`E:\Dev\rail764`, rebuilt with U1's builder) still gives all 12 rail legs pass.
   - `tests/test_rail_*.py`, `tests/test_overpass_*.py` and `tests/test_route_corpus.py` pass. Collect-only over the suite passes.
 - **Out of scope:** segments and the API; ferry and bus resolvers; `RESOLVER_VERSION`.
@@ -265,9 +305,12 @@ These are contracts between units. The units in wave 2, and the app unit in wave
 - **Goal:** a resolved train segment stores its lines, the new endpoint switches the line, and every later resolve keeps the user's choice.
 - **Scope:**
   - `src/models/project.py` (`ConnectingSegment` fields and `to_dict`/`from_dict`), `src/project/repo_row_mappers.py`, `src/project/traxj_schema.py`, `api/segments.py` (the resolve job, the new endpoint, clearing the choice in the segment update), and `src/jobs/route_jobs.py` only if a sweep must pass the preference;
-  - tests: a new `tests/test_segment_route_line_api.py`, plus `tests/test_segment_track_edit_api.py` and `tests/test_project_io.py` where they enumerate segment fields.
+  - tests:
+    - a new `tests/test_segment_route_line_api.py`;
+    - `tests/test_project_io.py` where it enumerates segment fields;
+    - every test that stubs or unpacks `_compute_segment_geometry`, where its return changes (review R1-8): `tests/test_resolve_route_async.py`, `tests/test_route_job_recovery.py`, `tests/test_route_source_ferry_bus.py`, `tests/test_route_source_metrics.py`, `tests/test_segment_track_edit_api.py`, `tests/test_jobs_survive_rename.py`, `tests/test_share_refresh_writers.py`, and any other file `grep -rl _compute_segment_geometry tests/` lists when the unit starts.
 - **Context:**
-  - Read Decisions 5, 6 and 9, Boundaries crossed, and Conventions (resolver result, entry point, segment fields, endpoint).
+  - Read Decisions 5, 6, 6b and 9, Boundaries crossed, and Conventions (resolver result, entry point, segment fields, endpoint).
   - Examples to follow:
     - `resolve_segment_route`, for the trigger, the 409 on `route_edited`, `route_started_at` and enqueueing;
     - `edit_segment_track`, for a payload write;
@@ -275,18 +318,28 @@ These are contracts between units. The units in wave 2, and the app unit in wave
   - Stub `get_rail_geometry` in tests; U2 builds the real one in parallel.
 - **Do:**
   1. Add the four fields, with defaults, to `ConnectingSegment`, its mappers and `_Segment`.
-  2. `_compute_segment_geometry`: pass `prefer_relations` when `route_line_chosen` holds the chosen line's ids, and return the lines, key and `preference_found` to the job.
-  3. `_resolve_route_job`: write `route_lines`, `route_line`, and `route_line_lost` (true only when a preference was given and not found, which also clears `route_line_chosen`). A non-rail result, such as `motis_trip` or `straight`, clears `route_lines`.
-  4. The new endpoint, per Conventions: it validates the key, sets `route_line_chosen` and `route_line` and stamps pending in one payload write, then enqueues the resolve with the preference.
-  5. The segment update that changes endpoints, date or train number clears `route_line_chosen` and `route_line_lost`.
+  2. `_compute_segment_geometry`: pass `prefer_relations=seg.route_line_prefer` when it is not empty, and return the lines, key and `preference_found` to the job.
+  3. `_resolve_route_job`:
+     - write `route_lines` and `route_line` from every result. A result with no lines (`motis_trip`, `straight`, strategy C) writes `[]` and None;
+     - set `route_line_lost` to `not preference_found` only when `preference_found` is not None, and otherwise leave it as it was;
+     - never write `route_line_prefer` (Decision 6, review R1-2).
+  4. The new endpoint, per Conventions, with a key or `null`.
+  5. The segment update (`update_segment`):
+     - a change of endpoints, date or train number clears `route_line_prefer` and `route_line_lost`;
+     - every path that sets `route_mode = "great_circle"` also clears `route_lines` and `route_line` (Decision 6b, review R1-3).
 - **Acceptance:**
   - API tests with a stubbed resolver:
     - a resolve stores 3 lines;
     - PUT with a stored key gives 202 and a resolve that receives `prefer_relations`;
     - an unknown key gives 400, a non-train segment 400, and an edited segment 409 without `force` and 202 with it;
-    - a lost preference sets `route_line_lost` and clears `route_line_chosen`;
+    - a lost preference sets `route_line_lost` and keeps `route_line_prefer`;
+    - a lost choice with a resolve that leaves only one line still sets `route_line_lost`;
+    - a later resolve that finds the preference again clears `route_line_lost`;
+    - a `straight` result with a preference keeps `route_line_prefer` and leaves `route_line_lost` unchanged, and the next rail resolve still passes the preference;
     - a later automatic resolve passes the stored preference;
+    - `key: null` on a lost choice clears both fields with 200 and no resolve; on a drawn choice it gives 202 and a resolve with no preference;
     - an endpoint change clears the choice;
+    - turning off "Follow rail lines" (`route_mode: great_circle`) clears `route_lines` and `route_line`, and a later PUT with an old key gives 400;
     - a `motis_trip` result clears the lines.
   - `.traxj`: an export then import round trip keeps the four fields, and an older export without them imports with the defaults.
   - The existing segment, route-job and project IO tests pass. Collect-only over the suite passes.
@@ -302,7 +355,9 @@ These are contracts between units. The units in wave 2, and the app unit in wave
 - On the December 2026 France data, Paris Est → Strasbourg resolves on the LGV and stores at least 2 lines, one labelled with a station near Nancy.
 - In the app, that segment shows "via … · 438 km · 1 other line ›". Picking the Nancy line redraws the segment on it after "Resolving route…", and a later retry keeps it.
 - A train matched by MOTIS without a shape, with an intermediate stop on the longer line, is drawn on that line.
-- A segment with one line, a manual track, a `motis_trip` track or a straight line shows no hint.
+- A segment with one line, a manual track, a `motis_trip` track, a straight line or "Follow rail lines" turned off shows no hint.
+- A chosen line that the data no longer has is reported, whatever the number of lines left. A resolve with no lines never erases the choice, and the user can dismiss the notice.
+- The Copenhagen → Odense corpus leg accepts either line.
 - Rail store schema 5 holds station names; a schema 4 store still answers with relation-name labels.
 - The route corpus still passes all 12 rail legs on the December stores.
 - The new fields round-trip through a `.traxj` export.
