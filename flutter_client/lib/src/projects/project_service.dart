@@ -662,6 +662,27 @@ class ProjectService {
     return data as Map<String, dynamic>;
   }
 
+  /// Choose which rail line a train segment is drawn on (issue #780).
+  /// PUT /api/projects/{name}/segments/{segId}/route-line
+  ///
+  /// [key] is one of the segment's `route_lines` keys, or null to go back to
+  /// "Automatic". A 202 `{route_status: pending}` means a resolve was queued;
+  /// a 200 means the choice was dropped with nothing to redraw. [force]
+  /// discards a manual track, and only with a key and after the user confirmed.
+  Future<Map<String, dynamic>> setRouteLine(
+    ProjectRef ref,
+    String segId, {
+    String? key,
+    bool force = false,
+  }) async {
+    final sid = Uri.encodeComponent(segId);
+    final data = await api.put(
+      ref.path('/segments/$sid/route-line'),
+      {'key': key, if (force) 'force': true},
+    );
+    return (data as Map?)?.cast<String, dynamic>() ?? const {};
+  }
+
   /// Replace a segment's route geometry with a manually edited point list.
   /// PUT /api/projects/{name}/segments/{segId}/track
   /// [payload] is [TrackEditModel.toSavePayload]. Returns the updated segment
