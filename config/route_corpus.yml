@@ -143,8 +143,9 @@ legs:
     to: {label: Strasbourg, lat: 48.5850, lon: 7.7350}
     regions: [europe/france, europe/germany]
     # #359: resolved 13.9 km south of Paris Est before the platform fix.
-    # measured: relation_uic, 438 km, ends 0.09/0.06 km; Champagne-Ardenne TGV
-    # 0.1, Lorraine TGV 0.0, Nancy 28.1
+    # #764: 500 km through Nancy on December 2026's data, when an OSM split
+    # left the ICE relations short and TER K1's ends sat tens of metres closer.
+    # measured (2026-12-11 data): relation_uic, 438 km, ends 0.11/0.08 km
     expect:
       max_endpoint_km: 1
       length_km: [415, 460]
@@ -217,12 +218,11 @@ legs:
     from: {label: Hamburg Hbf, lat: 53.5530, lon: 10.0069}
     to: {label: Muenchen Hbf, lat: 48.1402, lon: 11.5600}
     regions: [europe/germany, europe/austria]
-    known_bad: >-
-      strategy B keeps the relation whose ends sit closest to the stations,
-      never the shortest, and picks the ICE line through Berlin, Leipzig and
-      Erfurt (934 km) over the direct Hannover - Wuerzburg line (~790 km)
-    # measured: relation_endpoints, 934 km, ends 0.02/0.19 km; Berlin Hbf 0.0,
-    # Erfurt 0.0, Nuernberg 0.0, Hannover 126.8, Wuerzburg 69.2
+    # Known-bad until #764: ends alone chose the ICE line through Berlin,
+    # Leipzig and Erfurt (934 km). Ties on ends now go to the shorter line.
+    # measured (2026-12-11 data): relation_endpoints, 776 km, ends 0.06/0.19 km;
+    # Hannover 0.1, Kassel 0.0, Fulda 0.0, Wuerzburg 0.1, Nuernberg 0.0,
+    # Berlin 196.4
     expect:
       max_endpoint_km: 1
       length_km: [750, 840]
@@ -234,22 +234,16 @@ legs:
         - {label: Berlin Hbf, lat: 52.5251, lon: 13.3694, within_km: 30}
       strategy_not: [straight]
       degraded: false
-    current:
-      max_endpoint_km: 1
-      length_km: [890, 980]
-      via:
-        - {label: Berlin Hbf, lat: 52.5251, lon: 13.3694, within_km: 2}
-        - {label: Erfurt Hbf, lat: 50.9725, lon: 11.0383, within_km: 2}
-        - {label: Nuernberg Hbf, lat: 49.4458, lon: 11.0823, within_km: 2}
-      degraded: false
 
   - name: Berlin -> Cologne
     mode: rail
     from: {label: Berlin Hbf, lat: 52.5251, lon: 13.3694}
     to: {label: Koeln Hbf, lat: 50.9430, lon: 6.9589}
     regions: [europe/germany, europe/france, europe/netherlands]
-    # measured: relation_endpoints, 585 km, ends 0.04/0.03 km; Wolfsburg 0.0,
-    # Hannover 0.1, Hamm 0.0, Magdeburg 44.1
+    # measured (2026-12-11 data, #764): relation_endpoints, 572 km, ends
+    # 0.03/0.03 km, via Hagen and Wuppertal; Wolfsburg 0.0, Hannover 0.1,
+    # Hamm 0.0, Magdeburg 44.1 (585 km via Dortmund before #764: both are ICE
+    # routes)
     expect:
       max_endpoint_km: 1
       length_km: [555, 615]
@@ -288,13 +282,16 @@ legs:
     from: {label: Koebenhavn H, lat: 55.6727, lon: 12.5647}
     to: {label: Odense, lat: 55.4017, lon: 10.3870}
     regions: [europe/denmark, europe/sweden]
-    # measured: relation_endpoints, 160 km, ends 0.01/0.03 km; Roskilde 0.0,
-    # Ringsted 0.5, Nyborg 0.3, Kalundborg 34.0
+    # measured (2026-12-11 data, #764): relation_endpoints, 157 km, ends
+    # 0.04/0.02 km, on the Copenhagen - Ringsted line opened in 2019; Koege
+    # Nord 0.0, Ringsted 0.5, Nyborg 0.3, Roskilde 12.2, Kalundborg 34.0.
+    # Before #764 it took the older line through Roskilde (160 km); ties on
+    # ends now go to the shorter line, and both carry Copenhagen - Odense trains.
     expect:
       max_endpoint_km: 1
       length_km: [150, 170]
       via:
-        - {label: Roskilde, lat: 55.6392, lon: 12.0890, within_km: 2}
+        - {label: Koege Nord, lat: 55.4935, lon: 12.1690, within_km: 2}
         - {label: Ringsted, lat: 55.4425, lon: 11.7899, within_km: 2}
         - {label: Nyborg, lat: 55.3137, lon: 10.7962, within_km: 2}
       avoid:
