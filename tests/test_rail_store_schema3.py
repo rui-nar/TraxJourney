@@ -36,6 +36,7 @@ from src.rail.store import (
     store_filename,
 )
 from tests.test_rail_store_schema2 import _downgrade_to_schema_1, _downgrade_to_schema_2
+from tests.test_rail_store_schema5 import _downgrade_to_schema_4
 
 LUXEMBOURG = os.path.join(
     os.path.dirname(__file__), "fixtures", "rail", "luxembourg-rail.osm.pbf")
@@ -328,8 +329,9 @@ def _downgrade_to_schema_3(src, dst):
 def three_versions(tmp_path_factory):
     """The Luxembourg fixture as a v4 store, and the same data as v3, v2 and v1."""
     d = tmp_path_factory.mktemp("versions")
-    v4 = d / "v4.rail.sqlite"
-    build_store(LUXEMBOURG, v4, region="europe/luxembourg", source_date="2026-09-05")
+    v5 = d / "v5.rail.sqlite"
+    build_store(LUXEMBOURG, v5, region="europe/luxembourg", source_date="2026-09-05")
+    v4 = _downgrade_to_schema_4(str(v5), str(d / "v4.rail.sqlite"))
     v3 = _downgrade_to_schema_3(str(v4), str(d / "v3.rail.sqlite"))
     v2 = _downgrade_to_schema_2(str(v4), str(d / "v2.rail.sqlite"))
     v1 = _downgrade_to_schema_1(str(v4), str(d / "v1.rail.sqlite"))
@@ -395,8 +397,8 @@ def test_the_rail_store_holds_what_schema_2_held(three_versions):
 
 
 def test_the_supported_set_spans_every_schema_a_box_can_hold():
-    assert SCHEMA_VERSION == 4
-    assert _SUPPORTED_SCHEMAS == (1, 2, 3, 4)
+    assert SCHEMA_VERSION == 5
+    assert _SUPPORTED_SCHEMAS == (1, 2, 3, 4, 5)
 
 
 # ---------------------------------------------------------------------------

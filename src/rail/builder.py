@@ -28,6 +28,7 @@ import sys
 import time
 from array import array
 from datetime import datetime, timezone
+from typing import Optional
 
 from src.rail.store import (
     _I32,
@@ -91,7 +92,8 @@ CREATE TABLE station (
     osm_id   INTEGER NOT NULL,
     lat      REAL NOT NULL,
     lon      REAL NOT NULL,
-    uic      TEXT NOT NULL        -- verbatim tag; Overpass matches it verbatim
+    uic      TEXT NOT NULL,       -- verbatim tag; Overpass matches it verbatim
+    name     TEXT                 -- OSM `name`, NULL when untagged (schema 5)
 );
 CREATE VIRTUAL TABLE station_pos USING rtree(id, min_lon, max_lon, min_lat, max_lat);
 
@@ -260,10 +262,12 @@ def build_store(
     referenced_nodes = 0   # node slots across every way, located or not
     extent = [90.0, 180.0, -90.0, -180.0]  # min_lat, min_lon, max_lat, max_lon
 
-    def add_station(osm_type: str, osm_id: int, lat: float, lon: float, uic: str) -> None:
+    def add_station(osm_type: str, osm_id: int, lat: float, lon: float, uic: str,
+                    name: Optional[str]) -> None:
         counts["stations"] += 1
         sid = counts["stations"]
-        put("INSERT INTO station VALUES (?, ?, ?, ?, ?, ?)", (sid, osm_type, osm_id, lat, lon, uic))
+        put("INSERT INTO station VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (sid, osm_type, osm_id, lat, lon, uic, name))
         put("INSERT INTO station_pos VALUES (?, ?, ?, ?, ?)", (sid, lon, lon, lat, lat))
 
     # libosmium decodes ahead of this loop and queues up to 20 decoded blocks by
@@ -286,13 +290,14 @@ def build_store(
         tags = obj.tags
         uic = tags.get("uic_ref")
         is_station = bool(uic) and tags.get("railway") in _STATION_VALUES
+        name = (tags.get("name") or None) if is_station else None
         if obj.is_node():
             if not uic:
                 continue
             node_uic[obj.id] = uic
             node_loc[obj.id] = (obj.location.lat, obj.location.lon)
             if is_station:
-                add_station("node", obj.id, obj.location.lat, obj.location.lon, uic)
+                add_station("node", obj.id, obj.location.lat, obj.location.lon, uic, name)
         elif obj.is_way():
             pts = [(n.lat, n.lon) for n in obj.nodes if n.location.valid()]
             missing = len(obj.nodes) - len(pts)
@@ -322,11 +327,11 @@ def build_store(
             if is_station:
                 # Overpass's `out center` is the centre of the element's
                 # bounding box, so a polygon station lands where Overpass puts it.
-                add_station("way", obj.id, (box[3] + box[4]) / 2, (box[1] + box[2]) / 2, uic)
+                add_station("way", obj.id, (box[3] + box[4]) / 2, (box[1] + box[2]) / 2, uic, name)
         else:
             if is_station:
                 pending_rel_stations.append((
-                    obj.id, uic,
+                    obj.id, uic, name,
                     [m.ref for m in obj.members if m.type == "w"],
                     [m.ref for m in obj.members if m.type == "n"],
                     sum(1 for m in obj.members if m.type == "r"),
@@ -379,7 +384,7 @@ def build_store(
     # full. A relation we cannot place at all is counted, not dropped quietly —
     # these are the polygon-mapped stations the store exists to recover, and a
     # silent zero here looks exactly like a country that has none.
-    for rel_id, uic, way_ids_m, node_ids_m, sub_relations in pending_rel_stations:
+    for rel_id, uic, name, way_ids_m, node_ids_m, sub_relations in pending_rel_stations:
         box, held, total = _members_extent(conn, way_ids_m, node_ids_m, node_loc)
         total += sub_relations
         if box is None:
@@ -387,7 +392,7 @@ def build_store(
             continue
         if held < total:
             counts["stations_partial"] += 1
-        add_station("relation", rel_id, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, uic)
+        add_station("relation", rel_id, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, uic, name)
     flush()
 
     # Relation membership is recorded in full even when a member is not held —
