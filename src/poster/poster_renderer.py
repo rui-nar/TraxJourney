@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import time
 from datetime import date
 from pathlib import Path
@@ -59,6 +60,7 @@ from src.poster.tile_stitcher import (
     TileFetcher,
     crop_rect_for_bounds,
     lonlat_to_pixel,
+    normalise_bounds,
     render_basemap,
     tile_range_for_bounds,
     zoom_for_target_size,
@@ -212,6 +214,12 @@ class _Projector:
     Mirrors ``render_basemap``'s own math (same zoom choice, same crop-rect
     rounding) so memory pins and the route land on the basemap pixels a human
     would expect, rather than drifting from a slightly different projection.
+
+    *bounds* is normalised (``tile_stitcher.normalise_bounds``), so its edges
+    may lie past 180 degrees (issue #749). Longitudes are shifted by whole
+    turns relative to the frame: a point to its copy nearest the frame's
+    centre (``project``), a line as a whole, once per copy that overlaps the
+    frame (``project_line``).
     """
 
     def __init__(
@@ -223,6 +231,9 @@ class _Projector:
         max_zoom: int = DEFAULT_MAX_ZOOM,
     ):
         self.tile_size = tile_size
+        self.west = bounds["west"]
+        self.east = bounds["east"]
+        self.centre_lon = (self.west + self.east) / 2.0
         self.zoom = zoom_for_target_size(bounds, target_w, target_h, tile_size, max_zoom)
         left, top, right, bottom = crop_rect_for_bounds(bounds, self.zoom, tile_size)
         # crop_rect_for_bounds returns a rect relative to the stitched tile
@@ -239,9 +250,41 @@ class _Projector:
         self.scale_x = target_w / (round(right) - round(left))
         self.scale_y = target_h / (round(bottom) - round(top))
 
-    def project(self, lon: float, lat: float) -> Tuple[float, float]:
+    def _to_canvas(self, lon: float, lat: float) -> Tuple[float, float]:
         px, py = lonlat_to_pixel(lon, lat, self.zoom, self.tile_size)
         return (px - self.crop_left) * self.scale_x, (py - self.crop_top) * self.scale_y
+
+    def project(self, lon: float, lat: float) -> Tuple[float, float]:
+        """A point (pin, card anchor), on its copy nearest the frame's centre."""
+        lon -= 360.0 * round((lon - self.centre_lon) / 360.0)
+        return self._to_canvas(lon, lat)
+
+    def project_line(self, coords: Sequence[Sequence[float]]
+                     ) -> List[List[Tuple[float, float]]]:
+        """A line of ``(lon, lat)`` as one projected copy per whole turn ``k``
+        whose shifted extent overlaps the frame's ``[west, east]``.
+
+        The line is first unwrapped point to point (``src/video/legs.py``
+        ``unwrap_lons``), so a leg across the date line runs the short way. On
+        an ordinary frame exactly one copy overlaps; on a frame as wide as the
+        world, a line leaving one edge comes back in at the other. A line
+        overlapping no copy of the frame keeps the copy nearest it, so lines
+        just off the frame draw as they always did.
+        """
+        lons: List[float] = []
+        for lon, _ in coords:
+            lon = float(lon)
+            if lons:
+                lon -= 360.0 * round((lon - lons[-1]) / 360.0)
+            lons.append(lon)
+        lo, hi = min(lons), max(lons)
+        turns = range(math.floor((self.west - hi) / 360.0) + 1,
+                      math.ceil((self.east - lo) / 360.0))
+        if not turns:
+            turns = [round((self.centre_lon - (lo + hi) / 2.0) / 360.0)]
+        return [[self._to_canvas(lon + 360.0 * k, float(c[1]))
+                 for lon, c in zip(lons, coords)]
+                for k in turns]
 
 
 # ── Pure content assembly (no Pillow) ─────────────────────────────────────────
@@ -458,8 +501,8 @@ def _project_route(project: Any, projector: _Projector) -> List[List[Tuple[float
         coords = (feature.get("geometry") or {}).get("coordinates") or []
         if len(coords) < 2:
             continue
-        projected = [projector.project(lon, lat) for lon, lat in coords]
-        lines.append(_decimate_pixels(projected))
+        for projected in projector.project_line(coords):
+            lines.append(_decimate_pixels(projected))
     return lines
 
 
@@ -1133,11 +1176,15 @@ def render_poster(
     that whole duration, so it opens its own short-lived session only where it
     needs one.
 
+    The request's bounds are normalised first (``normalise_bounds``): a job
+    stored before issue #749 was never validated on the way in.
+
     ``progress`` is called with a short stage label at each major step, for
     ``poster_job_runner`` to persist onto ``job.stage``. ``tile_fetcher`` is
     forwarded to ``render_basemap``; production leaves it ``None`` (real Mapbox
     tiles), tests inject a fake to avoid network calls.
     """
+    request = {**request, "bounds": normalise_bounds(request["bounds"])}
     orientation = request.get("orientation", "landscape")
     paper_size = request.get("paper_size", "A0")
     target_w, target_h = _target_size(orientation, paper_size=paper_size)
@@ -1187,8 +1234,11 @@ def render_poster_preview(
     real preview from running past the client's own timeout (issue #14).
     Past the deadline, cards degrade to legend rows instead of being drawn.
 
+    The request's bounds are normalised first, as in ``render_poster``.
+
     Returns ``(png_bytes, warning_or_None)``.
     """
+    request = {**request, "bounds": normalise_bounds(request["bounds"])}
     orientation = request.get("orientation", "landscape")
     paper_size = request.get("paper_size", "A0")
     real_w, real_h = _target_size(orientation, paper_size=paper_size)

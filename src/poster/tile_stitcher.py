@@ -18,6 +18,7 @@ this module does not touch the job runner itself.
 from __future__ import annotations
 
 import io
+import logging
 import math
 import os
 import threading
@@ -37,6 +38,8 @@ from src.exceptions.errors import APIError
 # and intermediate stitched-tile crops can be larger still before the final
 # resize, so the check is disabled for this process.
 Image.MAX_IMAGE_PIXELS = None
+
+_log = logging.getLogger(__name__)
 
 # ── Server-side Mapbox token config ───────────────────────────────────────────
 # Mirrors api/activities.py's Strava client-id/secret pattern: env var takes
@@ -83,6 +86,52 @@ MAP_CREDIT = "© Mapbox © OpenStreetMap"
 
 # (z, x, y) -> raw tile image bytes (e.g. PNG), sized tile_size x tile_size.
 TileFetcher = Callable[[int, int, int], bytes]
+
+
+# ── Bounds ────────────────────────────────────────────────────────────────────
+
+# How far past 360° a box's width may be and still count as the whole world:
+# an app frame capped at 360° around a non-integer centre can land one float
+# step over it.
+_WORLD_WIDTH_TOLERANCE = 1e-6
+
+
+def normalise_bounds(bounds: Dict[str, float]) -> Dict[str, float]:
+    """The one representation of a poster box (issue #749): continuous
+    longitudes, ``west < east``, ``east - west <= 360``, ``west`` in
+    ``[-180, 180)``. Either edge may lie past 180°: a box centred on the date
+    line is ``west 170, east 190``.
+
+    ``west > east`` is read as crossing the date line (``east += 360``). Both
+    edges are then shifted by the same whole number of turns, which moves
+    nothing on the globe. A width within ``_WORLD_WIDTH_TOLERANCE`` of 360,
+    measured before the shift, is snapped to exactly 360.
+
+    Raises ``ValueError`` naming the rule a box breaks: a latitude outside
+    ``[-90, 90]``, ``south >= north``, ``west == east``, a width over 360°.
+    """
+    north, south = float(bounds["north"]), float(bounds["south"])
+    west, east = float(bounds["west"]), float(bounds["east"])
+    if not (-90.0 <= south <= 90.0 and -90.0 <= north <= 90.0):
+        raise ValueError("bounds latitude must lie within [-90, 90]")
+    if south >= north:
+        raise ValueError("bounds south must be below north")
+    if west == east:
+        raise ValueError("bounds west and east must differ")
+    if west > east:
+        east += 360.0
+    width = east - west
+    if width > 360.0 + _WORLD_WIDTH_TOLERANCE:
+        raise ValueError("bounds must be at most 360 degrees wide")
+    shift = 360.0 * math.floor((west + 180.0) / 360.0)
+    west -= shift
+    east -= shift
+    if west >= 180.0:  # a float rounding up onto the far edge
+        west -= 360.0
+        east -= 360.0
+    if width >= 360.0 - _WORLD_WIDTH_TOLERANCE:
+        east = west + 360.0
+    return {"north": north, "south": south, "east": east, "west": west}
 
 
 # ── Pure pixel math ───────────────────────────────────────────────────────────
@@ -134,10 +183,18 @@ def tile_range_for_bounds(
 ) -> Tuple[int, int, int, int]:
     """Return the (x_min, x_max, y_min, y_max) tile indices covering *bounds* at *zoom*.
 
-    Indices are clamped to the valid ``[0, 2**zoom - 1]`` range. Assumes
-    ``bounds["west"] < bounds["east"]`` (no antimeridian crossing) — trip
-    bounding boxes are built from a single contiguous track/memory extent, so
-    this holds in practice for ``api/poster.py``'s ``BoundsIn``.
+    *bounds* is continuous (``west < east``, see ``normalise_bounds``). For a
+    box inside ``[-180, 180]`` the x indices are clamped to the valid
+    ``[0, 2**zoom - 1]`` range, as they always were. A box past 180° (issue
+    #749) keeps its unwrapped x range, which runs below 0 or past
+    ``2**zoom - 1``: the caller wraps each index (``tx % 2**zoom``) to fetch
+    it. y indices are always clamped (the Mercator limit).
+
+    The clamp matters for a box ending exactly at ``east = 180.0``: from zoom
+    15 up, the far-edge epsilon below is under the float step, so the
+    unclamped ``x_max`` comes out as ``2**zoom``. The video's sheet pieces end
+    there; a WARNING is logged whenever a box inside the world needs that
+    clamp.
     """
     n = 2 ** zoom
     x0, y0 = lonlat_to_pixel(bounds["west"], bounds["north"], zoom, tile_size)
@@ -145,8 +202,14 @@ def tile_range_for_bounds(
 
     # Subtract a tiny epsilon before floor()ing the far edge so a bound that
     # lands exactly on a tile boundary doesn't pull in an extra empty tile.
-    x_min = max(0, min(int(math.floor(x0 / tile_size)), n - 1))
-    x_max = max(0, min(int(math.floor((x1 - 1e-9) / tile_size)), n - 1))
+    x_min = int(math.floor(x0 / tile_size))
+    x_max = int(math.floor((x1 - 1e-9) / tile_size))
+    if -180.0 <= bounds["west"] and bounds["east"] <= 180.0:
+        if x_max >= n:
+            _log.warning("Tile range for a box inside the world reaches x=%d at zoom %d; "
+                         "clamped to %d (bounds %s)", x_max, zoom, n - 1, bounds)
+        x_min = max(0, min(x_min, n - 1))
+        x_max = max(0, min(x_max, n - 1))
     y_min = max(0, min(int(math.floor(y0 / tile_size)), n - 1))
     y_max = max(0, min(int(math.floor((y1 - 1e-9) / tile_size)), n - 1))
     return x_min, x_max, y_min, y_max
@@ -449,6 +512,7 @@ def render_basemap(
     """
     zoom = zoom_for_target_size(bounds, target_width, target_height, tile_size, max_zoom)
     x_min, x_max, y_min, y_max = tile_range_for_bounds(bounds, zoom, tile_size)
+    n = 2 ** zoom
     tiles_x = x_max - x_min + 1
     tiles_y = y_max - y_min + 1
     if tiles_x * tiles_y > max_tiles:
@@ -483,7 +547,9 @@ def render_basemap(
                     f"Basemap tile fetch exceeded its time budget after "
                     f"{fetched} of {total} tiles"
                 )
-            tile_bytes = fetcher(zoom, tx, ty)
+            # A box past 180° has an unwrapped x range: fetch the world's
+            # own tile, paste it at its unwrapped position below.
+            tile_bytes = fetcher(zoom, tx % n, ty)
             fetched += 1
             tile_img = Image.open(io.BytesIO(tile_bytes)).convert("RGB")
             stride = tile_img.width
