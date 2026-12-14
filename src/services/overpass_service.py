@@ -562,7 +562,10 @@ def _route_relation_segment(
     already in hand and scoring them costs CPU and no extra Overpass traffic —
     while taking ``elements[0]`` and giving up threw away 31 usable candidates
     on Paris Est → Strasbourg because the lowest-id one happened not to route
-    (issue #359).
+    (issue #359). Scoring only the ten lowest ids did the same thing more
+    slowly: the direct TGV relations on that pair have the highest ids, so
+    once an OSM edit broke the low-id ICE ones, the line through Nancy won
+    (issue #764). ``_MAX_UIC_CANDIDATES`` is a ceiling, not a filter.
     """
     uic1 = _clean_uic(s1["uic"])
     uic2 = _clean_uic(s2["uic"])
@@ -570,7 +573,7 @@ def _route_relation_segment(
     elements = (source or _OVERPASS_SOURCE).relations_for_uic_pair(
         uic1, uic2, [(s1["lat"], s1["lon"]), (s2["lat"], s2["lon"])])
     return _best_relation_geometry(
-        elements[:_MAX_RELATION_CANDIDATES],
+        elements[:_MAX_UIC_CANDIDATES],
         s1["lat"], s1["lon"], s2["lat"], s2["lon"])
 
 
@@ -603,9 +606,39 @@ def _clean_uic(uic: str) -> str:
 # it (`_RAIL_BBOX_MAX_AREA`). A straight line across France is the worse answer.
 _ENDPOINT_TOLERANCE_KM = 5.0
 
-# How many relation candidates to score, per strategy. Both sources return the
-# whole candidate list from one query, so this bounds CPU, not requests.
+# How many relation candidates strategy B scores. It intersects the relations
+# near each end, which can be hundreds at a big station; their geometry comes
+# back in one query, and each one kept costs a Dijkstra run.
 _MAX_RELATION_CANDIDATES = 10
+
+# How many relation candidates strategy A scores. Its candidates are the
+# relations naming both stations, already fetched by one query, so this bounds
+# CPU only — about 0.1 s a relation. It is a ceiling for a pathological pair,
+# not a filter: the largest pair in December 2026's France and Germany
+# extracts has 65 candidates (Paris Est → Strasbourg has 32), and scoring only
+# the ten lowest ids is what let the wrong line win in issue #764.
+_MAX_UIC_CANDIDATES = 100
+
+# Endpoint distances closer than this are a tie, and a tie goes to the shorter
+# line. A relation's routed ends sit wherever its track nodes happen to be
+# mapped near the station, so tens of metres between two relations' ends say
+# nothing about which one the traveller rode — while a 60 km detour does.
+# 0.5 km is above that mapping noise and well under ``_ENDPOINT_TOLERANCE_KM``,
+# so a relation that genuinely fits the stations better (#359, #363) still
+# wins on its ends. Issue #764: TER K1 through Nancy (500 km) beat the LGV
+# (438 km) on ends a few tens of metres closer.
+_ENDPOINT_TIE_KM = 0.5
+
+# Lengths this close are the same line, and then the ends decide again. Two
+# relations over one track differ in length only by where they stop near the
+# station, so without this band the end tie would hand the leg to a relation
+# that stops short of the platform (#764 review R1-3). A different line is
+# usually tens of kilometres longer (LGV 438 km against 500 through Nancy),
+# but can be as close as 3 km (Copenhagen - Odense, 157 against 160 via
+# Roskilde): 1 km or 1 % keeps both apart, and widening the band past about
+# 3 km would merge that pair (review R2-1).
+_LENGTH_TIE_KM = 1.0
+_LENGTH_TIE_RATIO = 0.01
 
 
 def _endpoints_near(
@@ -619,13 +652,19 @@ def _endpoints_near(
 def _best_relation_geometry(
     relations: list[dict], lat1: float, lon1: float, lat2: float, lon2: float
 ) -> Optional[list[list[float]]]:
-    """The candidate whose resolved ends sit closest to the stops, or None.
+    """The candidate that runs between the stops, or None.
+
+    Candidates whose ends are within ``_ENDPOINT_TOLERANCE_KM`` of the stops
+    are kept. Of those, the ends decide — summed distance to the two stops —
+    unless they are within ``_ENDPOINT_TIE_KM`` of the best, in which case
+    the shortest routed line wins (#764) — where lengths within
+    ``_LENGTH_TIE_KM`` or ``_LENGTH_TIE_RATIO`` of the shortest are the same
+    line, and among those the ends decide again.
 
     Shared by strategies A and B so one tolerance governs both: they differ in
     how they *find* candidates, never in how a candidate is judged.
     """
-    best: Optional[list[list[float]]] = None
-    best_score = math.inf
+    kept: list[tuple[float, float, list[list[float]]]] = []
     for rel in relations:
         geom = _extract_relation_geometry(rel, lat1, lon1, lat2, lon2)
         if not geom or len(geom) < 2:
@@ -637,10 +676,17 @@ def _best_relation_geometry(
                        _crow_km(lat2, lon2, geom[-1][1], geom[-1][0]),
                        _ENDPOINT_TOLERANCE_KM)
             continue
-        score = _sq(geom[0], [lon1, lat1]) + _sq(geom[-1], [lon2, lat2])
-        if score < best_score:
-            best_score, best = score, geom
-    return best
+        ends_km = (_crow_km(lat1, lon1, geom[0][1], geom[0][0])
+                   + _crow_km(lat2, lon2, geom[-1][1], geom[-1][0]))
+        kept.append((ends_km, _polyline_km(geom), geom))
+    if not kept:
+        return None
+    best_ends = min(ends for ends, _, _ in kept)
+    tied = [k for k in kept if k[0] - best_ends <= _ENDPOINT_TIE_KM]
+    shortest = min(length for _, length, _ in tied)
+    band = max(_LENGTH_TIE_KM, shortest * _LENGTH_TIE_RATIO)
+    same_line = [k for k in tied if k[1] - shortest <= band]
+    return min(same_line, key=lambda k: (k[0], k[1]))[2]
 
 
 def _extract_relation_geometry(
