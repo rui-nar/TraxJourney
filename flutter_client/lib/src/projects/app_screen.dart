@@ -5,7 +5,7 @@ library;
 import 'dart:async' show TimeoutException, Timer, StreamSubscription;
 import 'dart:typed_data' show Uint8List;
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_map/flutter_map.dart' show LatLngBounds, MapEvent;
+import 'package:flutter_map/flutter_map.dart' show MapEvent;
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
@@ -563,7 +563,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _onFrameConfirmed(
-      LatLngBounds bounds, String orientation, String paperSize) async {
+      Map<String, double> bounds, String orientation, String paperSize) async {
     if (!mounted) return;
     setState(() => _framePickerActive = false);
     await showDialog<void>(
@@ -576,7 +576,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     );
   }
 
-  Future<void> _showPosterTitleDialog(LatLngBounds bounds, String orientation,
+  Future<void> _showPosterTitleDialog(Map<String, double> bounds, String orientation,
       String paperSize, PosterConfigOptions opts) async {
     if (!mounted) return;
     await showDialog<void>(
@@ -601,7 +601,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _showPosterPreview(
-      LatLngBounds bounds,
+      Map<String, double> bounds,
       String orientation,
       String paperSize,
       PosterConfigOptions opts,
@@ -632,7 +632,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
   /// client only needs to confirm the job was *created* — the render happens
   /// server-side and the user is emailed a download link when it's ready.
   Future<void> _startPosterJob(
-      LatLngBounds bounds,
+      Map<String, double> bounds,
       String orientation,
       String paperSize,
       PosterConfigOptions opts,
@@ -643,7 +643,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
     try {
       final jobId = await createPosterJobWithConsent(
         ref: widget.projectRef,
-        bounds: posterBoundsFromLatLngBounds(bounds),
+        bounds: bounds,
         orientation: orientation,
         paperSize: paperSize,
         config: opts.toJson(),
@@ -1430,7 +1430,7 @@ class _AppScreenState extends State<AppScreen> with TickerProviderStateMixin {
 /// committing to the slower full-resolution job.
 class _PosterPreviewDialog extends StatefulWidget {
   final ProjectRef projectRef;
-  final LatLngBounds bounds;
+  final Map<String, double> bounds;
   final String orientation;
   final String paperSize;
   final PosterConfigOptions opts;
@@ -1473,7 +1473,7 @@ class _PosterPreviewDialogState extends State<_PosterPreviewDialog> {
     try {
       final preview = await fetchPosterPreview(
         ref: widget.projectRef,
-        bounds: posterBoundsFromLatLngBounds(widget.bounds),
+        bounds: widget.bounds,
         orientation: widget.orientation,
         paperSize: widget.paperSize,
         config: widget.opts.toJson(),

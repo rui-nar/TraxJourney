@@ -1,6 +1,6 @@
 library;
 
-import 'dart:math' show pow;
+import 'dart:math' show min, pow;
 import 'dart:typed_data' show Uint8List;
 import 'dart:ui' as ui show Path, PathFillType;
 
@@ -2948,8 +2948,8 @@ class ManageMapPanelState extends State<ManageMapPanel>
 // export will capture. The user pans/zooms the real map underneath the frame
 // using normal map gestures — the frame itself is wrapped in [IgnorePointer]
 // and never intercepts touches or drags. Confirming ("Next") reads the map's
-// current viewport bounds (`camera.visibleBounds`) as the capture region (see
-// [posterBoundsFromLatLngBounds]) — the map viewport is generally a different
+// current viewport as the capture region (see [posterBoundsFromCamera]) — the
+// map viewport is generally a different
 // aspect ratio than the drawn frame, so this is a v1 approximation rather than
 // a pixel-exact crop of the frame rectangle.
 
@@ -2982,15 +2982,32 @@ Rect frameRectFor(Size size, String orientation, {double padding = 32}) {
   return Rect.fromLTWH(left, top, w, h);
 }
 
-/// Converts the map's current viewport bounds to the `{north, south, east,
-/// west}` shape the poster API's `bounds` request field expects. Used by
-/// `app_screen.dart` when the frame picker's "Next" is confirmed.
-Map<String, double> posterBoundsFromLatLngBounds(LatLngBounds bounds) => {
-      'north': bounds.north,
-      'south': bounds.south,
-      'east': bounds.east,
-      'west': bounds.west,
-    };
+/// The `{north, south, east, west}` shape the poster API's `bounds` request
+/// field expects, for the frame the map camera shows. Used by the frame
+/// picker's "Next" (see [FramePickerOverlay]).
+///
+/// Longitudes are continuous: west and east are the camera's centre longitude
+/// minus/plus half the visible width, so a frame centred on the 180th meridian
+/// is `west 170, east 190` and either edge may lie past ±180. The server reads
+/// that as a box across the date line. `camera.visibleBounds` cannot say it:
+/// flutter_map builds it with `LatLngBounds.worldSafe`, which clips at ±180 and
+/// would send one side of the frame only (#749). Latitude never wraps, so north
+/// and south still come from `visibleBounds`. The width is capped at 360 (zoomed
+/// out past one world).
+Map<String, double> posterBoundsFromCamera(MapCamera camera) {
+  final visible = camera.visibleBounds;
+  final widthDeg =
+      camera.size.width / (256 * pow(2, camera.zoom)) * 360;
+  final west = camera.center.longitude - min(widthDeg, 360.0) / 2;
+  return {
+    'north': visible.north,
+    'south': visible.south,
+    'east': widthDeg >= 360
+        ? west + 360
+        : camera.center.longitude + widthDeg / 2,
+    'west': west,
+  };
+}
 
 class _FrameMaskPainter extends CustomPainter {
   final Rect frameRect;
@@ -3033,10 +3050,13 @@ class _FrameMaskPainter extends CustomPainter {
 class FramePickerOverlay extends StatefulWidget {
   final AnimatedMapController mapController;
 
-  /// Invoked with the map's current viewport bounds, the chosen orientation
+  /// Invoked with the map's current viewport bounds (the poster API's
+  /// `{north, south, east, west}` map, see [posterBoundsFromCamera]), the chosen
+  /// orientation
   /// ('landscape'/'portrait') and the chosen paper size (see
   /// [kPosterPaperSizes]) when the user taps "Next".
-  final void Function(LatLngBounds bounds, String orientation, String paperSize) onNext;
+  final void Function(
+      Map<String, double> bounds, String orientation, String paperSize) onNext;
   final VoidCallback onCancel;
 
   const FramePickerOverlay({
@@ -3058,7 +3078,8 @@ class _FramePickerOverlayState extends State<FramePickerOverlay> {
       _orientation = _orientation == 'landscape' ? 'portrait' : 'landscape');
 
   void _confirm() {
-    final bounds = widget.mapController.mapController.camera.visibleBounds;
+    final bounds =
+        posterBoundsFromCamera(widget.mapController.mapController.camera);
     widget.onNext(bounds, _orientation, _paperSize);
   }
 
