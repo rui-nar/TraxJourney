@@ -36,7 +36,7 @@ from typing import Annotated, List, Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse
 from models.db import get_session
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlmodel import select
 
 from api.deps import get_current_user
@@ -45,6 +45,7 @@ from models.project_db import DBPosterJob
 from models.user import UserInfo
 from src.billing.entitlements import brand_mark_removable
 from src.poster.poster_job_runner import run_poster_job
+from src.poster.tile_stitcher import normalise_bounds
 from src.jobs.queue import QUEUE_POSTER, enqueue
 from src.poster.poster_renderer import (
     _TITLE_SCALE_MAX,
@@ -63,10 +64,21 @@ _DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 # ── Request/response schemas ──────────────────────────────────────────────────
 
 class BoundsIn(BaseModel):
+    """The poster's frame, in degrees. Longitudes are continuous: a frame
+    across the 180th meridian is ``west 170, east 190``, and ``west > east``
+    is read as crossing too (issue #749). Stored and rendered normalised
+    (``normalise_bounds``); a box it refuses is a 422."""
     north: float
     south: float
     east: float
     west: float
+
+    @model_validator(mode="after")
+    def _normalise(self) -> "BoundsIn":
+        normalised = normalise_bounds(self.model_dump())
+        self.north, self.south = normalised["north"], normalised["south"]
+        self.east, self.west = normalised["east"], normalised["west"]
+        return self
 
 
 class TitlePositionIn(BaseModel):
