@@ -2,7 +2,7 @@
 // F; paper-size selector added alongside the orientation toggle). Mirrors
 // map_panel_locate_me_test.dart's pattern of pumping a real FlutterMap with
 // an AnimatedMapController(vsync: const TestVSync()) so the controller is
-// actually attached and `_confirm`'s `camera.visibleBounds` read succeeds.
+// actually attached and `_confirm`'s camera read succeeds.
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -66,7 +66,7 @@ void main() {
       final controller = AnimatedMapController(vsync: const TestVSync());
       addTearDown(controller.dispose);
       String? reportedPaperSize;
-      LatLngBounds? reportedBounds;
+      Map<String, double>? reportedBounds;
       String? reportedOrientation;
 
       await _pump(

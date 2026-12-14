@@ -1,9 +1,11 @@
 // Pure-function tests (mirrors photo_match_test.dart's style — no widget
 // pump needed) for the frame-picker's screen-rect layout and the
-// LatLngBounds -> poster-API-bounds conversion (issue #14, unit F).
+// MapCamera -> poster-API-bounds conversion (issue #14, unit F; #749).
+
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart' show Size;
-import 'package:flutter_map/flutter_map.dart' show LatLngBounds;
+import 'package:flutter_map/flutter_map.dart' show Epsg3857, MapCamera;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:traxjourney_client/src/projects/map_panel.dart';
@@ -45,20 +47,57 @@ void main() {
     });
   });
 
-  group('posterBoundsFromLatLngBounds', () {
-    test('maps LatLngBounds fields to the {north,south,east,west} API shape',
-        () {
-      final bounds = LatLngBounds(
-        const LatLng(10.0, 20.0),
-        const LatLng(5.0, 15.0),
-      );
+  group('posterBoundsFromCamera', () {
+    MapCamera cameraAt(LatLng center, double zoom,
+            {Size size = const Size(800, 600)}) =>
+        MapCamera(
+          crs: const Epsg3857(),
+          center: center,
+          zoom: zoom,
+          rotation: 0,
+          nonRotatedSize: size,
+        );
 
-      expect(posterBoundsFromLatLngBounds(bounds), {
-        'north': 10.0,
-        'south': 5.0,
-        'east': 20.0,
-        'west': 15.0,
-      });
+    // The zoom at which an 800 px wide map shows [degrees] of longitude.
+    double zoomShowing(double degrees) =>
+        math.log(800 * 360 / (degrees * 256)) / math.ln2;
+
+    test('a camera centred on the date line gives a box past 180', () {
+      final b = posterBoundsFromCamera(
+          cameraAt(const LatLng(-17, 180), zoomShowing(20)));
+      expect(b['west'], closeTo(170, 1e-6));
+      expect(b['east'], closeTo(190, 1e-6));
+    });
+
+    test('visibleBounds clips that same frame at 180 (the #749 cause)', () {
+      final camera = cameraAt(const LatLng(-17, 180), zoomShowing(20));
+      expect(camera.visibleBounds.east, lessThanOrEqualTo(180));
+      expect(camera.visibleBounds.west, greaterThanOrEqualTo(-180));
+    });
+
+    test('a camera west of the date line gives a box below -180', () {
+      final b = posterBoundsFromCamera(
+          cameraAt(const LatLng(-17, -180), zoomShowing(20)));
+      expect(b['west'], closeTo(-190, 1e-6));
+      expect(b['east'], closeTo(-170, 1e-6));
+    });
+
+    test('an ordinary camera gives the same box as visibleBounds', () {
+      final camera = cameraAt(const LatLng(48, 2), 6);
+      final b = posterBoundsFromCamera(camera);
+      final v = camera.visibleBounds;
+      expect(b['north'], v.north);
+      expect(b['south'], v.south);
+      expect(b['west'], closeTo(v.west, 1e-3));
+      expect(b['east'], closeTo(v.east, 1e-3));
+    });
+
+    test('a camera zoomed out past one world gives a width of exactly 360',
+        () {
+      final b = posterBoundsFromCamera(
+          cameraAt(const LatLng(10, -0.1), 0, size: const Size(1600, 900)));
+      expect(b['east']! - b['west']!, 360.0);
+      expect(b['west'], closeTo(-180.1, 1e-9));
     });
   });
 }
