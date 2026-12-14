@@ -1,0 +1,309 @@
+# Choose the rail line — Plan for #780
+
+## Problem
+
+Some train legs can follow more than one real rail line between the same two stations. Paris Est → Strasbourg runs on the LGV Est (438 km) or the classic line through Nancy (500 km). Copenhagen → Odense runs via Køge Nord (157 km) or via Roskilde (160 km). Hamburg → Munich runs via Hannover and Würzburg (776 km) or via Berlin (934 km).
+
+The rail resolver picks one line and throws the others away. Since #764, it picks the shortest among relations whose ends fit the stations equally well. A traveller who took the other train can only fix the map by redrawing the track by hand, point by point.
+
+The #764 review also found that a train matched by MOTIS, but with no track shape, ignores the intermediate stops it does have. That finding is R1-2 in `docs/reviews/fix-764-relation-tiebreak.md`. So a train calling at Roskilde can still be drawn via Køge Nord.
+
+Owner decisions, 2026-12-14:
+- The choice is shown as a quiet hint, never a prompt.
+- At most 3 alternatives are offered.
+- Each line is labelled with a station name ("via Nancy"), which needs station names in the rail stores.
+- The chooser shows every line on a map preview.
+
+## Current state
+
+- **Resolver** (`src/services/overpass_service.py`):
+  - `_resolve_rail` tries strategy A (`relation_uic`), then B (`relation_endpoints`), then C (`coordinate_dijkstra` or `straight`).
+  - A and B both judge their candidates in `_best_relation_geometry`. It builds `(ends_km, length_km, geom)` for every relation whose ends are within 5 km of the stops. It applies the #764 tie rules and returns one `geom`, dropping the relation's id and tags.
+  - `RailGeometry` carries `polyline`, `strategy`, `degraded` and `source`.
+  - Only the first and last stop reach strategies A and B (`_resolve_rail`, `enriched[0]` and `enriched[-1]`).
+- **Sources:**
+  - `RailSource` is the protocol in `src/services/rail_source.py`, with `LocalRailSource` alongside it.
+  - The Overpass source is in `overpass_service.py`.
+  - Relation elements carry `tags`. The local store keeps only `route` and `name` (`src/rail/store.py`). Overpass keeps every tag.
+- **Rail store** (`src/rail/builder.py`, `src/rail/store.py`, `SCHEMA_VERSION = 4`):
+  - The `station` table holds `osm_type, osm_id, lat, lon, uic`, with no name.
+  - The rail extract keeps every OSM tag (`scripts/build_rail_extract.py`, `LAYER_TAGS` strips only ferry and bus), so station names are already in the published `.osm.pbf` files.
+  - The reader accepts an explicit set of schemas (`_SUPPORTED_SCHEMAS`).
+  - A box rebuilds a store whose sidecar schema differs at its next refresh (`scripts/fetch_rail_data.py`).
+- **Segment:**
+  - Segments are stored as JSON in `segment_json`, with fields defined on `ConnectingSegment` (`src/models/project.py`).
+  - `_resolve_route_job` (`api/segments.py`) writes the verdict through `update_segment_fields`, guarded by the `route_started_at` token.
+  - `edit_segment_track` sets `route_edited` and `route_strategy="manual"`.
+  - `resolve_segment_route` returns 409 on an edited track unless `force` is passed.
+  - The stale-resolver sweep (`src/jobs/route_jobs.py`) skips edited segments and segments with a train number.
+  - Segments reach the app and `.traxj` exports through `ConnectingSegment.to_dict()` (`src/project/project_io.py`). Import validates them through `src/project/traxj_schema.py` `_Segment` (`extra="ignore"`).
+- **App:**
+  - `ActivityPanel._segmentStatusLine` (`flutter_client/lib/src/projects/activity_panel.dart`) shows the pending, failed and approximate route lines under a segment.
+  - `SegmentDialog` (`segment_dialog.dart`) has the "Follow rail lines" choice and "Edit track manually".
+  - `LocationPickerDialog` embeds a `FlutterMap` with a `PolylineLayer`, which is the closest map-preview pattern.
+  - `flutter_client/lib/src/map/polyline_decoder.dart` decodes Google-encoded polylines.
+
+## Decisions
+
+1. **A "line" is a group of relations that run the same way.** Two kept candidates belong to the same line when each has at least 90 % of its points (sampled every 2 km) within 1 km of the other. The line is drawn with the candidate the #764 rules would pick within the group. Paris Est → Strasbourg has 32 relations but two or three lines. *Ruled out:* offering relations, which would list 25 copies of the LGV; grouping by length alone, which puts different lines of similar length (157 against 160 km) together.
+2. **Up to 3 lines, offered only when there are at least 2, from strategies A and B only.**
+   - The default is the line the #764 rules choose today, so nothing changes for anyone who never opens the chooser.
+   - The other lines are ordered by length.
+   - Each must pass `_rail_length_ok`, as the drawn line does.
+   - Strategy C, `straight`, `motis_trip` and manual tracks offer no lines.
+   - *Ruled out:* offering lines from strategy C. It is one Dijkstra path with no relations behind it.
+3. **Each line is labelled with the station that tells it apart.**
+   - The line's distinctive stretch is its points more than 5 km from every other line.
+   - Its label is "via <name>", using the named station nearest the middle of that stretch within 10 km.
+   - Fallbacks, in order: the name of the relation the line is drawn with, then "Line N".
+   - The shortest line is marked `shortest`.
+   - Overpass-backed lookups get relation names only. Asking Overpass for station names would add a request against an API that has banned this deployment once (#345).
+4. **The rail store gains station names: schema 5.**
+   - `station.name` holds OSM `name`, nullable.
+   - The reader accepts schemas 1–5. A store of schema 4 or older answers with no names, so its labels fall back.
+   - The box rebuilds each store at its next monthly refresh, because the sidecar's schema changes. The published `.osm.pbf` files already carry the names, so no extract change and no manifest change are needed.
+   - *Ruled out:* a separate names table fetched at resolve time. It would be the same data with a second lookup path.
+5. **The segment stores the lines' identity and a small preview, not their full tracks.**
+   - Each entry in `route_lines` holds `key`, `label`, `length_km`, `relation_ids`, `shortest`, and `preview`. The preview is a Google-encoded polyline of at most 150 points, about 600 bytes.
+   - Three lines therefore add about 2 KB per segment to the trip payload and the export.
+   - Choosing a line re-resolves the segment with that line preferred. The segment shows "Resolving route…" as any resolve does. Against local stores this takes a few seconds.
+   - *Ruled out:* storing every line's full track, which would triple a rail segment's share of `/meta` (#276, the map-load work).
+6. **A choice survives re-resolves.**
+   - Every resolve of a segment whose line the user chose passes that line's `relation_ids` as a preference. The resolver draws the line containing any of those relations, when it still exists. This covers retries, sweeps and a later `RESOLVER_VERSION` bump.
+   - When no line contains them, the default is drawn, `route_line_chosen` is cleared and `route_line_lost` is set. The hint then says so.
+   - Changing the segment's endpoints, date or train number clears the choice, because it belonged to another leg.
+   - *Ruled out:* pinning the geometry the way a manual edit does. That would freeze the line against data fixes like #359 or #764.
+7. **Intermediate stops choose the line when the user has not.**
+   - When a resolve has more than two stops and no preference (a MOTIS match without a shape), the line whose track passes nearest the intermediate stops is drawn. Nearest means the smallest mean distance from each stop to the line.
+   - This fixes R1-2.
+   - A user's choice still wins over the stops.
+8. **The app: a quiet hint and a chooser.**
+   - **The hint** appears under a train segment whose `route_lines` has at least 2 entries, that is resolved, not degraded and not manually edited. It reads "via Champagne-Ardenne TGV · 438 km · 1 other line ›", in `labelSmall` and the panel's muted colour, not a warning colour. With `route_line_lost` it reads "Your chosen line is no longer in the map data · 2 lines ›". Tapping it opens the chooser.
+   - **The segment dialog** shows the same choice as a "Line" row under "Follow rail lines".
+   - **The chooser** is a bottom sheet below 600 px wide and a dialog above. A map shows every line's preview: the selected one in `kColorTrain`, the others grey and dashed. Below it is a list of radio tiles (label, length, "shortest", relation name as subtitle) with Cancel and Save.
+   - Save calls the new endpoint.
+   - On a manually edited segment the hint is not shown. The dialog row asks first with the existing "Discard manual route edits?" confirm, then passes `force`.
+9. **No `RESOLVER_VERSION` bump in this change.** Offering lines does not change the drawn geometry, so it fails the bump test in `route_jobs.py`. Existing segments get their lines at their next resolve. #764's bump to 2, not yet released, already re-resolves every rail segment once that release ships; see Open decisions.
+
+## Review envelope
+
+REVIEW.md defaults apply, with these additions:
+- **One new endpoint on the existing trip boundary.** `PUT …/segments/{seg_id}/route-line` takes the same `min_role="editor"` as the track edit. Its input is a line key, which must be one of the segment's own stored keys.
+- **Concurrency.** The new endpoint triggers a resolve exactly as `resolve-route` does. It stamps `route_started_at`, so the existing token guard in `_resolve_route_job` decides between racing resolves. No new locking.
+- **Scale.**
+  - Lines are built from candidates strategies A and B already score, so there is no extra Dijkstra work. Labels add at most 3 store station lookups per resolve.
+  - The payload grows by about 2 KB per segment that has lines. Most segments have none.
+  - The store schema change rebuilds each region's store once on each box, at its next scheduled refresh.
+
+## Boundaries crossed
+
+- **API, additive.**
+  - Segment dicts gain `route_lines`, `route_line`, `route_line_chosen` and `route_line_lost`. Older apps ignore them.
+  - New endpoint: `PUT /api/projects/{trip_id}/segments/{seg_id}/route-line`.
+  - A new app on an older server finds no `route_lines`, so it shows no hint and never calls the endpoint.
+- **Stored data.**
+  - The new fields go into `segment_json`, defaulting to `[]`, `None`, `False` and `False` for existing rows. No migration.
+- **Export format (`.traxj`).**
+  - `_Segment` gains the four fields, so an exported trip keeps the user's choice.
+  - An older export lacks them and imports with the defaults.
+  - An older app version ignores them on import (`extra="ignore"`).
+- **Rail store schema 4 → 5.**
+  - The reader accepts 1–5, so code can ship before the data.
+  - The builder writes 5.
+  - The CI corpus gate builds stores with the repository's code, so it builds 5 from the first run after merge.
+  - Boxes rebuild at their next refresh. Until then labels fall back to relation names.
+  - Manifest: unchanged.
+
+## Conventions
+
+These are contracts between units. The units in wave 2, and the app unit in wave 1, build against them rather than against each other's code.
+
+- **Resolver result.**
+  - `RailGeometry` gains `lines: list[RailLine]` (empty unless at least 2 lines), `line_key: Optional[str]` (the drawn line's key, or None), and `preference_found: Optional[bool]` (None when no preference was given).
+  - `RailLine` is a dataclass in `overpass_service.py` with these fields:
+    - `key: str`, which is `"r<smallest relation id in the line>"`;
+    - `label: str`;
+    - `length_km: float`, rounded to 0.1;
+    - `relation_ids: list[int]`, sorted;
+    - `shortest: bool`;
+    - `preview: str`, a Google-encoded polyline, precision 5, at most 150 points.
+  - It has a `to_dict()` that gives these same keys.
+- **Resolver entry point.** `get_rail_geometry(stops, prefer_relations: Optional[Sequence[int]] = None) -> RailGeometry`. It keeps its existing behaviour when `prefer_relations` is None and there are two stops.
+- **Station names.** `RailSource.stations_near(lat, lon, radius_m) -> list[dict]` returns `{"lat", "lon", "name"}` per named station, nearest first. The local source reads schema 5's `station.name` and returns `[]` from older stores. The Overpass source returns `[]`.
+- **Segment fields.** `route_lines: list[dict]` holds `RailLine.to_dict()` entries, 0 or 2–3 of them. The others are `route_line: Optional[str]`, `route_line_chosen: bool = False` and `route_line_lost: bool = False`.
+- **Endpoint.**
+  - `PUT /api/projects/{trip_id}/segments/{seg_id}/route-line` takes the body `{"key": str, "force": bool = False}`.
+  - It returns 202 `{"status": "pending", "route_status": "pending"}`.
+  - Errors:
+    - 404: unknown trip or segment;
+    - 400: not a train segment, or `key` not in its `route_lines`;
+    - 409: `route_edited` is set and `force` is false.
+
+## Open decisions
+
+- **Release timing against #764.** #764 (merged, not released) bumps `RESOLVER_VERSION` to 2, which re-resolves every rail segment once its release is deployed.
+  - If #780 ships in that same release, every segment gets its lines from that one sweep.
+  - If #764 is released first, existing segments only get lines when something else re-resolves them.
+  - The owner decides at release time. The recommendation is one release for both if #780 lands within about two weeks; otherwise release #764 alone, because the December rail data depends on it. Then either accept that lines appear gradually, or bump to 3 in a follow-up and record why.
+
+## Execution units
+
+### Wave 1
+
+#### U1 — Rail store: station names (schema 5)
+
+- **Goal:** a rail store built by this code holds each station's OSM name, and the local source can list named stations near a point.
+- **Scope:**
+  - `src/rail/builder.py`, `src/rail/store.py`, and `src/services/rail_source.py` (the `RailSource` protocol and `LocalRailSource`);
+  - tests: a new `tests/test_rail_store_schema5.py`, plus `tests/test_rail_store.py` and `tests/test_rail_source.py` where they pin the schema number.
+- **Context:**
+  - Read Decision 4, Boundaries crossed (rail store) and Conventions (station names).
+  - Example to follow: the schema 3 → 4 change, which shows how a version joins `_SUPPORTED_SCHEMAS` with a comment saying what older versions lack. Its tests are in `tests/test_rail_store_schema4.py`.
+  - `nearest_station` shows how the R-tree is queried in metres.
+- **Do:**
+  1. `builder.py`: add `name TEXT` to `station` and fill it from the OSM `name` tag for node, way and relation stations. Set `SCHEMA_VERSION = 5`.
+  2. `store.py`:
+     - accept 1–5, with a comment line for 5;
+     - add `stations_near(lat, lon, radius_m) -> list[dict]`, returning `{lat, lon, name}`, named stations only, nearest first, in metres;
+     - return `[]` for stores of schema 4 or older.
+  3. `rail_source.py`: add `stations_near` to the protocol. `LocalRailSource.stations_near` merges the stores covering the point and sorts by distance, as `nearest_station` does.
+- **Acceptance:**
+  - A store built from a small fixture `.osm.pbf` with named and unnamed stations reports `user_version` 5. `stations_near` returns the named ones nearest first and leaves out the unnamed ones.
+  - A schema 4 store opens and returns `[]` from `stations_near`, and every other lookup answers as before.
+  - Built from `E:\Dev\rail764\rail-france\france-rail.osm.pbf` (December 2026), the France store returns a station named "Nancy" (or "Nancy Ville") within 2 km of (48.6898, 6.1744).
+  - The existing rail store, source and corpus tests pass. `pytest --collect-only -q` over the whole suite passes.
+- **Out of scope:** the resolver; the extract script; ferry and bus layers (their stores get the column too, empty, since the builder is shared; nothing reads it).
+- **Latitude:** how `stations_near` is indexed and merged across stores.
+- **Escalate if:**
+  - the rail `.osm.pbf` lacks `name` on stations;
+  - `scripts/fetch_rail_data.py` does not rebuild a store whose schema changed;
+  - a file outside Scope is needed (X3).
+- **Depends on:** nothing.
+
+#### U4 — App: the hint and the chooser
+
+- **Goal:** a user sees a quiet hint under a train segment that has other lines, opens a chooser with a map preview, and saves a line.
+- **Scope:**
+  - in `flutter_client/lib/src/projects/`: `activity_panel.dart` (`_segmentStatusLine`), `segment_dialog.dart` (a "Line" row), a new `route_line_chooser.dart`, `project_service.dart` (`setRouteLine`) and `project_segment_crud_mixin.dart` (a notifier method that marks the segment pending and calls the service);
+  - tests: new `flutter_client/test/route_line_hint_test.dart` and `flutter_client/test/route_line_chooser_test.dart`.
+- **Context:**
+  - Read Decisions 5, 6 and 8, and Conventions (segment fields, endpoint).
+  - Examples to follow:
+    - `segment_degraded_route_indicator_test.dart`, for pumping the panel with a segment map;
+    - `LocationPickerDialog`, for a `FlutterMap` with a `PolylineLayer` in a dialog;
+    - `resolveTrainRoute` in `project_service.dart` and `project_segment_crud_mixin.dart`, for the call and the pending state;
+    - `polyline_decoder.dart`, for decoding `preview`;
+    - `design_tokens.dart` for `kColorTrain`.
+  - Use design tokens for all colours.
+- **Do:**
+  1. Hint (Decision 8): only for train segments with at least 2 `route_lines`, `route_status == 'resolved'`, not degraded, not `route_edited`. It has the text with the line count, the lost variant, and a tap that opens the chooser.
+  2. Chooser:
+     - a bottom sheet below 600 px wide, a dialog above;
+     - a map fitted to all previews: selected line `kColorTrain`, others grey and dashed;
+     - radio list tiles with label, length, "shortest" and subtitle;
+     - Save disabled until the selection differs from `route_line`.
+  3. Segment dialog: a "Line" row under "Follow rail lines" when the segment has lines. On an edited segment it confirms with the existing discard dialog and sends `force`.
+  4. Service and notifier: `PUT …/route-line`, then mark the segment pending, as a retry does.
+- **Acceptance:**
+  - Widget tests:
+    - The hint shows with 2 and with 3 lines.
+    - The hint is hidden with 0 or 1 lines, and when pending, degraded or edited.
+    - The lost text shows when `route_line_lost`.
+    - Tapping the hint opens the chooser.
+    - The chooser lists every line with its label and length, marks the current one, and keeps Save disabled until another is picked.
+    - Saving calls the service with the picked key.
+    - The bottom sheet shows on a 400 px wide screen and the dialog on 1200 px.
+  - `flutter analyze` is clean, and `flutter test` passes.
+- **Out of scope:** the server; tapping a line on the map to select it (list selection only); any change to how the main map draws segments.
+- **Latitude:** widget structure, and where the chooser's map fit is computed.
+- **Escalate if:**
+  - the segment map the panel receives does not carry new server fields through unchanged (it would need a change to the payload mapping outside Scope);
+  - a file outside Scope is needed (X3).
+- **Depends on:** nothing; it builds against Conventions.
+
+### Wave 2
+
+#### U2 — Resolver: lines, labels, preference and stops
+
+- **Goal:** `get_rail_geometry` returns up to 3 labelled lines, draws a preferred line when asked, and lets intermediate stops choose.
+- **Scope:**
+  - `src/services/overpass_service.py`;
+  - tests: a new `tests/test_rail_lines.py`, plus `tests/test_rail_issue_764.py` and `tests/test_rail_relation_roles.py` if a signature they call changes.
+- **Context:**
+  - Read Decisions 1, 2, 3 and 7, and Conventions (resolver result, entry point, station names).
+  - Examples to follow:
+    - `tests/test_rail_issue_764.py`, for building synthetic relations and a fake source;
+    - `_best_relation_geometry`'s `kept` list, which already holds every candidate.
+  - Python's `polyline` library is already a dependency (`src/models/track_edit.py`).
+- **Do:**
+  1. `_best_relation_geometry` keeps its winner rule and also returns the kept candidates with their relation ids. Thread this through `_route_relation_segment`, `_via_route_relations` and `_via_train_relations_endpoints` without changing which polyline is drawn when there is no preference.
+  2. Group the candidates into lines (Decision 1), keep at most 3 (Decision 2), and label them (Decision 3) with `source.stations_near`. Add `OverpassRailSource.stations_near` returning `[]`.
+  3. `prefer_relations`: draw the line containing any of them and set `preference_found`.
+  4. More than two stops and no preference: draw the line nearest the intermediate stops (Decision 7).
+  5. Fill `RailGeometry.lines` and `line_key`.
+- **Acceptance:**
+  - Unit tests on synthetic relations:
+    - two lines plus a near-duplicate of one give exactly 2 lines;
+    - five distinct lines give 3;
+    - one line gives `lines == []`;
+    - the drawn polyline is the same as today with no preference;
+    - `prefer_relations` draws the other line and sets `preference_found`, and an unknown id gives the default with `preference_found=False`;
+    - three stops with the middle one on the longer line draw the longer line;
+    - labels use `stations_near` when it returns names and fall back to the relation name, then "Line N".
+  - On a France store built by U1 from the December 2026 extract, Paris Est → Strasbourg gives at least 2 lines: the drawn one about 438 km, another about 500 km labelled with a station within 15 km of Nancy.
+  - The route corpus on the December stores (`E:\Dev\rail764`, rebuilt with U1's builder) still gives all 12 rail legs pass.
+  - `tests/test_rail_*.py`, `tests/test_overpass_*.py` and `tests/test_route_corpus.py` pass. Collect-only over the suite passes.
+- **Out of scope:** segments and the API; ferry and bus resolvers; `RESOLVER_VERSION`.
+- **Latitude:** how candidates are threaded out (a richer return type or a second function), and the sampling used for grouping, within Decision 1's thresholds.
+- **Escalate if:**
+  - grouping puts the LGV and the Nancy line together, or splits the LGV into more than one line, on the December France store;
+  - a file outside Scope is needed (X3).
+- **Depends on:** U1.
+
+#### U3 — Segments: store, choose and keep the line
+
+- **Goal:** a resolved train segment stores its lines, the new endpoint switches the line, and every later resolve keeps the user's choice.
+- **Scope:**
+  - `src/models/project.py` (`ConnectingSegment` fields and `to_dict`/`from_dict`), `src/project/repo_row_mappers.py`, `src/project/traxj_schema.py`, `api/segments.py` (the resolve job, the new endpoint, clearing the choice in the segment update), and `src/jobs/route_jobs.py` only if a sweep must pass the preference;
+  - tests: a new `tests/test_segment_route_line_api.py`, plus `tests/test_segment_track_edit_api.py` and `tests/test_project_io.py` where they enumerate segment fields.
+- **Context:**
+  - Read Decisions 5, 6 and 9, Boundaries crossed, and Conventions (resolver result, entry point, segment fields, endpoint).
+  - Examples to follow:
+    - `resolve_segment_route`, for the trigger, the 409 on `route_edited`, `route_started_at` and enqueueing;
+    - `edit_segment_track`, for a payload write;
+    - `tests/test_segment_track_edit_api.py`, for the API test harness.
+  - Stub `get_rail_geometry` in tests; U2 builds the real one in parallel.
+- **Do:**
+  1. Add the four fields, with defaults, to `ConnectingSegment`, its mappers and `_Segment`.
+  2. `_compute_segment_geometry`: pass `prefer_relations` when `route_line_chosen` holds the chosen line's ids, and return the lines, key and `preference_found` to the job.
+  3. `_resolve_route_job`: write `route_lines`, `route_line`, and `route_line_lost` (true only when a preference was given and not found, which also clears `route_line_chosen`). A non-rail result, such as `motis_trip` or `straight`, clears `route_lines`.
+  4. The new endpoint, per Conventions: it validates the key, sets `route_line_chosen` and `route_line` and stamps pending in one payload write, then enqueues the resolve with the preference.
+  5. The segment update that changes endpoints, date or train number clears `route_line_chosen` and `route_line_lost`.
+- **Acceptance:**
+  - API tests with a stubbed resolver:
+    - a resolve stores 3 lines;
+    - PUT with a stored key gives 202 and a resolve that receives `prefer_relations`;
+    - an unknown key gives 400, a non-train segment 400, and an edited segment 409 without `force` and 202 with it;
+    - a lost preference sets `route_line_lost` and clears `route_line_chosen`;
+    - a later automatic resolve passes the stored preference;
+    - an endpoint change clears the choice;
+    - a `motis_trip` result clears the lines.
+  - `.traxj`: an export then import round trip keeps the four fields, and an older export without them imports with the defaults.
+  - The existing segment, route-job and project IO tests pass. Collect-only over the suite passes.
+- **Out of scope:** the resolver's internals; the app; `RESOLVER_VERSION`.
+- **Latitude:** where the preference is read inside the job, and the response model's name.
+- **Escalate if:**
+  - the stale or degraded sweeps resolve without going through the job's preference path;
+  - a file outside Scope is needed (X3).
+- **Depends on:** nothing in code (it builds against Conventions). It merges after U2, because it uses `RailGeometry.lines`.
+
+## Definition of done
+
+- On the December 2026 France data, Paris Est → Strasbourg resolves on the LGV and stores at least 2 lines, one labelled with a station near Nancy.
+- In the app, that segment shows "via … · 438 km · 1 other line ›". Picking the Nancy line redraws the segment on it after "Resolving route…", and a later retry keeps it.
+- A train matched by MOTIS without a shape, with an intermediate stop on the longer line, is drawn on that line.
+- A segment with one line, a manual track, a `motis_trip` track or a straight line shows no hint.
+- Rail store schema 5 holds station names; a schema 4 store still answers with relation-name labels.
+- The route corpus still passes all 12 rail legs on the December stores.
+- The new fields round-trip through a `.traxj` export.
+- Unit, API and widget tests cover each of the above. `flutter analyze` is clean, and the full pytest and flutter test suites pass on CI.
