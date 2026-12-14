@@ -78,3 +78,53 @@ Outcomes (plan revised):
 - R1-7: fixed — `stations_near` is a concrete ABC method returning [] (Conventions, U1).
 - R1-8: fixed — stubbing tests added to U3's Scope.
 - R1-4, R1-5, R1-9: deferred.
+
+## Round 2 — 2026-12-14, reviewed at 5b3a624d (fixes only; Fable reviewer, Opus triager)
+
+Envelope question raised (to the owner):
+1. Once a line is chosen, the app has no way back to automatic: the chooser offers only lines, and dismiss exists only on the lost notice. Intended, or should the chooser offer a way to drop the choice?
+
+### R2-1 — A chosen line that a strategy C resolve does not draw is reported nowhere, and nothing retries it
+- Location: Decision 6, U3 Do 3 and acceptance; src/services/overpass_service.py:396-412, 451-484
+- Trigger: A user saves the Nancy line; a later resolve has A/B fail and C answer coordinate_dijkstra (not degraded) -> route_lines [] and route_line_lost unchanged (False); the default is drawn, no notice, no sweep retries it.
+- Scores: plausible · silent-wrong · silent · cheap · S · local · verified
+- Decision: Fix now — D3
+- Reason: F3, plausible; the revision's "leave the flag as it was" rule creates the path.
+
+### R2-2 — The lost notice has no state gate; dismiss is refused with 400 where it can still show; key null's 202 path can discard a manual track
+- Location: Decision 8, U4 Do 2, Conventions Endpoint, Decision 6b, U3 Do 5; api/segments.py:217-230
+- Trigger: A lost choice and "Follow rail lines" turned off -> notice under a great-circle arc, dismiss gets 400. Separately, key null with the choice drawn enqueues a resolve without checking route_edited -> the job overwrites the manual track and clears route_edited.
+- Scores: plausible · data-loss · user-visible · cheap · S · local · verified (triager corrected impact to data-loss)
+- Decision: Fix now — D3
+- Reason: F2 floor with a plausible trigger.
+
+### R2-3 — The revision requires drawing a line not among the stored ones (new evidence for R1-5)
+- Location: U2 Do 3 and acceptance, Decision 8, U4 Do 3
+- Trigger: A leg with 4+ lines; a refresh reorders the kept 3 so the chosen one is outside -> route_line names a key absent from route_lines.
+- Scores: plausible · wrong-visible · user-visible · cheap · S · local · inferred
+- Decision: Defer — D10
+- Revisit when: U2's France or corpus checks find a real leg with 4+ distinct lines, or U4 must render a route_line key not in route_lines.
+
+### R2-4 — U2's Scope lacks the tests that call the relation helpers directly
+- Location: U2 Scope and Do 1; tests/test_rail_issue_359.py, _363, test_rail_stop_anchor.py, test_vr_hafas.py, test_rail_source.py, test_rail_extract.py
+- Trigger: U2 changes _best_relation_geometry's return -> those tests fail outside Scope -> X3 stop.
+- Scores: plausible · maintainability · user-visible · cheap · S · local · verified
+- Decision: Defer — D10
+- Revisit when: U2 escalates X3 over these files, or changes the return type instead of adding a second function.
+
+### R2-5 — Decision 6b and the Conventions contradict the units they feed
+- Location: Decision 6b vs Decision 6 / U3 Do 5; Conventions resolver result vs U2 Do 3; U4 acceptance "with 1 line"
+- Trigger: An implementer follows Decision 6b and keeps the choice across an endpoint change, or stubs preference_found from the narrower Conventions rule.
+- Scores: plausible · maintainability · user-visible · cheap · S · local · verified
+- Decision: Defer — D10
+- Revisit when: Decision 6, 6b or the Conventions are edited for R2-1/R2-2 (fold the correction in then), or a unit builds against the contradicted text.
+
+Owner, 2026-12-14: table approved, with an override on R2-5: Fix now (its revisit trigger is met by the R2-1/R2-2 edits to the same sections). Envelope answer: add an "Automatic" option to the chooser.
+Override: R2-5 Defer -> Fix now; the contradictions sit in the sections the R2-1/R2-2 fixes rewrite.
+
+Outcomes (plan revised):
+- R2-1: fixed — every rail resolve given a preference flags a choice it did not draw, strategy C and straight included; preference_found defined accordingly; motis_trip clears the flag (Decision 6, Conventions, U2, U3).
+- R2-2: fixed — notice gated like the hint; key null accepted on any train segment, never resolves over a manual track; great-circle paths clear route_line_lost; app mirrors the clears locally (Decisions 6b, 8, Conventions, U3, U4).
+- R2-5: fixed — Decision 6b, Conventions preference_found and U4's "1 line" case corrected.
+- R2-3, R2-4: deferred.
+- Envelope: "Automatic" tile added to the chooser (Decision 8, U4).
