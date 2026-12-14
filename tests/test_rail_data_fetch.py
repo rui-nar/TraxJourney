@@ -910,9 +910,9 @@ def test_the_schema_4_bump_rebuilds_every_store_a_schema_3_fetch_installed(
         assert fetch.installed_build(tmp_path, "europe/luxembourg", layer) == (
             entry["sha256"], SCHEMA_VERSION)
         with RailStore(tmp_path / store_filename("europe/luxembourg", layer)) as store:
-            assert store.schema == SCHEMA_VERSION == 4
+            assert store.schema == SCHEMA_VERSION == 5
 
-    # And having rebuilt once, it converges at schema 4.
+    # And having rebuilt once, it converges at schema 5.
     get, calls = _transport(bodies)
     assert fetch.refresh(tmp_path, get=get) == 0
     assert [c for c in calls if c.endswith(".osm.pbf")] == []
