@@ -69,7 +69,11 @@ MAX_DEGRADE_RETRIES = 5
 #
 # 1 — first stamped generation. Includes #361 (station platforms kept out of
 #     the routing graph); a segment stamped 0 predates the stamp entirely.
-RESOLVER_VERSION = 1
+# 2 — #764: relations whose ends tie within 0.5 km go to the shorter line,
+#     and strategy A scores every relation naming both stations, not the ten
+#     lowest ids (Hamburg -> Munich 934 -> 776 km, Paris Est -> Strasbourg
+#     back on the LGV).
+RESOLVER_VERSION = 2
 
 # The strategies the *rail* resolver produces, and so the only geometry a
 # RESOLVER_VERSION bump says anything about (``RailGeometry.strategy`` in

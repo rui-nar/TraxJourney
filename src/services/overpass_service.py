@@ -606,9 +606,9 @@ def _clean_uic(uic: str) -> str:
 # it (`_RAIL_BBOX_MAX_AREA`). A straight line across France is the worse answer.
 _ENDPOINT_TOLERANCE_KM = 5.0
 
-# How many relation candidates strategy B fetches and scores. It intersects
-# the relations near each end, which can be hundreds at a big station, and each
-# one it keeps costs a geometry fetch and a Dijkstra run.
+# How many relation candidates strategy B scores. It intersects the relations
+# near each end, which can be hundreds at a big station; their geometry comes
+# back in one query, and each one kept costs a Dijkstra run.
 _MAX_RELATION_CANDIDATES = 10
 
 # How many relation candidates strategy A scores. Its candidates are the
@@ -629,6 +629,15 @@ _MAX_UIC_CANDIDATES = 100
 # (438 km) on ends a few tens of metres closer.
 _ENDPOINT_TIE_KM = 0.5
 
+# Lengths this close are the same line, and then the ends decide again. Two
+# relations over one track differ in length only by where they stop near the
+# station, so without this band the end tie would hand the leg to a relation
+# that stops short of the platform (#764 review R1-3). A different line is
+# tens of kilometres longer (LGV 438 km against 500 through Nancy; Copenhagen
+# - Odense 157 against 160), so 1 km or 1 % keeps those apart.
+_LENGTH_TIE_KM = 1.0
+_LENGTH_TIE_RATIO = 0.01
+
 
 def _endpoints_near(
     poly: list[list[float]], lat1: float, lon1: float, lat2: float, lon2: float
@@ -646,7 +655,9 @@ def _best_relation_geometry(
     Candidates whose ends are within ``_ENDPOINT_TOLERANCE_KM`` of the stops
     are kept. Of those, the ends decide — summed distance to the two stops —
     unless they are within ``_ENDPOINT_TIE_KM`` of the best, in which case
-    the shortest routed line wins (#764).
+    the shortest routed line wins (#764) — where lengths within
+    ``_LENGTH_TIE_KM`` or ``_LENGTH_TIE_RATIO`` of the shortest are the same
+    line, and among those the ends decide again.
 
     Shared by strategies A and B so one tolerance governs both: they differ in
     how they *find* candidates, never in how a candidate is judged.
@@ -670,7 +681,10 @@ def _best_relation_geometry(
         return None
     best_ends = min(ends for ends, _, _ in kept)
     tied = [k for k in kept if k[0] - best_ends <= _ENDPOINT_TIE_KM]
-    return min(tied, key=lambda k: (k[1], k[0]))[2]
+    shortest = min(length for _, length, _ in tied)
+    band = max(_LENGTH_TIE_KM, shortest * _LENGTH_TIE_RATIO)
+    same_line = [k for k in tied if k[1] - shortest <= band]
+    return min(same_line, key=lambda k: (k[0], k[1]))[2]
 
 
 def _extract_relation_geometry(

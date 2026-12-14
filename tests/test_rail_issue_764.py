@@ -136,3 +136,28 @@ def test_strategy_a_scoring_is_still_bounded(monkeypatch):
     monkeypatch.setattr(svc, "_best_relation_geometry", counting)
     _route_relation_segment(*STOPS, source=_Source())
     assert seen == [_MAX_UIC_CANDIDATES]
+
+
+def test_on_the_same_line_the_relation_reaching_the_station_wins():
+    """R1-3: within the end tie, a relation that stops short is also shorter.
+
+    Two relations over the same track, one ending 0.4 km short of Paris Est
+    (a missing throat member): length alone would pick the truncated one.
+    Lengths within ``_LENGTH_TIE`` are the same line, and the ends decide.
+    """
+    first = (48.75, 5.0)
+    along = 0.4 / _crow_km(START[0], START[1], *first)
+    cut = (START[0] + (first[0] - START[0]) * along,
+           START[1] + (first[1] - START[1]) * along)
+    reaching = _relation(1, [START, first, END], name="reaching")
+    short = _relation(2, [cut, first, END], name="short")
+    for order in ([reaching, short], [short, reaching]):
+        poly = _best_relation_geometry(order, *START, *END)
+        assert _start_off_km(poly) < 0.05, "the truncated relation won on length"
+
+
+def test_a_resolver_change_that_moves_lines_bumps_the_resolver_version():
+    """R1-1: #764 changes the polyline for unchanged segments (Hamburg -> Munich
+    934 -> 776 km), so segments stamped before it must be swept and redrawn."""
+    from src.jobs.route_jobs import RESOLVER_VERSION
+    assert RESOLVER_VERSION >= 2
