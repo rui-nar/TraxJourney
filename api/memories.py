@@ -888,6 +888,15 @@ class PhotoFromUrlIn(BaseModel):
     )
 
 
+def _upload_owner_dir(memory_id: int, user_info_id: int) -> str:
+    """The upload's access and plan checks; the owner whose tree it goes to."""
+    with get_session() as sess:
+        mem_row = _get_owned_memory(sess, memory_id, user_info_id)
+        owner_dir = _owner_dir_id(sess, mem_row)
+        ensure_can_add(sess, int(owner_dir), mem_row.project_id)
+    return owner_dir
+
+
 @router.post("/{memory_id}/photos", status_code=status.HTTP_201_CREATED,
              response_model=UUIDOut, summary="Upload a photo")
 async def upload_photo(
@@ -897,10 +906,10 @@ async def upload_photo(
 ):
     """Upload a JPEG photo; a 400×400 thumbnail is generated automatically."""
     user_info_id = int(current_user["sub"])
-    with get_session() as sess:
-        mem_row = _get_owned_memory(sess, memory_id, user_info_id)
-        owner_dir = _owner_dir_id(sess, mem_row)
-        ensure_can_add(sess, int(owner_dir), mem_row.project_id)
+    # Every database step of this coroutine goes to the thread pool (#759):
+    # on the event loop, one waiting for SQLite's write lock would stall every
+    # other request to the API.
+    owner_dir = await run_in_threadpool(_upload_owner_dir, memory_id, user_info_id)
     raw = await file.read()
     if len(raw) > _MAX_PHOTO_UPLOAD_BYTES:
         raise HTTPException(
@@ -918,7 +927,8 @@ async def upload_photo(
     # a sync route, since the rest of this handler needs to stay async).
     await run_in_threadpool(_save_photo_files, owner_dir, memory_id, photo_uuid, raw)
     try:
-        placed = _write_memory_photo(memory_id, photo_uuid, owner_dir=owner_dir)
+        placed = await run_in_threadpool(
+            _write_memory_photo, memory_id, photo_uuid, owner_dir=owner_dir)
     except PhotoWriteConflict:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=PHOTO_CONFLICT_DETAIL)
     if not placed:
@@ -1098,6 +1108,17 @@ def delete_photo(
         _delete_photo_files(owner_dir, memory_id, [photo_uuid])
 
 
+
+def _replace_owner_dir(memory_id: int, old_uuid: str, user_info_id: int) -> str:
+    """A replace's access check and the photo it names; the owner's tree."""
+    with get_session() as sess:
+        mem_row = _get_owned_memory(sess, memory_id, user_info_id)
+        owner_dir = _owner_dir_id(sess, mem_row)
+        photos: List[str] = json.loads(mem_row.photos_json or "[]")
+        if old_uuid not in photos:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
+    return owner_dir
+
 @router.put("/{memory_id}/photos/{old_uuid}/replace", status_code=status.HTTP_200_OK,
             response_model=UUIDOut, summary="Replace a photo")
 async def replace_photo(
@@ -1108,12 +1129,8 @@ async def replace_photo(
 ):
     """Replace a photo's bytes with a higher-quality upload, keeping its position in photos_json."""
     user_info_id = int(current_user["sub"])
-    with get_session() as sess:
-        mem_row = _get_owned_memory(sess, memory_id, user_info_id)
-        owner_dir = _owner_dir_id(sess, mem_row)
-        photos: List[str] = json.loads(mem_row.photos_json or "[]")
-        if old_uuid not in photos:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
+    # In the thread pool, as every database step of an upload (#759).
+    owner_dir = await run_in_threadpool(_replace_owner_dir, memory_id, old_uuid, user_info_id)
 
     raw = await file.read()
     if len(raw) > _MAX_PHOTO_UPLOAD_BYTES:

@@ -125,7 +125,9 @@ class TestUploadOffloadsToThread:
             files={"file": ("p.jpg", _jpeg_bytes(), "image/jpeg")},
         )
         assert resp.status_code == 201, resp.text
-        assert calls == [mem_mod._save_photo_files]
+        # Every database step too, not only the decode (#759).
+        assert calls == [mem_mod._upload_owner_dir, mem_mod._save_photo_files,
+                         mem_mod._write_memory_photo]
 
     def test_memory_replace_uses_run_in_threadpool(self, env, monkeypatch):
         client, _, project_id, engine = env
@@ -138,7 +140,8 @@ class TestUploadOffloadsToThread:
         )
         assert resp.status_code == 200, resp.text
         # The decode, file writes and list write all run in the replace core.
-        assert calls == [photo_replace_mod.replace_photo_bytes]
+        # The access check first, off the event loop too (#759).
+        assert calls == [mem_mod._replace_owner_dir, photo_replace_mod.replace_photo_bytes]
 
     def test_journal_upload_uses_run_in_threadpool(self, env, monkeypatch):
         client, _, project_id, engine = env
@@ -150,7 +153,9 @@ class TestUploadOffloadsToThread:
             files={"file": ("p.jpg", _jpeg_bytes(), "image/jpeg")},
         )
         assert resp.status_code == 201, resp.text
-        assert calls == [journal_mod._save_photo_files]
+        # Every database step too, not only the decode (#759).
+        assert calls == [journal_mod._upload_owner_dir, journal_mod._save_photo_files,
+                         journal_mod._write_journal_photo]
 
     def test_journal_replace_uses_run_in_threadpool(self, env, monkeypatch):
         client, _, project_id, engine = env
@@ -163,7 +168,8 @@ class TestUploadOffloadsToThread:
         )
         assert resp.status_code == 200, resp.text
         # The decode, file writes and list write all run in the replace core.
-        assert calls == [photo_replace_mod.replace_photo_bytes]
+        # The access check first, off the event loop too (#759).
+        assert calls == [journal_mod._replace_owner_dir, photo_replace_mod.replace_photo_bytes]
 
 
 # ── Fix 3: corrupt/non-image uploads get a clean 422, not a 500 ───────────────
