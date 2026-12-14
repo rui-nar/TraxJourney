@@ -240,17 +240,23 @@ legs:
     from: {label: Berlin Hbf, lat: 52.5251, lon: 13.3694}
     to: {label: Koeln Hbf, lat: 50.9430, lon: 6.9589}
     regions: [europe/germany, europe/france, europe/netherlands]
-    # measured (2026-12-11 data, #764): relation_endpoints, 572 km, ends
-    # 0.03/0.03 km, via Hagen and Wuppertal; Wolfsburg 0.0, Hannover 0.1,
-    # Hamm 0.0, Magdeburg 44.1 (585 km via Dortmund before #764: both are ICE
-    # routes)
+    # measured (2026-12-13 data): relation_endpoints, 553 km, ends 0.02/0.03
+    # km, on ICE 19 (relation 18799607) via Hagen, Wuppertal and Solingen;
+    # Wolfsburg 0.0, Hannover 0.1, Hamm 0.0, Magdeburg 44. OSM changeset
+    # 193231291 (2026-12-13) removed an old diversion from ICE 19, which now
+    # ends at Koeln Hbf and wins the #764 tie as the shorter line. Before it,
+    # ICE 10 drew 572 km leaving Wuppertal through Duesseldorf; before #764,
+    # 585 km via Dortmund. All three are real ICE paths: the range admits the
+    # Solingen and Duesseldorf ones, and Wuppertal keeps the line in the
+    # Wupper valley rather than on a path that skips it.
     expect:
       max_endpoint_km: 1
-      length_km: [555, 615]
+      length_km: [540, 615]
       via:
         - {label: Wolfsburg, lat: 52.4295, lon: 10.7878, within_km: 2}
         - {label: Hannover Hbf, lat: 52.3766, lon: 9.7410, within_km: 2}
         - {label: Hamm (Westf) Hbf, lat: 51.6780, lon: 7.8077, within_km: 2}
+        - {label: Wuppertal Hbf, lat: 51.2545, lon: 7.1497, within_km: 2}
       avoid:
         - {label: Magdeburg Hbf, lat: 52.1305, lon: 11.6275, within_km: 20}
       strategy_not: [straight]
