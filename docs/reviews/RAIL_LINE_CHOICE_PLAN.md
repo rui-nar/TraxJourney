@@ -128,3 +128,27 @@ Outcomes (plan revised):
 - R2-5: fixed — Decision 6b, Conventions preference_found and U4's "1 line" case corrected.
 - R2-3, R2-4: deferred.
 - Envelope: "Automatic" tile added to the chooser (Decision 8, U4).
+
+## Round 3 — 2026-12-14, reviewed at ee1d3ba4 (fixes only; Fable reviewer, Opus triager)
+
+No envelope questions.
+
+### R3-1 — The app never refreshes the four line fields after a resolve
+- Location: U4 Do 3 and Do 5, Decision 8; flutter_client/lib/src/projects/project_segment_crud_mixin.dart:564-577 (applyResolvedSegment), :487-488 (_pollResolves)
+- Trigger: A user picks the Nancy line -> 202 -> the poll applies the resolve through applyResolvedSegment, which copies a fixed field list -> the map redraws, but the hint names the old line, the chooser shows "Automatic" selected and cannot save it, and a lost flag shows no notice, until reload.
+- Scores: concrete · wrong-visible · user-visible · cheap · S · local · verified
+- Decision: Fix now — D6
+- Reason: The file is in U4's Scope; carry the four fields through applyResolvedSegment and add an acceptance case.
+
+### R3-2 — "Automatic" from the dialog row on an edited segment asks to discard the manual track, then discards nothing
+- Location: Decision 8 (dialog row), U4 Do 4, Conventions Endpoint (key null)
+- Trigger: A user picks a line, edits the track by hand, then saves "Automatic" from the Line row -> discard confirm and force sent -> server 200, choice cleared, manual track kept.
+- Scores: plausible · degraded-ux · user-visible · cheap · S · local · verified
+- Decision: Defer — D10
+- Revisit when: U4 builds the Line row's confirm path (skip the confirm for "Automatic" at no cost), or a user reports a discard prompt after which the manual track stayed.
+
+Owner, 2026-12-14: table approved as is; no fourth round.
+
+Outcomes (plan revised):
+- R3-1: fixed — applyResolvedSegment carries the four line fields; local prefer set on save; acceptance case added (U4 Scope, Do 5, acceptance).
+- R3-2: deferred.

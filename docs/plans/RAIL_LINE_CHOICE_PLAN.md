@@ -220,7 +220,7 @@ These are contracts between units. The units in wave 2, and the app unit in wave
 
 - **Goal:** a user sees a quiet hint under a train segment that has other lines, opens a chooser with a map preview, and saves a line.
 - **Scope:**
-  - in `flutter_client/lib/src/projects/`: `activity_panel.dart` (`_segmentStatusLine`), `segment_dialog.dart` (a "Line" row), a new `route_line_chooser.dart`, `project_service.dart` (`setRouteLine`) and `project_segment_crud_mixin.dart` (a notifier method that marks the segment pending and calls the service);
+  - in `flutter_client/lib/src/projects/`: `activity_panel.dart` (`_segmentStatusLine`), `segment_dialog.dart` (a "Line" row), a new `route_line_chooser.dart`, `project_service.dart` (`setRouteLine`) and `project_segment_crud_mixin.dart` (a notifier method that marks the segment pending and calls the service, and `applyResolvedSegment`);
   - tests: new `flutter_client/test/route_line_hint_test.dart` and `flutter_client/test/route_line_chooser_test.dart`.
 - **Context:**
   - Read Decisions 5, 6, 6b and 8, and Conventions (segment fields, endpoint).
@@ -241,7 +241,7 @@ These are contracts between units. The units in wave 2, and the app unit in wave
      - the current selection is "Automatic" when `route_line_prefer` is empty, else the chosen line;
      - Save is disabled until the selection differs from the current one. Saving "Automatic" sends `key: null`.
   4. Segment dialog: a "Line" row under "Follow rail lines" when the segment has lines and follows rail lines. On an edited segment it confirms with the existing discard dialog and sends `force`.
-  5. Service and notifier: `PUT …/route-line` with a key or `null`. On a 202, mark the segment pending, as a retry does. On a 200 (a dismissal with nothing to redraw), clear `route_line_prefer` and `route_line_lost` locally.
+  5. Service and notifier: `PUT …/route-line` with a key or `null`. On a 202, mark the segment pending, as a retry does, and set `route_line_prefer` locally to the chosen line's `relation_ids` (or `[]` for "Automatic"). When the poll applies the finished resolve, `applyResolvedSegment` in `project_segment_crud_mixin.dart` copies `route_lines`, `route_line`, `route_line_prefer` and `route_line_lost` from the server's segment, with the route fields it copies today (review R3-1). Otherwise the hint, the notice and the chooser's selection read stale state until the trip reloads. On a 200 (a dismissal with nothing to redraw), clear `route_line_prefer` and `route_line_lost` locally.
   6. Local segment updates: when the notifier's segment update changes endpoints, date or train number, or turns "Follow rail lines" off, it clears the same fields locally as the server does (Decisions 6 and 6b), so no stale hint or notice shows until the next reload.
 - **Acceptance:**
   - Widget tests:
@@ -251,6 +251,7 @@ These are contracts between units. The units in wave 2, and the app unit in wave
     - Tapping the hint opens the chooser.
     - The chooser lists "Automatic" and every line with its label and length, marks the current selection ("Automatic" when nothing is chosen), and keeps Save disabled until another is picked. Saving "Automatic" calls the service with `null`.
     - After a local segment update that moves an endpoint or turns "Follow rail lines" off, the hint and notice are gone without a reload.
+    - After a resolve finishes (`applyResolvedSegment` with a server segment whose `route_line`, `route_lines`, `route_line_prefer` and `route_line_lost` differ from local state), the hint names the new drawn line, the chooser selects the new choice, and a newly set `route_line_lost` shows the notice, all without a reload.
     - Saving calls the service with the picked key.
     - The bottom sheet shows on a 400 px wide screen and the dialog on 1200 px.
   - `flutter analyze` is clean, and `flutter test` passes.
