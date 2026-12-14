@@ -633,8 +633,10 @@ _ENDPOINT_TIE_KM = 0.5
 # relations over one track differ in length only by where they stop near the
 # station, so without this band the end tie would hand the leg to a relation
 # that stops short of the platform (#764 review R1-3). A different line is
-# tens of kilometres longer (LGV 438 km against 500 through Nancy; Copenhagen
-# - Odense 157 against 160), so 1 km or 1 % keeps those apart.
+# usually tens of kilometres longer (LGV 438 km against 500 through Nancy),
+# but can be as close as 3 km (Copenhagen - Odense, 157 against 160 via
+# Roskilde): 1 km or 1 % keeps both apart, and widening the band past about
+# 3 km would merge that pair (review R2-1).
 _LENGTH_TIE_KM = 1.0
 _LENGTH_TIE_RATIO = 0.01
 

@@ -52,3 +52,16 @@ Approved by the owner, 2026-12-14 ("table approved"), including R1-2's re-score.
 Owner's answers to the envelope questions:
 - The 100-candidate ceiling also holds for Overpass-backed production: yes.
 - Several legitimate lines between the same stations: the owner asked for a proposal to let the user choose the line. Until that ships, the shorter line is the default.
+
+## Round 2 — 2026-12-14, reviewed at b8e8b7bd (fixes only; Fable reviewer, Opus triager)
+
+### R2-1 — The new length band leaves the Copenhagen -> Odense corpus leg a margin of about 1.4 km, and no unit test pins the band's upper side
+- Location: src/services/overpass_service.py (_LENGTH_TIE_KM, _LENGTH_TIE_RATIO); config/route_corpus.yml (Copenhagen -> Odense); tests/test_rail_issue_764.py
+- Trigger: A monthly OSM refresh moves either line's length by about 1.5 km, then the gate runs -> both lines fall in one band, end noise picks, the leg can flip to Roskilde, "via Koege Nord" FAILs and the extract is refused.
+- Scores: plausible · maintainability · logged · cheap · S · local · verified (triager corrected from inferred)
+- Decision: Defer — D10
+- Reason: Not a floor; the gate refuses the extract before any user sees it. The constant's comment, written in this diff, misdescribed the margin and was corrected.
+- Revisit when: the gate fails Copenhagen -> Odense on a via point, a measurement puts the two lines under 2 km apart, a change touches the band constants (add a two-line test at the band's upper edge then), or the choose-your-line feature ships.
+- Approved by: orchestrator, strictly by REVIEW.md (owner approved round 1's table).
+
+Round 2 produced no Fix now, so the review stops (§6).
