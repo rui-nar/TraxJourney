@@ -139,4 +139,9 @@ class RowMappersMixin:
             route_degrade_retries=sd.get("route_degrade_retries", 0),
             route_resolver_version=sd.get("route_resolver_version", 0),
             route_strategy=sd.get("route_strategy"),
+            # The user's line choice (#780) is destroyed the same way if omitted.
+            route_lines=sd.get("route_lines", []),
+            route_line=sd.get("route_line"),
+            route_line_prefer=sd.get("route_line_prefer", []),
+            route_line_lost=sd.get("route_line_lost", False),
         )
