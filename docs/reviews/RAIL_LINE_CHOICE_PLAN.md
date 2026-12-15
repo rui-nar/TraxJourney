@@ -206,3 +206,25 @@ Floor flag for the owner: I-R1-1 is F3 with a theoretical trigger, kept as a Gua
 - Decision: Defer — D10
 - Revisit when: a route-line save on a numbered segment without a matched track ends with route_line_lost true, or R1-4 or U3-R1-3 is taken up (decide the three together: which stops or params the route-line resolve uses).
 
+
+- I-R1-1 outcome: guard added in 3015a98b (warning log + 3 tests; proven failing without the log line).
+- I-R1-2 and the German label coverage: follow-up issue #784 (labels); I-R1-2 stays deferred.
+
+## Delivery
+
+Owner instruction 2026-12-15: "run silently" — the split was shown, then dispatched; review tables approved by the orchestrator strictly by docs/REVIEW.md.
+
+| Unit | Goal | Route | Rule | Attempts | Escalated | Verified first time | Findings traced |
+|---|---|---|---|---|---|---|---|
+| U1 | Rail store: station names (schema 5) | Sonnet | — | 1 | — | yes | R1-7 |
+| U4 | App: hint, notice, chooser | Sonnet | — | 1 | — | yes | R1-1, R1-3, R2-2, R3-1 |
+| U2 | Resolver: lines, labels, preference, stops | Opus | S2 | 1 | X2 → re-split (U2b) | no (escalated) | R1-6, R2-1, R2-3 |
+| U2b | Labels by best-served station; distinct ways (scope widened to store files) | Opus | S2 | 1 | — | yes | Delivery decisions |
+| U3 | Segments: fields, endpoint, keep the choice | Opus | S4 | 1 | — | yes | R1-2, R1-3, R1-8, U3-R1-1..3 |
+| U3-fix | key null never re-resolves a non-relation track | Opus | S4 | 1 | — | yes | U3-R1-1 |
+| I-guard | Warn when a sub-1e-6 endpoint change clears a choice | Sonnet | — | 1 | — | yes | I-R1-1 |
+
+Notes:
+- U1 edited three tests pinning schema 4 outside its named test files (X3); Scope widened after the fact.
+- U2 escalated on real data (5 lines on Paris Est -> Strasbourg); plan Decisions 2, 3, 4 revised (orchestrator ruling, owner to confirm).
+- Checks on the integrated branch (6a3344b4): full pytest 9783 passed, 41 skipped (one git-dependent test deselected in the container); flutter analyze clean and flutter test 3500 passed (U4 verification; flutter untouched since); route corpus 12 rail legs pass on rebuilt December stores; Paris Est -> Strasbourg +0.5-0.6 s over main.
