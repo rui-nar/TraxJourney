@@ -156,3 +156,27 @@ Outcomes (plan revised):
 ## Delivery decisions
 
 - 2026-12-15, U2 escalated (X2): on the December France data Paris Est -> Strasbourg has 5 distinct lines (LGV 437.5, via Metz 456.0 and 468.7, via Nancy 476.1 and 500.4 km). Decision 2 offered the two shortest alternatives, both via Metz; Decision 3 labelled the Nancy line "via Nancois-Tronville". R2-3's revisit trigger (a real leg with 4+ lines) is met. Orchestrator ruling under the owner's silent-run delegation, for the owner to confirm: labels use the named station that the most route relations stop at (new `station.routes`, schema 5 still unreleased); alternatives are deduplicated by their label against the default line before the 2 shortest are kept. Measured route counts (France store): Strasbourg 87, Metz 48, Nancy 42, Champagne-Ardenne TGV 32, Lorraine TGV 16, Sarrebourg 14, Lutzelbourg 8, Nancois-Tronville 4. Plan Decisions 2, 3, 4, Conventions (station names) and U2's acceptance revised. Re-split: fix unit U2b on Opus, on top of U2's work, scope widened to the store files.
+
+## Unit U3 review — round 1, 2026-12-15, reviewed at 12733d38 (Fable reviewer, Opus triager)
+
+DELIVERY.md §5 point 3 (stored data, export format). No envelope questions. Table approved by the orchestrator under the owner's silent-run delegation.
+
+### U3-R1-1 — key: null treats a matched train's own track as "the choice is drawn" and replaces it
+- Location: api/segments.py:917-920, :966-968, :275-281
+- Trigger: A motis_trip verdict keeps route_line_prefer with lost False; a stale session saves "Automatic" -> 202, resolve with params {} -> the rail resolver overwrites the MOTIS track; nothing restores it.
+- Scores: plausible · data-loss · silent · expensive · S · local · verified
+- Decision: Fix now — D3
+
+### U3-R1-2 — A resolve in flight writes route_line_lost and the preferred line from the choice it loaded, after the choice was dropped
+- Location: api/segments.py:229-242, :275-281, :915-920, :959-964, :521-524
+- Trigger: A resolve is running; the user dismisses (200) or changes date/train -> the job's token still matches -> the notice returns with nothing chosen, or the dropped line stays drawn.
+- Scores: plausible · wrong-visible · user-visible · cheap · S · local · verified
+- Decision: Defer — D10
+- Revisit when: a segment has route_line_lost True with empty route_line_prefer; a user reports the notice returning after dismissal or a dropped line staying drawn under Automatic; or the U3-R1-1 fix changes which key-null calls take the 200 path.
+
+### U3-R1-3 — "Automatic" re-resolves without the train number
+- Location: api/segments.py:966-968
+- Trigger: A numbered train whose shape-less MOTIS stops picked the longer line; the user tries a line then saves "Automatic" -> endpoint default drawn.
+- Scores: plausible · wrong-visible · user-visible · cheap · S · local · verified
+- Decision: Defer — D10
+- Revisit when: the U3-R1-1 fix changes key null's params or redraw rule (decide with R1-4), a numbered non-motis train draws the endpoint default after an Automatic save, or R1-4's trigger fires.
