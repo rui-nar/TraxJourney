@@ -19,10 +19,11 @@ import math
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Optional, Sequence
 from urllib.parse import urlsplit
 
+import polyline as polyline_lib
 import requests
 
 from src.brand import USER_AGENT
@@ -62,6 +63,33 @@ class RailGeometry:
     strategy: str
     degraded: bool
     source: str = "overpass"   # local | overpass — which source answered
+    # Issue #780. The lines strategies A and B found between the stops, empty
+    # unless there are at least two; the drawn line's key (any A or B result,
+    # even with one line); and whether a preference was honoured — None when
+    # none was given, else True only when the drawn line holds a preferred
+    # relation, so a strategy C or straight result reports False.
+    lines: list["RailLine"] = field(default_factory=list)
+    line_key: Optional[str] = None
+    preference_found: Optional[bool] = None
+
+
+@dataclass
+class RailLine:
+    """One way the rail runs between two stops: relations grouped by track (#780).
+
+    ``key`` is ``"r<smallest relation id>"``; ``preview`` is a Google-encoded
+    polyline (precision 5) of at most ``_PREVIEW_POINTS`` points, enough for
+    the chooser's map without storing the full track on the segment.
+    """
+    key: str
+    label: str
+    length_km: float
+    relation_ids: list[int]
+    shortest: bool
+    preview: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
 
 # ÖBB and some HAFAS providers return compound location IDs like
 # "A=1@O=Linz Hbf@X=14280@Y=48290@U=81@L=8100013@…"
@@ -361,11 +389,17 @@ def _local_rail_source() -> Optional[LocalRailSource]:
     return _local_source[1]
 
 
-def get_rail_geometry(stops: list[dict]) -> RailGeometry:
+def get_rail_geometry(
+    stops: list[dict], prefer_relations: Optional[Sequence[int]] = None
+) -> RailGeometry:
     """
     Resolve [[lon, lat], …] rail geometry from stops[0] to stops[-1].
 
     *stops* is a list of dicts with keys lat, lon, and optionally uic.
+
+    *prefer_relations* is the user's chosen line (#780): the line holding any
+    of these relation ids is drawn when strategy A or B still finds it, and
+    ``preference_found`` says whether it was. Empty or None is no preference.
 
     Strategies tried in order:
       A  UIC-based route relations (most precise; requires UIC enrichment).
@@ -390,12 +424,13 @@ def get_rail_geometry(stops: list[dict]) -> RailGeometry:
 
     lat1, lon1 = stops[0]["lat"], stops[0]["lon"]
     lat2, lon2 = stops[-1]["lat"], stops[-1]["lon"]
+    prefer = set(prefer_relations) if prefer_relations else None
 
     result = None
     local = _local_rail_source()
     if local is not None:
         try:
-            result = _resolve_rail(stops, local)
+            result = _resolve_rail(stops, local, prefer)
             result.source = "local"
             if result.degraded:
                 _log.info("local rail source found no route — retrying via Overpass")
@@ -407,9 +442,10 @@ def get_rail_geometry(stops: list[dict]) -> RailGeometry:
             # So this is the one local failure that does not fall back.
             _log.warning("rail bounding box refused locally (%s) — straight-lining", exc)
             result = RailGeometry(
-                _straight(lat1, lon1, lat2, lon2), "straight", True, "local")
+                _straight(lat1, lon1, lat2, lon2), "straight", True, "local",
+                preference_found=False if prefer else None)
     if result is None:
-        result = _resolve_rail(stops, _OVERPASS_SOURCE)
+        result = _resolve_rail(stops, _OVERPASS_SOURCE, prefer)
         result.source = "overpass"
 
     log = _log.warning if result.degraded else _log.info
@@ -418,11 +454,15 @@ def get_rail_geometry(stops: list[dict]) -> RailGeometry:
     return result
 
 
-def _resolve_rail(stops: list[dict], source: RailSource) -> RailGeometry:
+def _resolve_rail(
+    stops: list[dict], source: RailSource, prefer: Optional[set[int]] = None
+) -> RailGeometry:
     """The three strategies, in order, against one source.
 
     Unchanged from what ``get_rail_geometry`` did inline before Phase 3, other
-    than reading its elements from *source*.
+    than reading its elements from *source* — and, since #780, strategies A and
+    B hand back every candidate they scored as well as their winner, so the
+    result can offer the other lines and draw a preferred one (``_lines_result``).
     """
     lat1, lon1 = stops[0]["lat"], stops[0]["lon"]
     lat2, lon2 = stops[-1]["lat"], stops[-1]["lon"]
@@ -448,20 +488,39 @@ def _resolve_rail(stops: list[dict], source: RailSource) -> RailGeometry:
             return None
         return RailGeometry(poly, strategy, False)
 
+    def _accept_lines(
+        poly: list[list[float]], candidates: list[_Candidate], strategy: str
+    ) -> Optional[RailGeometry]:
+        """``_accept``, after choosing which line to draw from *candidates*.
+
+        No candidates is a strategy that scored none of its own (a test double
+        standing in for it): its polyline is the only line there is.
+        """
+        if not candidates:
+            accepted = _accept(poly, strategy)
+            if accepted is not None and prefer:
+                accepted.preference_found = False
+            return accepted
+        return _lines_result(candidates, strategy, stops, source, prefer, _accept)
+
     # Strategy A: try a direct start→end route-relation lookup using the two
     # endpoint UIC codes.  One Overpass query; covers most long-haul trains.
     if enriched[0].get("uic") and enriched[-1].get("uic"):
         try:
-            result = _accept(
-                _via_route_relations([enriched[0], enriched[-1]], source), "relation_uic")
+            found: list[_Candidate] = []
+            result = _accept_lines(
+                _via_route_relations([enriched[0], enriched[-1]], source, found),
+                found, "relation_uic")
         except Exception as exc:  # noqa: BLE001 — fall through to the next strategy
             _log.info("rail strategy A (uic relations) failed: %s", exc)
 
     # Strategy B: two-endpoint route-relation intersection (works without UIC)
     if result is None:
         try:
-            result = _accept(
-                _via_train_relations_endpoints(enriched, source), "relation_endpoints")
+            found = []
+            result = _accept_lines(
+                _via_train_relations_endpoints(enriched, source, found),
+                found, "relation_endpoints")
         except Exception as exc:  # noqa: BLE001 — fall through to the last resort
             _log.info("rail strategy B (endpoint relations) failed: %s", exc)
 
@@ -481,7 +540,8 @@ def _resolve_rail(stops: list[dict], source: RailSource) -> RailGeometry:
             poly = _straight(lat1, lon1, lat2, lon2)
             degraded = True
         result = RailGeometry(
-            poly, "straight" if degraded else "coordinate_dijkstra", degraded)
+            poly, "straight" if degraded else "coordinate_dijkstra", degraded,
+            preference_found=False if prefer else None)
 
     return result
 
@@ -539,11 +599,15 @@ def _find_uic_near(lat: float, lon: float, radius_m: int = 5000) -> Optional[str
 # ---------------------------------------------------------------------------
 
 def _via_route_relations(
-    stops: list[dict], source: Optional[RailSource] = None
+    stops: list[dict], source: Optional[RailSource] = None,
+    candidates: Optional[list[_Candidate]] = None,
 ) -> list[list[float]]:
+    """*candidates*, when given, collects every candidate scored (#780) — for
+    a single stop pair only, since a chain of pairs has no one set of lines."""
     full: list[list[float]] = []
+    collect = candidates if len(stops) == 2 else None
     for i in range(len(stops) - 1):
-        seg = _route_relation_segment(stops[i], stops[i + 1], source)
+        seg = _route_relation_segment(stops[i], stops[i + 1], source, collect)
         if seg is None:
             raise OverpassError("No route relation covers a stop pair")
         full = full + (seg[1:] if full else seg)
@@ -553,7 +617,8 @@ def _via_route_relations(
 
 
 def _route_relation_segment(
-    s1: dict, s2: dict, source: Optional[RailSource] = None
+    s1: dict, s2: dict, source: Optional[RailSource] = None,
+    candidates: Optional[list[_Candidate]] = None,
 ) -> Optional[list[list[float]]]:
     """The best relation serving this stop pair, or None if none is close enough.
 
@@ -574,7 +639,7 @@ def _route_relation_segment(
         uic1, uic2, [(s1["lat"], s1["lon"]), (s2["lat"], s2["lon"])])
     return _best_relation_geometry(
         elements[:_MAX_UIC_CANDIDATES],
-        s1["lat"], s1["lon"], s2["lat"], s2["lon"])
+        s1["lat"], s1["lon"], s2["lat"], s2["lon"], candidates)
 
 
 def _clean_uic(uic: str) -> str:
@@ -649,8 +714,20 @@ def _endpoints_near(
             and _crow_km(lat2, lon2, poly[-1][1], poly[-1][0]) <= _ENDPOINT_TOLERANCE_KM)
 
 
+@dataclass
+class _Candidate:
+    """A relation kept by ``_best_relation_geometry``: its routed track and
+    what the #764 rules judge it on, plus who it is (#780)."""
+    ends_km: float
+    length_km: float
+    geom: list[list[float]]
+    rel_id: Optional[int]
+    name: str
+
+
 def _best_relation_geometry(
-    relations: list[dict], lat1: float, lon1: float, lat2: float, lon2: float
+    relations: list[dict], lat1: float, lon1: float, lat2: float, lon2: float,
+    candidates: Optional[list[_Candidate]] = None,
 ) -> Optional[list[list[float]]]:
     """The candidate that runs between the stops, or None.
 
@@ -663,8 +740,11 @@ def _best_relation_geometry(
 
     Shared by strategies A and B so one tolerance governs both: they differ in
     how they *find* candidates, never in how a candidate is judged.
+
+    *candidates*, when given, is extended with every kept candidate, so the
+    caller can group them into lines (#780) without scoring them twice.
     """
-    kept: list[tuple[float, float, list[list[float]]]] = []
+    kept: list[_Candidate] = []
     for rel in relations:
         geom = _extract_relation_geometry(rel, lat1, lon1, lat2, lon2)
         if not geom or len(geom) < 2:
@@ -678,15 +758,323 @@ def _best_relation_geometry(
             continue
         ends_km = (_crow_km(lat1, lon1, geom[0][1], geom[0][0])
                    + _crow_km(lat2, lon2, geom[-1][1], geom[-1][0]))
-        kept.append((ends_km, _polyline_km(geom), geom))
+        kept.append(_Candidate(ends_km, _polyline_km(geom), geom, rel.get("id"),
+                               (rel.get("tags") or {}).get("name") or ""))
     if not kept:
         return None
-    best_ends = min(ends for ends, _, _ in kept)
-    tied = [k for k in kept if k[0] - best_ends <= _ENDPOINT_TIE_KM]
-    shortest = min(length for _, length, _ in tied)
+    if candidates is not None:
+        candidates.extend(kept)
+    return _pick(kept).geom
+
+
+def _pick(kept: list[_Candidate]) -> _Candidate:
+    """The #764 rules over a non-empty list: see ``_best_relation_geometry``."""
+    best_ends = min(k.ends_km for k in kept)
+    tied = [k for k in kept if k.ends_km - best_ends <= _ENDPOINT_TIE_KM]
+    shortest = min(k.length_km for k in tied)
     band = max(_LENGTH_TIE_KM, shortest * _LENGTH_TIE_RATIO)
-    same_line = [k for k in tied if k[1] - shortest <= band]
-    return min(same_line, key=lambda k: (k[0], k[1]))[2]
+    same_line = [k for k in tied if k.length_km - shortest <= band]
+    return min(same_line, key=lambda k: (k.ends_km, k.length_km))
+
+
+# ---------------------------------------------------------------------------
+# Lines — the relations kept above, grouped by the track they run on (#780)
+# ---------------------------------------------------------------------------
+
+# Two candidates are one line when each has at least _LINE_SHARE of its
+# samples within _LINE_NEAR_KM of the other's track. Samples are at most
+# _LINE_SAMPLE_KM apart, which caps a 1,000 km line at about 500 of them, and
+# distances are looked up through a grid of _LINE_SAMPLE_KM cells, so grouping
+# Paris Est → Strasbourg's 32 candidates of ~6,500 points never compares two
+# full tracks point by point (plan review R1-6).
+#
+# 1 km is wider than a double track or a station's spread of parallel tracks,
+# and far narrower than two lines that share a corridor: the Copenhagen -
+# Odense lines (157 and 160 km) run 12 km apart at Roskilde. 90 % rather
+# than all, because a relation that ends at a different platform, or takes a
+# station bypass, leaves a few samples off the other's track.
+_LINE_SAMPLE_KM = 2.0
+_LINE_NEAR_KM = 1.0
+_LINE_SHARE = 0.9
+_MAX_LINES = 3
+# A line's own stretch is where it is further than this from every other line;
+# its label is the named station nearest the middle of that stretch, within
+# _LABEL_STATION_M (plan Decision 3).
+_LINE_DISTINCT_KM = 5.0
+_LABEL_STATION_M = 10_000
+_PREVIEW_POINTS = 150
+# Mean distances to a train's intermediate stops this close are a tie, which
+# goes to the default line: a stop both lines pass says nothing about which one
+# the train took, and tens of metres between them are mapping noise.
+_STOPS_TIE_KM = 0.5
+
+
+class _Plane:
+    """The equirectangular projection ``_crow_km`` measures in, as x/y km."""
+
+    def __init__(self, lat0: float):
+        self.kx = 111.0 * math.cos(math.radians(lat0))
+
+    def xy(self, lon: float, lat: float) -> tuple[float, float]:
+        return lon * self.kx, lat * 111.0
+
+
+def _resample(points: list, cum: list[float], n: int) -> list[tuple[float, float]]:
+    """*n* points evenly spaced along *points* by the distances in *cum*."""
+    total = cum[-1]
+    if n < 2 or total <= 0:
+        return [tuple(points[0]), tuple(points[-1])]
+    out = []
+    j = 0
+    for i in range(n):
+        at = total * i / (n - 1)
+        while j < len(cum) - 2 and cum[j + 1] < at:
+            j += 1
+        span = cum[j + 1] - cum[j]
+        t = (at - cum[j]) / span if span > 0 else 0.0
+        a, b = points[j], points[j + 1]
+        out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+    return out
+
+
+def _cumulative(xy: list[tuple[float, float]]) -> list[float]:
+    cum = [0.0]
+    for (ax, ay), (bx, by) in zip(xy, xy[1:]):
+        cum.append(cum[-1] + math.hypot(bx - ax, by - ay))
+    return cum
+
+
+def _seg_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+    dx, dy = bx - ax, by - ay
+    d2 = dx * dx + dy * dy
+    t = 0.0 if d2 == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / d2))
+    return math.hypot(px - ax - t * dx, py - ay - t * dy)
+
+
+class _Track:
+    """A candidate's track reduced to samples, with a grid over its segments."""
+
+    def __init__(self, geom: list[list[float]], plane: _Plane):
+        # One pass, a sample every _LINE_SAMPLE_KM and the last point: this
+        # runs over every point of every candidate, so it is the grouping's
+        # floor and kept free of intermediate lists.
+        kx, step, hypot = plane.kx, _LINE_SAMPLE_KM, math.hypot
+        px, py = geom[0][0] * kx, geom[0][1] * 111.0
+        samples = [(px, py)]
+        walked, next_at = 0.0, step
+        for i in range(1, len(geom)):
+            x, y = geom[i][0] * kx, geom[i][1] * 111.0
+            d = hypot(x - px, y - py)
+            while walked + d >= next_at:
+                t = (next_at - walked) / d
+                samples.append((px + (x - px) * t, py + (y - py) * t))
+                next_at += step
+            walked += d
+            px, py = x, y
+        if hypot(px - samples[-1][0], py - samples[-1][1]) > 1e-9 or len(samples) < 2:
+            samples.append((px, py))
+        self.samples = samples
+        self._grid: Optional[dict[tuple[int, int], list[int]]] = None
+
+    def _cells(self) -> dict[tuple[int, int], list[int]]:
+        """Each segment under every cell its bounding box touches. Built on
+        first use: most candidates are only ever compared one way."""
+        if self._grid is None:
+            grid: dict[tuple[int, int], list[int]] = {}
+            c = _LINE_SAMPLE_KM
+            for i, ((ax, ay), (bx, by)) in enumerate(zip(self.samples, self.samples[1:])):
+                for cx in range(math.floor(min(ax, bx) / c), math.floor(max(ax, bx) / c) + 1):
+                    for cy in range(math.floor(min(ay, by) / c), math.floor(max(ay, by) / c) + 1):
+                        grid.setdefault((cx, cy), []).append(i)
+            self._grid = grid
+        return self._grid
+
+    def near(self, x: float, y: float, within_km: float) -> bool:
+        """Does this track pass within *within_km* of (x, y)?
+
+        Only the cells the square around the point overlaps are read: with
+        2 km cells that is at most four for ``_LINE_NEAR_KM``.
+        """
+        grid, c, s = self._cells(), _LINE_SAMPLE_KM, self.samples
+        for gx in range(math.floor((x - within_km) / c), math.floor((x + within_km) / c) + 1):
+            for gy in range(math.floor((y - within_km) / c),
+                            math.floor((y + within_km) / c) + 1):
+                for i in grid.get((gx, gy), ()):
+                    if _seg_dist(x, y, *s[i], *s[i + 1]) <= within_km:
+                        return True
+        return False
+
+    def covered_by(self, other: "_Track") -> bool:
+        """Are at least ``_LINE_SHARE`` of these samples near *other*'s track?"""
+        allowed = len(self.samples) * (1 - _LINE_SHARE)
+        missed = 0
+        for x, y in self.samples:
+            if not other.near(x, y, _LINE_NEAR_KM):
+                missed += 1
+                if missed > allowed:
+                    return False
+        return True
+
+
+@dataclass
+class _Line:
+    members: list[_Candidate]
+    drawn: _Candidate          # the member this line is drawn with
+    track: _Track              # the leader's: what later candidates are compared with
+    ok: bool = True            # passes _rail_length_ok
+
+    def drawn_track(self, plane: _Plane) -> _Track:
+        if self.drawn is self.members[0]:
+            return self.track
+        return _Track(self.drawn.geom, plane)
+
+    @property
+    def relation_ids(self) -> list[int]:
+        return sorted({m.rel_id for m in self.members if m.rel_id is not None})
+
+    @property
+    def key(self) -> str:
+        ids = self.relation_ids
+        return f"r{ids[0]}" if ids else ""
+
+
+def _group_lines(
+    candidates: list[_Candidate], winner: _Candidate, plane: _Plane
+) -> list[_Line]:
+    """The candidates as lines, the winner's first (plan Decision 1).
+
+    Greedy, in the #764 order — the winner, then by ends and length — so each
+    candidate is compared with the first member of each line so far, never with
+    every other candidate. The winner's line is drawn with the winner itself,
+    so the default polyline is exactly what ``_best_relation_geometry`` returns;
+    every other line with whichever of its members the #764 rules pick.
+    """
+    rest = sorted((c for c in candidates if c is not winner),
+                  key=lambda c: (c.ends_km, c.length_km))
+    lines: list[_Line] = []
+    for cand in [winner, *rest]:
+        track = _Track(cand.geom, plane)
+        for line in lines:
+            if track.covered_by(line.track) and line.track.covered_by(track):
+                line.members.append(cand)
+                break
+        else:
+            lines.append(_Line([cand], cand, track))
+    for line in lines[1:]:
+        line.drawn = _pick(line.members)
+    return lines
+
+
+def _lines_result(
+    candidates: list[_Candidate], strategy: str, stops: list[dict],
+    source: RailSource, prefer: Optional[set[int]], accept,
+) -> Optional[RailGeometry]:
+    """Strategy A's or B's result, with its lines (plan Decisions 2, 3, 6, 7).
+
+    The line drawn is, in order: the one holding a preferred relation, among
+    every line found and not only those offered; with more than two stops, the
+    one passing nearest the intermediate ones; otherwise the #764 winner's.
+    The lines offered do not depend on which is drawn: the winner's, then the
+    others by length, so a preference never reshuffles the list it came from.
+    *accept* is ``_resolve_rail``'s length check, so a drawn line it refuses
+    falls through to the next strategy exactly as the winner alone did.
+    """
+    plane = _Plane((stops[0]["lat"] + stops[-1]["lat"]) / 2)
+    lines = _group_lines(candidates, _pick(candidates), plane)
+    for line in lines:
+        line.ok = _rail_length_ok(line.drawn.geom, stops)
+    default = lines[0]
+
+    drawn = default
+    preferred = None
+    if prefer:
+        preferred = next((ln for ln in lines
+                          if ln.ok and prefer.intersection(ln.relation_ids)), None)
+    if preferred is not None:
+        drawn = preferred
+    elif len(stops) > 2:
+        drawn = _nearest_to_stops([ln for ln in lines if ln.ok] or [default],
+                                  stops[1:-1], plane)
+
+    result = accept(drawn.drawn.geom, strategy)
+    if result is None:
+        return None
+    result.line_key = drawn.key or None
+    if prefer:
+        result.preference_found = preferred is not None
+
+    others = sorted((ln for ln in lines[1:] if ln.ok), key=lambda ln: ln.drawn.length_km)
+    offered = ([default] if default.ok else []) + others
+    offered = offered[:_MAX_LINES]
+    if len(offered) >= 2:
+        result.lines = _rail_lines(offered, source, plane)
+    return result
+
+
+def _nearest_to_stops(lines: list[_Line], stops: list[dict], plane: _Plane) -> _Line:
+    """The line with the smallest mean distance to *stops* (plan Decision 7).
+
+    Ties within ``_STOPS_TIE_KM`` go to the earlier line, so to the default.
+    """
+    points = [plane.xy(s["lon"], s["lat"]) for s in stops]
+
+    def mean_km(line: _Line) -> float:
+        s = line.drawn_track(plane).samples
+        return sum(min(_seg_dist(x, y, *a, *b) for a, b in zip(s, s[1:]))
+                   for x, y in points) / len(points)
+
+    scored = [(mean_km(line), line) for line in lines]
+    best = min(km for km, _ in scored)
+    return next(line for km, line in scored if km - best <= _STOPS_TIE_KM)
+
+
+def _rail_lines(lines: list[_Line], source: RailSource, plane: _Plane) -> list[RailLine]:
+    """The offered lines as ``RailLine``s: labelled, previewed, shortest marked."""
+    tracks = [ln.drawn_track(plane) for ln in lines]
+    shortest = min(range(len(lines)), key=lambda i: lines[i].drawn.length_km)
+    out = []
+    for i, line in enumerate(lines):
+        geom = line.drawn.geom
+        cum = _cumulative([plane.xy(lon, lat) for lon, lat in geom])
+        preview = _resample(geom, cum, min(_PREVIEW_POINTS, len(geom)))
+        out.append(RailLine(
+            key=line.key,
+            label=_line_label(tracks[i], [t for j, t in enumerate(tracks) if j != i],
+                              source, plane) or line.drawn.name or f"Line {i + 1}",
+            length_km=round(line.drawn.length_km, 1),
+            relation_ids=line.relation_ids,
+            shortest=i == shortest,
+            preview=polyline_lib.encode([(lat, lon) for lon, lat in preview], 5),
+        ))
+    return out
+
+
+def _line_label(
+    track: _Track, others: list[_Track], source: RailSource, plane: _Plane
+) -> Optional[str]:
+    """The label "via <station>" for the middle of this line's own stretch, or None.
+
+    The stretch is the longest run of samples further than
+    ``_LINE_DISTINCT_KM`` from every other line; with none, or no named
+    station within ``_LABEL_STATION_M`` of its middle, the caller falls back.
+    """
+    best: tuple[int, int] = (0, 0)       # (start, length) of the longest run
+    start = None
+    samples = track.samples
+    for i, (x, y) in enumerate([*samples, (math.inf, math.inf)]):
+        own = i < len(samples) and not any(
+            o.near(x, y, _LINE_DISTINCT_KM) for o in others)
+        if own and start is None:
+            start = i
+        elif not own and start is not None:
+            if i - start > best[1]:
+                best = (start, i - start)
+            start = None
+    if not best[1]:
+        return None
+    x, y = samples[best[0] + best[1] // 2]
+    stations = source.stations_near(y / 111.0, x / plane.kx, _LABEL_STATION_M)
+    return f"via {stations[0]['name']}" if stations else None
 
 
 def _extract_relation_geometry(
@@ -1126,7 +1514,8 @@ def _closest_approaches(
 # ---------------------------------------------------------------------------
 
 def _via_train_relations_endpoints(
-    stops: list[dict], source: Optional[RailSource] = None
+    stops: list[dict], source: Optional[RailSource] = None,
+    candidates: Optional[list[_Candidate]] = None,
 ) -> list[list[float]]:
     """
     Find OSM route=train/railway relations that pass through *both* endpoint
@@ -1167,7 +1556,7 @@ def _via_train_relations_endpoints(
     if not relations:
         raise OverpassError("Could not fetch geometry for candidate relations")
 
-    best = _best_relation_geometry(relations, lat1, lon1, lat2, lon2)
+    best = _best_relation_geometry(relations, lat1, lon1, lat2, lon2, candidates)
     if best is None:
         raise OverpassError(
             f"Train route relations found but none runs between the two stops "
