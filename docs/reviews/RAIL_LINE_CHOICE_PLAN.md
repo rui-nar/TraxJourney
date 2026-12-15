@@ -180,3 +180,8 @@ DELIVERY.md §5 point 3 (stored data, export format). No envelope questions. Tab
 - Scores: plausible · wrong-visible · user-visible · cheap · S · local · verified
 - Decision: Defer — D10
 - Revisit when: the U3-R1-1 fix changes key null's params or redraw rule (decide with R1-4), a numbered non-motis train draws the endpoint default after an Automatic save, or R1-4's trigger fires.
+- U3-R1-1 outcome: fixed in 68a6ab50 (key null redraws only a relation_uic/relation_endpoints track); test proven failing on 12733d38.
+
+## Unit U3 review — round 2, 2026-12-15, reviewed at 68a6ab50 (fixes only)
+
+No findings; the unit review stops here. U3-R1-2's revisit trigger is met (key null on a motis_trip or strategy C segment now takes the 200 path); revisited with no new evidence, its scores are unchanged: still Defer — D10.
