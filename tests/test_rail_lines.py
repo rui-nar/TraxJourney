@@ -62,6 +62,17 @@ def _peaked(rel_id, peak_lat, name=None):
                      f"peak {peak_lat}" if name is None else name)
 
 
+def _plateau(rel_id, peak_lat, name=None):
+    """Another way to the same peak: it climbs by 4.0°E and runs level to 5.0°E."""
+    return _relation(rel_id, [A, (48.0, 2.5), (peak_lat, 4.0), (peak_lat, 5.0),
+                              (48.0, 7.5), B],
+                     f"plateau {peak_lat}" if name is None else name)
+
+
+def _station(lat, lon, name, routes):
+    return {"lat": lat, "lon": lon, "name": name, "routes": routes}
+
+
 class _Source(RailSource):
     """Strategy A answers from *relations*; B and C find nothing unless given."""
 
@@ -289,9 +300,9 @@ def test_a_preference_wins_over_the_stops():
 
 def test_labels_name_the_station_in_each_lines_own_stretch():
     rels = [_flat(1, name="Flat Express"), _peaked(2, 48.8, name="Peak Regional")]
-    stations = [{"lat": 48.80, "lon": 5.02, "name": "Peakville"},
-                {"lat": 48.01, "lon": 4.98, "name": "Flatton"},
-                {"lat": A[0], "lon": A[1], "name": "Start"}]
+    stations = [_station(48.80, 5.02, "Peakville", 3),
+                _station(48.005, 4.98, "Flatton", 3),
+                _station(A[0], A[1], "Start", 90)]
     result = _resolve(rels, stations=stations)
     assert [line.label for line in result.lines] == ["via Flatton", "via Peakville"]
 
@@ -304,17 +315,104 @@ def test_labels_fall_back_to_the_relation_name_then_line_n():
 
 def test_a_station_too_far_from_the_stretch_is_not_used():
     rels = [_flat(1, name="Flat Express"), _peaked(2, 48.8, name="Peak Regional")]
-    far = [{"lat": 49.0, "lon": 5.0, "name": "Faraway"}]   # 22 km above the peak
+    far = [_station(48.82, 5.0, "Faraway", 50)]   # 2 km above the peak
     result = _resolve(rels, stations=far)
     assert [line.label for line in result.lines] == ["Flat Express", "Peak Regional"]
 
 
-def test_label_lookups_are_one_per_line():
-    rels = [_flat(1), _peaked(2, 48.4), _peaked(3, 48.8), _peaked(4, 47.6)]
+def test_the_label_is_the_best_served_station_along_the_stretch():
+    """Not the halt at the middle: the town more routes stop at (Decision 3).
+
+    The peaked line is at 48.48N where it crosses 4.0E, 53 km off the flat one.
+    """
+    rels = [_flat(1, name="Flat Express"), _peaked(2, 48.8)]
+    stations = [_station(48.80, 5.00, "Halt", 4),
+                _station(48.48, 4.00, "City", 42),
+                _station(48.51, 4.00, "Hub", 90)]        # 3 km off the track
+    result = _resolve(rels, stations=stations)
+    assert [line.label for line in result.lines] == ["Flat Express", "via City"]
+
+
+def test_a_stretch_in_two_runs_is_searched_whole():
+    """A line that leaves the default twice: the better-served town is on the
+    shorter of its two own runs, and is still the label."""
+    bumps = _relation(2, [A, (48.0, 2.5), (48.4, 3.25), (48.0, 4.0), (48.0, 5.5),
+                          (48.3, 6.0), (48.0, 6.5), B], "bumps")
+    rels = [_flat(1, name="Flat Express"), bumps]
+    stations = [_station(48.4, 3.25, "Halt", 2), _station(48.3, 6.0, "City", 30)]
+    result = _resolve(rels, stations=stations)
+    assert result.lines[1].label == "via City"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_equally_served_stations_tie_to_the_middle_of_the_stretch(reverse):
+    rels = [_flat(1, name="Flat Express"), _peaked(2, 48.8)]
+    stations = [_station(48.48, 4.00, "Side", 10), _station(48.80, 5.00, "Middle", 10)]
+    if reverse:
+        stations.reverse()
+    result = _resolve(rels, stations=stations)
+    assert result.lines[1].label == "via Middle"
+
+
+def test_two_ways_through_the_same_station_offer_only_the_shorter():
+    """Two lines "via Metz" are one way to a traveller (Decision 2)."""
+    rels = [_flat(1), _peaked(2, 48.8), _plateau(3, 48.8), _peaked(4, 47.0)]
+    stations = [_station(48.8, 5.0, "Metz", 48), _station(47.0, 5.0, "Southton", 20)]
+    # Without names the plateau, shorter than the southern line, is offered.
+    assert [line.key for line in _resolve(rels).lines] == ["r1", "r2", "r3"]
+
+    result = _resolve(rels, stations=stations)
+    assert [line.key for line in result.lines] == ["r1", "r2", "r4"]
+    assert [line.label for line in result.lines][1:] == ["via Metz", "via Southton"]
+
+
+def _five_ways():
+    """Paris Est -> Strasbourg's shape: the default and two ways each through
+    Metz and Nancy, the longer of each pair longer than the other pair's shorter."""
+    rels = [_flat(1), _peaked(2, 48.8), _plateau(3, 48.8), _peaked(4, 47.1),
+            _plateau(5, 47.1)]
+    stations = [_station(48.8, 5.0, "Metz", 48), _station(47.1, 5.0, "Nancy", 42),
+                _station(48.8, 4.5, "Small Halt", 3)]
+    return rels, stations
+
+
+def test_five_lines_offer_the_default_and_two_distinct_ways():
+    rels, stations = _five_ways()
+    result = _resolve(rels, stations=stations)
+    assert [line.key for line in result.lines] == ["r1", "r2", "r4"]
+    assert [line.label for line in result.lines][1:] == ["via Metz", "via Nancy"]
+    assert result.line_key == "r1"
+
+
+def test_a_preference_for_a_way_that_was_collapsed_is_still_drawn():
+    rels, stations = _five_ways()
+    result = _resolve(rels, stations=stations, prefer={5})
+    assert "r5" not in [line.key for line in result.lines]
+    assert result.line_key == "r5"
+    assert result.preference_found is True
+    assert _peak_of(result.polyline) == pytest.approx(47.1)
+
+
+def test_lines_with_no_station_label_are_each_their_own_way():
+    """A source without names (Overpass, schema 4) offers the 3 shortest, as before."""
+    rels, _ = _five_ways()
+    result = _resolve(rels)
+    assert len(result.lines) == 3
+    assert result.lines[0].key == "r1"
+    by_length = sorted(result.lines[1:], key=lambda line: line.length_km)
+    assert result.lines[1:] == by_length
+
+
+def test_lines_beyond_those_offered_are_not_labelled():
+    """Station lookups stop once two distinct ways are found: the two longest
+    lines here (peaks at 48.8 and 47.2) are never asked about."""
+    rels = [_flat(1), _peaked(2, 48.4), _peaked(3, 48.8), _peaked(4, 47.6),
+            _peaked(5, 47.2)]
     source = _Source(rels)
     _resolve_rail([dict(s) for s in STOPS], source)
-    assert len(source.station_calls) == 3
-    assert all(r == 10_000 for _, _, r in source.station_calls)
+    assert source.station_calls
+    assert all(47.55 < lat < 48.45 for lat, _, _ in source.station_calls)
+    assert all(r == pytest.approx(math.hypot(1000, 1000)) for _, _, r in source.station_calls)
 
 
 def test_rail_line_fields_and_preview():

@@ -22,6 +22,7 @@ builder does not run on the server.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sqlite3
 import sys
@@ -40,6 +41,8 @@ from src.rail.store import (
     LAYERS,
     ROUTABLE,
     SCHEMA_VERSION,
+    _M_PER_DEG_LAT,
+    _dist_m,
     encode_geometry,
 )
 
@@ -93,7 +96,8 @@ CREATE TABLE station (
     lat      REAL NOT NULL,
     lon      REAL NOT NULL,
     uic      TEXT NOT NULL,       -- verbatim tag; Overpass matches it verbatim
-    name     TEXT                 -- OSM `name`, NULL when untagged (schema 5)
+    name     TEXT,                -- OSM `name`, NULL when untagged (schema 5)
+    routes   INTEGER NOT NULL DEFAULT 0   -- see _station_routes (schema 5)
 );
 CREATE VIRTUAL TABLE station_pos USING rtree(id, min_lon, max_lon, min_lat, max_lat);
 
@@ -266,8 +270,8 @@ def build_store(
                     name: Optional[str]) -> None:
         counts["stations"] += 1
         sid = counts["stations"]
-        put("INSERT INTO station VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (sid, osm_type, osm_id, lat, lon, uic, name))
+        put("INSERT INTO station VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (sid, osm_type, osm_id, lat, lon, uic, name, 0))
         put("INSERT INTO station_pos VALUES (?, ?, ?, ?, ?)", (sid, lon, lon, lat, lat))
 
     # libosmium decodes ahead of this loop and queues up to 20 decoded blocks by
@@ -394,6 +398,7 @@ def build_store(
             counts["stations_partial"] += 1
         add_station("relation", rel_id, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, uic, name)
     flush()
+    _station_routes(conn)
 
     # Relation membership is recorded in full even when a member is not held —
     # a route relation names platforms and service tracks that the way filter
@@ -466,6 +471,50 @@ def build_store(
 
     stats["bytes"] = os.path.getsize(out_path)
     return stats
+
+
+# A route relation serves a station when one of its located node members lies
+# within this many metres of it: a stop node sits on the platform, a station's
+# node or polygon centre can be a few hundred metres away, and the next station
+# along is kilometres off.
+_SERVED_M = 400
+_SERVED_CELL_DEG = 0.01   # ~1.1 km of latitude: one cell either side covers _SERVED_M
+
+
+def _station_routes(conn: sqlite3.Connection) -> None:
+    """Fill ``station.routes``: distinct route relations serving each station (#780).
+
+    The line chooser labels a line with the best-served station along it, and
+    the number of routes stopping there is what tells a town a traveller knows
+    from a halt (Strasbourg 87, Nancy 42, Nancois-Tronville 4 on France's
+    December 2026 data). Counted from ``relation_node`` rather than
+    ``relation_uic``: a route names the stop node on the platform, which often
+    carries no ``uic_ref`` of the station's own.
+
+    Stations go in a grid; the located node members stream past it once, so
+    memory is the stations and their sets, never the members.
+    """
+    cell = _SERVED_CELL_DEG
+    grid: dict[tuple[int, int], list[tuple[int, float, float]]] = {}
+    for sid, lat, lon in conn.execute("SELECT id, lat, lon FROM station"):
+        key = (math.floor(lat / cell), math.floor(lon / cell))
+        grid.setdefault(key, []).append((sid, lat, lon))
+    if not grid:
+        return
+    served: dict[int, set[int]] = {}
+    for rel_id, lat, lon in conn.execute(
+            "SELECT rel_id, lat, lon FROM relation_node WHERE lat IS NOT NULL AND lon IS NOT NULL"):
+        cy, cx = math.floor(lat / cell), math.floor(lon / cell)
+        # A cell is narrower in metres east-west the further north it is.
+        cell_m = cell * _M_PER_DEG_LAT * max(math.cos(math.radians(lat)), 0.01)
+        span = math.ceil(_SERVED_M / cell_m)
+        for gy in (cy - 1, cy, cy + 1):
+            for gx in range(cx - span, cx + span + 1):
+                for sid, slat, slon in grid.get((gy, gx), ()):
+                    if _dist_m(lat, lon, slat, slon) <= _SERVED_M:
+                        served.setdefault(sid, set()).add(rel_id)
+    conn.executemany("UPDATE station SET routes = ? WHERE id = ?",
+                     [(len(rels), sid) for sid, rels in served.items()])
 
 
 def _grow_extent(extent: list[float], blob: bytes) -> None:

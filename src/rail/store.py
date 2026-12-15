@@ -69,9 +69,10 @@ SCHEMA_VERSION = 5
 #      locates every stop its relations name, not only uic_ref ones. A rail
 #      store is unchanged from 3 and read as one. A schema 3 ferry or bus store
 #      is refused — see _LOCATED_STOPS_SCHEMA.
-#   5  current. `station.name`, the OSM `name` tag. A schema 4 or older store
-#      has no such column: `stations_near` answers [] and every other lookup
-#      is as it was (#780).
+#   5  current. `station.name`, the OSM `name` tag, and `station.routes`, how
+#      many route relations stop within 400 m. A schema 4 or older store has
+#      neither column: `stations_near` answers [] and every other lookup is as
+#      it was (#780).
 _SUPPORTED_SCHEMAS = (1, 2, 3, 4, 5)
 
 # The first schema whose ferry and bus stores place their relations' stops.
@@ -329,25 +330,28 @@ class RailStore:
     def stations_near(self, lat: float, lon: float, radius_m: float) -> list[dict]:
         """Named stations within *radius_m* metres, nearest first.
 
-        Returns ``{"lat", "lon", "name"}`` per station that carries an OSM
-        ``name``; unnamed ones are left out. Ranked in metres — this is for
-        labelling, not for parity with an Overpass query. A store older than
-        schema 5 has no names and answers ``[]``.
+        Returns ``{"lat", "lon", "name", "routes"}`` per station that carries
+        an OSM ``name``; unnamed ones are left out. ``routes`` is how many
+        route relations stop within 400 m of it, counted at build time.
+        Ranked in metres — this is for labelling, not for parity with an
+        Overpass query. A store older than schema 5 has no names and answers
+        ``[]``.
         """
         if self.schema < 5:
             return []
         min_lat, min_lon, max_lat, max_lon = _box(lat, lon, radius_m)
         rows = self._query(
-            "SELECT s.lat, s.lon, s.name FROM station_pos p JOIN station s ON s.id = p.id "
+            "SELECT s.lat, s.lon, s.name, s.routes "
+            "FROM station_pos p JOIN station s ON s.id = p.id "
             "WHERE s.name IS NOT NULL "
             "AND p.max_lon >= ? AND p.min_lon <= ? AND p.max_lat >= ? AND p.min_lat <= ?",
             (min_lon, max_lon, min_lat, max_lat),
         )
         found = []
-        for slat, slon, name in rows:
+        for slat, slon, name, routes in rows:
             d = _dist_m(lat, lon, slat, slon)
             if d <= radius_m:
-                found.append((d, {"lat": slat, "lon": slon, "name": name}))
+                found.append((d, {"lat": slat, "lon": slon, "name": name, "routes": routes}))
         found.sort(key=lambda t: t[0])
         return [st for _, st in found]
 

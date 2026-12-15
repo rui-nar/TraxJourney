@@ -797,11 +797,14 @@ _LINE_SAMPLE_KM = 2.0
 _LINE_NEAR_KM = 1.0
 _LINE_SHARE = 0.9
 _MAX_LINES = 3
-# A line's own stretch is where it is further than this from every other line;
-# its label is the named station nearest the middle of that stretch, within
-# _LABEL_STATION_M (plan Decision 3).
+# A line's own stretch is where it is further than this from every line it is
+# compared with; its label is the named station within _LABEL_NEAR_KM of that
+# stretch that the most route relations stop at, ties to the one nearest the
+# stretch's middle (plan Decision 3). The station nearest the middle alone was
+# usually a halt: "via Nancois-Tronville" (4 routes) for the line through
+# Nancy (42).
 _LINE_DISTINCT_KM = 5.0
-_LABEL_STATION_M = 10_000
+_LABEL_NEAR_KM = 1.0
 _PREVIEW_POINTS = 150
 # Mean distances to a train's intermediate stops this close are a tie, which
 # goes to the default line: a stop both lines pass says nothing about which one
@@ -974,10 +977,11 @@ def _lines_result(
     The line drawn is, in order: the one holding a preferred relation, among
     every line found and not only those offered; with more than two stops, the
     one passing nearest the intermediate ones; otherwise the #764 winner's.
-    The lines offered do not depend on which is drawn: the winner's, then the
-    others by length, so a preference never reshuffles the list it came from.
-    *accept* is ``_resolve_rail``'s length check, so a drawn line it refuses
-    falls through to the next strategy exactly as the winner alone did.
+    The lines offered do not depend on which is drawn: the winner's, then
+    distinct ways by length (``_distinct_ways``), so a preference never
+    reshuffles the list it came from. *accept* is ``_resolve_rail``'s length
+    check, so a drawn line it refuses falls through to the next strategy
+    exactly as the winner alone did.
     """
     plane = _Plane((stops[0]["lat"] + stops[-1]["lat"]) / 2)
     lines = _group_lines(candidates, _pick(candidates), plane)
@@ -1003,12 +1007,40 @@ def _lines_result(
     if prefer:
         result.preference_found = preferred is not None
 
-    others = sorted((ln for ln in lines[1:] if ln.ok), key=lambda ln: ln.drawn.length_km)
-    offered = ([default] if default.ok else []) + others
-    offered = offered[:_MAX_LINES]
-    if len(offered) >= 2:
-        result.lines = _rail_lines(offered, source, plane)
+    head = [default] if default.ok else []
+    ways = _distinct_ways(default, lines[1:], _MAX_LINES - len(head), source, plane)
+    if len(head) + len(ways) >= 2:
+        if head:
+            tracks = [ln.drawn_track(plane) for ln, _ in ways]
+            head_station = _line_station(default.drawn_track(plane), tracks, source, plane)
+            ways = [(default, head_station), *ways]
+        result.lines = _rail_lines(ways, plane)
     return result
+
+
+def _distinct_ways(
+    default: _Line, others: list[_Line], wanted: int, source: RailSource, plane: _Plane
+) -> list[tuple[_Line, Optional[dict]]]:
+    """Up to *wanted* of *others*, each a different way from the rest (Decision 2).
+
+    Each line is labelled against the default line alone. Lines whose label is
+    the same station are one way to a traveller, "via Metz" twice, so only the
+    shortest of them is kept; a line with no station label is a way of its
+    own. Returns each kept line with its label station, shortest first.
+    """
+    default_track = [default.drawn_track(plane)]
+    ways: list[tuple[_Line, Optional[dict]]] = []
+    seen: set[str] = set()
+    for line in sorted((ln for ln in others if ln.ok), key=lambda ln: ln.drawn.length_km):
+        if len(ways) >= wanted:
+            break
+        station = _line_station(line.drawn_track(plane), default_track, source, plane)
+        if station is not None:
+            if station["name"] in seen:
+                continue
+            seen.add(station["name"])
+        ways.append((line, station))
+    return ways
 
 
 def _nearest_to_stops(lines: list[_Line], stops: list[dict], plane: _Plane) -> _Line:
@@ -1028,19 +1060,24 @@ def _nearest_to_stops(lines: list[_Line], stops: list[dict], plane: _Plane) -> _
     return next(line for km, line in scored if km - best <= _STOPS_TIE_KM)
 
 
-def _rail_lines(lines: list[_Line], source: RailSource, plane: _Plane) -> list[RailLine]:
-    """The offered lines as ``RailLine``s: labelled, previewed, shortest marked."""
-    tracks = [ln.drawn_track(plane) for ln in lines]
-    shortest = min(range(len(lines)), key=lambda i: lines[i].drawn.length_km)
+def _rail_lines(
+    offered: list[tuple[_Line, Optional[dict]]], plane: _Plane
+) -> list[RailLine]:
+    """The offered lines as ``RailLine``s: labelled, previewed, shortest marked.
+
+    Each comes with its label station, or None for the fallbacks: the name of
+    the relation it is drawn with, then "Line N".
+    """
+    shortest = min(range(len(offered)), key=lambda i: offered[i][0].drawn.length_km)
     out = []
-    for i, line in enumerate(lines):
+    for i, (line, station) in enumerate(offered):
         geom = line.drawn.geom
         cum = _cumulative([plane.xy(lon, lat) for lon, lat in geom])
         preview = _resample(geom, cum, min(_PREVIEW_POINTS, len(geom)))
         out.append(RailLine(
             key=line.key,
-            label=_line_label(tracks[i], [t for j, t in enumerate(tracks) if j != i],
-                              source, plane) or line.drawn.name or f"Line {i + 1}",
+            label=(f"via {station['name']}" if station is not None
+                   else line.drawn.name or f"Line {i + 1}"),
             length_km=round(line.drawn.length_km, 1),
             relation_ids=line.relation_ids,
             shortest=i == shortest,
@@ -1049,32 +1086,49 @@ def _rail_lines(lines: list[_Line], source: RailSource, plane: _Plane) -> list[R
     return out
 
 
-def _line_label(
+def _line_station(
     track: _Track, others: list[_Track], source: RailSource, plane: _Plane
-) -> Optional[str]:
-    """The label "via <station>" for the middle of this line's own stretch, or None.
+) -> Optional[dict]:
+    """The station this line is labelled with, or None (plan Decision 3).
 
-    The stretch is the longest run of samples further than
-    ``_LINE_DISTINCT_KM`` from every other line; with none, or no named
-    station within ``_LABEL_STATION_M`` of its middle, the caller falls back.
+    The line's own stretch is its samples further than ``_LINE_DISTINCT_KM``
+    from every track in *others*, in one run or several. Its station is the
+    named one within ``_LABEL_NEAR_KM`` of that stretch with the most
+    ``routes``, ties to the one nearest the stretch's middle sample. A source
+    with no names answers None and the caller falls back.
     """
-    best: tuple[int, int] = (0, 0)       # (start, length) of the longest run
-    start = None
-    samples = track.samples
-    for i, (x, y) in enumerate([*samples, (math.inf, math.inf)]):
-        own = i < len(samples) and not any(
-            o.near(x, y, _LINE_DISTINCT_KM) for o in others)
-        if own and start is None:
-            start = i
-        elif not own and start is not None:
-            if i - start > best[1]:
-                best = (start, i - start)
-            start = None
-    if not best[1]:
+    runs: list[list[tuple[float, float]]] = []
+    run: list[tuple[float, float]] = []
+    for x, y in track.samples:
+        if any(o.near(x, y, _LINE_DISTINCT_KM) for o in others):
+            if run:
+                runs.append(run)
+                run = []
+        else:
+            run.append((x, y))
+    if run:
+        runs.append(run)
+    if not runs:
         return None
-    x, y = samples[best[0] + best[1] // 2]
-    stations = source.stations_near(y / 111.0, x / plane.kx, _LABEL_STATION_M)
-    return f"via {stations[0]['name']}" if stations else None
+    stretch = [p for r in runs for p in r]
+    segments = [seg for r in runs for seg in (list(zip(r, r[1:])) or [(r[0], r[0])])]
+    # Samples are at most _LINE_SAMPLE_KM apart, so a station within
+    # _LABEL_NEAR_KM of the stretch is within this of a sample.
+    reach_m = math.hypot(_LABEL_NEAR_KM, _LINE_SAMPLE_KM / 2) * 1000
+    found: dict[tuple, dict] = {}
+    for x, y in stretch:
+        for st in source.stations_near(y / 111.0, x / plane.kx, reach_m):
+            found.setdefault((st["name"], st["lat"], st["lon"]), st)
+    mx, my = stretch[len(stretch) // 2]
+    chosen, chosen_rank = None, None
+    for st in found.values():
+        sx, sy = plane.xy(st["lon"], st["lat"])
+        if min(_seg_dist(sx, sy, *a, *b) for a, b in segments) > _LABEL_NEAR_KM:
+            continue
+        rank = (-st.get("routes", 0), math.hypot(sx - mx, sy - my))
+        if chosen_rank is None or rank < chosen_rank:
+            chosen, chosen_rank = st, rank
+    return chosen
 
 
 def _extract_relation_geometry(

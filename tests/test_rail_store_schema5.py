@@ -1,8 +1,9 @@
-"""Store schema 5: station names (#780).
+"""Store schema 5: station names and how well served they are (#780).
 
-The line chooser labels each rail line with the station that tells it apart, so
-the store keeps each station's OSM ``name``. Same tables as schema 4 plus one
-column; a schema 4 store is read as before and answers no names.
+The line chooser labels each rail line with the best-served station that tells
+it apart, so the store keeps each station's OSM ``name`` and ``routes``, the
+number of route relations stopping within 400 m. Same tables as schema 4 plus
+two columns; a schema 4 store is read as before and answers no names.
 """
 import shutil
 import sqlite3
@@ -25,11 +26,13 @@ NANCY = (48.6898, 6.1744)
 
 
 def _downgrade_to_schema_4(src, dst):
-    """The same store as the schema 4 builder wrote it: no ``station.name``."""
+    """The same store as the schema 4 builder wrote it: no ``station.name``
+    and no ``station.routes``."""
     shutil.copy(src, dst)
     conn = sqlite3.connect(dst)
     conn.executescript("""
         ALTER TABLE station DROP COLUMN name;
+        ALTER TABLE station DROP COLUMN routes;
         UPDATE meta SET value = '4' WHERE key = 'schema';
         PRAGMA user_version = 4;
     """)
@@ -39,8 +42,8 @@ def _downgrade_to_schema_4(src, dst):
 
 
 def _write_extract(path):
-    """Stations as a node, a way and a relation, named and not, and one named
-    node that is not a station."""
+    """Stations as a node, a way and a relation, named and not, one named
+    node that is not a station, and the route relations that stop near them."""
     writer = osmium.SimpleWriter(str(path))
     nodes = {
         1: ((48.6898, 6.1744), {"railway": "station", "uic_ref": "8700001", "name": "Nancy-Ville"}),
@@ -51,6 +54,10 @@ def _write_extract(path):
         6: ((48.6990, 6.1760), {}),
         7: ((48.6990, 6.1800), {}),
         8: ((48.7000, 6.1780), {}),
+        # Stop nodes: a platform 167 m north of Nancy-Ville, and one 534 m south.
+        9: ((48.6913, 6.1744), {"uic_ref": "8700009"}),
+        10: ((48.6850, 6.1744), {"uic_ref": "8700010"}),
+        11: ((48.6880, 6.1744), {}),     # 200 m off, but the extract does not locate it
     }
     for nid, ((lat, lon), tags) in sorted(nodes.items()):
         writer.add_node(mutable.Node(id=nid, location=(lon, lat), tags=tags))
@@ -59,6 +66,20 @@ def _write_extract(path):
     writer.add_way(mutable.Way(id=21, nodes=[7, 8], tags={"railway": "rail"}))
     writer.add_relation(mutable.Relation(id=30, members=[("w", 21, "")], tags={
         "railway": "station", "uic_ref": "8700007", "name": "Relation Station"}))
+    train = {"type": "route", "route": "train"}
+    # 40 stops at Nancy-Ville and Near Halt; 41 at Nancy's platform, twice, and
+    # at Nancy-Ville itself; 42 only 534 m away; 43 at a node the store cannot
+    # place; 44 is a bus, which a rail store does not keep.
+    routes = {
+        40: [("n", 1, "stop"), ("n", 2, "stop"), ("w", 21, "")],
+        41: [("n", 9, "stop"), ("n", 9, "stop"), ("n", 1, "stop")],
+        42: [("n", 10, "stop")],
+        43: [("n", 11, "stop")],
+    }
+    for rid, members in routes.items():
+        writer.add_relation(mutable.Relation(id=rid, members=members, tags=train))
+    writer.add_relation(mutable.Relation(id=44, members=[("n", 1, "stop")], tags={
+        "type": "route", "route": "bus"}))
     writer.close()
     return path
 
@@ -91,10 +112,22 @@ def test_stations_near_lists_named_stations_nearest_first(built):
     assert set(names) == {"Nancy-Ville", "Near Halt", "Way Station", "Relation Station"}
     # Unnamed stations, non-stations and stations beyond the radius are left out.
     assert "Far" not in names and "Not a station" not in names
-    assert all(set(s) == {"lat", "lon", "name"} for s in found)
+    assert all(set(s) == {"lat", "lon", "name", "routes"} for s in found)
     # Nearest first, in metres.
     d = [_dist_m(*NANCY, s["lat"], s["lon"]) for s in found]
     assert d == sorted(d)
+
+
+def test_routes_count_the_relations_stopping_within_400_m(built):
+    with RailStore(built) as store:
+        routes = {s["name"]: s["routes"] for s in store.stations_near(*NANCY, 5000)}
+    # 40 and 41, each once; not 42 (534 m), 43 (unlocated) or 44 (a bus).
+    assert routes == {"Nancy-Ville": 2, "Near Halt": 1, "Way Station": 0,
+                      "Relation Station": 0}
+    conn = sqlite3.connect(str(built))
+    unnamed = conn.execute("SELECT routes FROM station WHERE name IS NULL").fetchall()
+    conn.close()
+    assert unnamed == [(2,)]          # 78 m from Nancy-Ville, 89 m from its platform
 
 
 def test_the_radius_is_in_metres(built):
@@ -129,6 +162,7 @@ def test_the_local_source_merges_overlapping_regions_without_duplicates(tmp_path
     assert names[0] == "Nancy-Ville"
     assert sorted(names) == sorted(set(names)) == sorted(
         ["Nancy-Ville", "Near Halt", "Way Station", "Relation Station"])
+    assert {s["name"]: s["routes"] for s in found}["Nancy-Ville"] == 2
 
 
 def test_a_local_source_over_schema_4_stores_answers_no_names(tmp_path):
