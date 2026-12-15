@@ -267,7 +267,7 @@ def test_resolve_route_allowed_with_force(env, monkeypatch):
     # confirm it does so on a segment that was previously marked edited.
     fake_line = [[24.9, 60.1], [24.7, 59.4]]
     monkeypatch.setattr(segments_mod, "_compute_segment_geometry",
-                        lambda seg, params: (fake_line, 2, False, "ferry"))
+                        lambda seg, params: segments_mod.SegmentGeometry(fake_line, 2, False, "ferry"))
     with Session(engine) as sess:
         project_id = _trip_pk(sess, uid, "My Trip")
     _resolve_route_job(project_id, seg_id, {})

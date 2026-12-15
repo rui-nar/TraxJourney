@@ -6,6 +6,7 @@ import '../api/client.dart' show apiErrorReason;
 import '../map/great_circle.dart';
 import 'location_picker_dialog.dart';
 import 'project_notifier.dart';
+import 'route_line_chooser.dart';
 import 'save_refusal.dart';
 import 'segment_track_editor_page.dart';
 import '../crypto/encrypted_display.dart';
@@ -290,6 +291,77 @@ class _SegmentDialogState extends State<SegmentDialog> {
       (_segmentType == 'boat'  && _routeMode == 'ferry') ||
       (_segmentType == 'bus'   && _routeMode == 'bus');
 
+  /// The confirm before an automatic resolve replaces a manual track.
+  Future<bool?> _confirmDiscardManualEdits() {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard manual route edits?'),
+        content: const Text(
+          'This route was manually edited. Resolving it automatically will '
+          'discard those edits and replace them with the auto-calculated route.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Discard & re-resolve'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The "Line" row (issue #780): the current rail-line choice, tapped to
+  /// open the chooser. Reads the live segment, so it follows a save.
+  Widget _lineRow(BuildContext context) {
+    final id = widget.editSegment?['id']?.toString();
+    if (id == null) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: widget.notifier.itemsFacet,
+      builder: (context, _) {
+        Map<String, dynamic>? seg;
+        for (final item in widget.notifier.itemsFacet.items) {
+          if (item['item_type'] == 'segment' &&
+              item['segment']?['id']?.toString() == id) {
+            seg = Map<String, dynamic>.from(item['segment'] as Map);
+          }
+        }
+        if (seg == null ||
+            seg['route_mode'] != 'rail' ||
+            seg['route_status'] != 'resolved' ||
+            routeLinesOf(seg).length < 2) {
+          return const SizedBox.shrink();
+        }
+        final current = seg;
+        return Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: ListTile(
+            key: const ValueKey('segment_line_row'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Line'),
+            subtitle: Text(routeLineChoiceLabel(current)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              final edited = current['route_edited'] == true;
+              if (edited) {
+                final discard = await _confirmDiscardManualEdits();
+                if (discard != true || !context.mounted) return;
+              }
+              if (!context.mounted) return;
+              await showRouteLineChooser(context, widget.notifier, current,
+                  force: edited);
+            },
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _save() async {
     final startLat = double.tryParse(_startLatCtrl.text.trim());
     final startLon = double.tryParse(_startLonCtrl.text.trim());
@@ -313,26 +385,7 @@ class _SegmentDialogState extends State<SegmentDialog> {
     // lets a widget test's pumpAndSettle() converge.
     final wasManuallyEdited = widget.editSegment?['route_edited'] == true;
     if (_needsResolve && wasManuallyEdited) {
-      final discard = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Discard manual route edits?'),
-          content: const Text(
-            'This route was manually edited. Resolving it automatically will '
-            'discard those edits and replace them with the auto-calculated route.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Discard & re-resolve'),
-            ),
-          ],
-        ),
-      );
+      final discard = await _confirmDiscardManualEdits();
       if (discard != true || !mounted) return;
     }
 
@@ -750,6 +803,7 @@ class _SegmentDialogState extends State<SegmentDialog> {
                   ),
                 ),
                 if (_routeMode == 'rail') ...[
+                  _lineRow(context),
                   const SizedBox(height: 12),
                   TextFormField(
                     controller: _trainNumberCtrl,

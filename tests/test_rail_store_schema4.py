@@ -47,14 +47,14 @@ def _forget_configured_sources():
 
 @pytest.mark.parametrize("layer,route", [
     ("rail", "train"), ("ferry", "ferry"), ("bus", "bus")])
-def test_a_newly_built_store_is_schema_4(tmp_path, layer, route):
+def test_a_newly_built_store_is_schema_5(tmp_path, layer, route):
     out, _ = _build(tmp_path, _route_with_stops(route), layer)
     conn = sqlite3.connect(str(out))
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
-    assert conn.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0] == "4"
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert conn.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0] == "5"
     conn.close()
     with RailStore(out) as store:
-        assert store.schema == 4
+        assert store.schema == 5
 
 
 @pytest.mark.parametrize("layer,route", [("ferry", "ferry"), ("bus", "bus")])

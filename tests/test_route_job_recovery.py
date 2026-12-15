@@ -393,7 +393,8 @@ class TestTheDegradedRetryBudgetActuallyTerminates:
 
         def _geometry(seg, _params):
             seg.route_hafas_failed = hafas_failed
-            return [[0.0, 0.0], [1.0, 1.0]], 2, degraded, "straight"
+            return segments_mod.SegmentGeometry(
+                [[0.0, 0.0], [1.0, 1.0]], 2, degraded, "straight")
 
         monkeypatch.setattr(segments_mod, "_compute_segment_geometry", _geometry)
 
@@ -787,7 +788,8 @@ class TestStaleSweepLeavesMotisGeometryAlone:
         monkeypatch.setattr(segments_mod, "warm_meta_cache", lambda *a, **k: None)
         monkeypatch.setattr(
             segments_mod, "_compute_segment_geometry",
-            lambda seg, _p: ([[0.0, 0.0], [1.0, 1.0]], 2, True, "straight"))
+            lambda seg, _p: segments_mod.SegmentGeometry(
+                [[0.0, 0.0], [1.0, 1.0]], 2, True, "straight"))
 
         segments_mod._resolve_route_job(project_id, "seg-1", {}, started_at)
 
@@ -833,7 +835,8 @@ class TestTheStaleSweepTerminates:
 
         def _geometry(seg, _params):
             seg.route_hafas_failed = False
-            return [[0.0, 0.0], [1.0, 1.0]], 2, degraded, strategy
+            return segments_mod.SegmentGeometry(
+                [[0.0, 0.0], [1.0, 1.0]], 2, degraded, strategy)
 
         monkeypatch.setattr(segments_mod, "_compute_segment_geometry", _geometry)
 

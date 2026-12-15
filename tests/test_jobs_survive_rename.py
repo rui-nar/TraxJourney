@@ -118,7 +118,7 @@ def test_a_stats_refresh_and_a_route_resolve_queued_before_a_rename_complete(
 
     line = [[6.14, 46.21], [6.5, 46.0], [6.87, 45.92]]
     monkeypatch.setattr(segments_mod, "_compute_segment_geometry",
-                        lambda seg, params: (line, 2, False, "relation_endpoints"))
+                        lambda seg, params: segments_mod.SegmentGeometry(line, 2, False, "relation_endpoints"))
     for func, args in queued:
         func(*args)
 

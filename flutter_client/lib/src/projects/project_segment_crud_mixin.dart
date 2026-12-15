@@ -219,6 +219,17 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier, ProjectQuotaMixin {
             prevStartLon  = (old['start']?['lon'] as num?)?.toDouble();
             prevEndLat    = (old['end']?['lat'] as num?)?.toDouble();
             prevEndLon    = (old['end']?['lon'] as num?)?.toDouble();
+            // What the server clears on the rail-line choice (issue #780,
+            // Decisions 6 and 6b): a leg that moved, or changed date or train
+            // number, loses the choice; one that stops following rail loses
+            // its lines (the choice survives that).
+            final moved = prevStartLat != startLat || prevStartLon != startLon ||
+                prevEndLat != endLat || prevEndLon != endLon;
+            final otherLeg = moved ||
+                (date != null && date != old['date']) ||
+                (trainNumber != null &&
+                    trainNumber != (old['train_number'] ?? ''));
+            final lostRail = moved || routeMode == 'great_circle';
             return {
               'item_type': 'segment',
               'segment': {
@@ -229,6 +240,9 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier, ProjectQuotaMixin {
                 'start': {'lat': startLat, 'lon': startLon},
                 'end': {'lat': endLat, 'lon': endLon},
                 'route_mode': ?routeMode,
+                if (otherLeg) 'route_line_prefer': <int>[],
+                if (otherLeg || lostRail) 'route_line_lost': false,
+                if (lostRail) ...{'route_lines': <Map>[], 'route_line': null},
               },
             };
           }()
@@ -334,6 +348,62 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     });
     notifyListeners();
     return pollSegmentResolution(segId);
+  }
+
+  /// Choose the rail line a train segment is drawn on, or [key] null for
+  /// "Automatic" (issue #780).
+  ///
+  /// On a 202 the server queued a resolve: the segment flips to `pending`
+  /// like a retry, remembers the choice locally, and the trip's poller applies
+  /// the result. On a 200 (a dismissal with nothing to redraw) the choice and
+  /// the "could not be drawn" flag are cleared locally. Throws on a refusal.
+  Future<Map<String, dynamic>> setRouteLine(
+    String segId, {
+    String? key,
+    bool force = false,
+  }) async {
+    final ref = projectRef;
+    if (ref == null) throw Exception('No project open');
+    final seg = _segmentFromItems(segId);
+    final res = await service.setRouteLine(ref, segId, key: key, force: force);
+    final prefer = <int>[];
+    if (key != null && seg != null) {
+      for (final l in (seg['route_lines'] as List? ?? const [])) {
+        if (l is Map && l['key'] == key) {
+          prefer.addAll([
+            for (final i in (l['relation_ids'] as List? ?? const []))
+              if (i is num) i.toInt(),
+          ]);
+        }
+      }
+    }
+    if (res['route_status'] == 'pending') {
+      _patchSegmentFields(segId, {
+        'route_status': 'pending',
+        'route_error': null,
+        'route_line_prefer': prefer,
+        'route_line_lost': false,
+        'route_line': ?key,
+      });
+      notifyListeners();
+      return pollSegmentResolution(segId);
+    }
+    _patchSegmentFields(segId, {
+      'route_line_prefer': <int>[],
+      'route_line_lost': false,
+    });
+    notifyListeners();
+    return res;
+  }
+
+  Map<String, dynamic>? _segmentFromItems(String segId) {
+    for (final item in _items) {
+      if (item['item_type'] == 'segment' &&
+          item['segment']?['id']?.toString() == segId) {
+        return Map<String, dynamic>.from(item['segment'] as Map);
+      }
+    }
+    return null;
   }
 
   // ── Resolve polling (issue #278) ──────────────────────────────────────────
@@ -557,6 +627,14 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier, ProjectQuotaMixin {
     return null;
   }
 
+  /// The segment fields that carry the rail-line choice.
+  static const _routeLineFields = [
+    'route_lines',
+    'route_line',
+    'route_line_prefer',
+    'route_line_lost',
+  ];
+
   /// Apply a resolved (or manually edited) segment route into [items] and [geo].
   /// Used both after polling an auto-resolve to completion and after a manual
   /// track edit saves (issue #150) — both hand back the same route fields.
@@ -574,6 +652,10 @@ mixin ProjectSegmentCrudMixin on ChangeNotifier, ProjectQuotaMixin {
       'route_polyline': segMeta['route_polyline'],
       if (segMeta['train_number'] != null) 'train_number': segMeta['train_number'],
       if (segMeta['hafas_provider'] != null) 'hafas_provider': segMeta['hafas_provider'],
+      // The rail-line choice (issue #780). A server that predates it, or a
+      // manual-edit echo, sends none of these: the local state stays.
+      for (final k in _routeLineFields)
+        if (segMeta.containsKey(k)) k: segMeta[k],
     });
     final coords = _decodePolyline(segMeta['route_polyline']);
     if (coords.isEmpty) return;

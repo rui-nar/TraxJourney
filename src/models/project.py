@@ -197,6 +197,19 @@ class ConnectingSegment:
     #   and logged on every resolve and then discarded, so "which trips does
     #   this resolver bug affect" was unanswerable; persisting it costs nothing
     #   and makes it one query.
+    # ── Rail line choice (issue #780) ────────────────────────────────────────
+    route_lines: List[dict] = field(default_factory=list)  # RailLine.to_dict() entries,
+    #   0 or 2-3 of them: the lines the last rail resolve could have drawn, each
+    #   with a small preview. Written by every resolve.
+    route_line: Optional[str] = None        # key of the drawn line, or None.
+    #   Written by every resolve.
+    route_line_prefer: List[int] = field(default_factory=list)  # relation ids of the
+    #   line the user chose; empty means none. The user's choice: only the
+    #   route-line endpoint and the segment update write it, never a resolve,
+    #   so a verdict with no lines cannot erase it.
+    route_line_lost: bool = False           # the last rail resolve given a
+    #   preference drew a track without any of its relations. The choice is
+    #   kept; a later resolve that draws it again clears this.
 
     def to_dict(self) -> dict:
         """Serialise to a dict that can be round-tripped via from_dict()."""
@@ -228,6 +241,10 @@ class ConnectingSegment:
             "route_edited": self.route_edited,
             "route_resolver_version": self.route_resolver_version,
             "route_strategy": self.route_strategy,
+            "route_lines": self.route_lines,
+            "route_line": self.route_line,
+            "route_line_prefer": self.route_line_prefer,
+            "route_line_lost": self.route_line_lost,
         }
 
     @classmethod
@@ -266,6 +283,11 @@ class ConnectingSegment:
             # reach nothing on the day it ships and only ever help future bugs.
             route_resolver_version=d.get("route_resolver_version", 0),
             route_strategy=d.get("route_strategy"),
+            # Absent on rows and exports written before #780: no lines, no choice.
+            route_lines=d.get("route_lines", []),
+            route_line=d.get("route_line"),
+            route_line_prefer=d.get("route_line_prefer", []),
+            route_line_lost=d.get("route_line_lost", False),
         )
 
 
