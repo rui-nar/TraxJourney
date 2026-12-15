@@ -12,11 +12,11 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, NamedTuple, Optional
 
 from models.db import get_session
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 
 from api.deps import get_current_user
@@ -63,17 +63,37 @@ class RouteResolveTriggered(BaseModel):
     route_status: str = Field(description="Segment route_status after scheduling: 'pending'")
 
 
+class SegmentGeometry(NamedTuple):
+    """What :func:`_compute_segment_geometry` found for a segment."""
+    polyline: list
+    stop_count: int
+    degraded: bool
+    strategy: str
+    # The rail lines the resolve could have drawn (#780), as stored in
+    # ``route_lines``: empty unless a rail resolve found at least 2. Ferry,
+    # bus and a matched train have none.
+    lines: List[dict] = []
+    line_key: Optional[str] = None   # the drawn line's key
+    # None when no line preference was passed; otherwise whether the drawn
+    # line holds one of the preferred relations.
+    preference_found: Optional[bool] = None
+
+
 def _compute_segment_geometry(
     seg: ConnectingSegment, params: Dict[str, Any]
-) -> tuple[list, int, bool, str]:
+) -> SegmentGeometry:
     """Run the (slow) HAFAS + Overpass lookups for a segment.
 
-    Returns ``(polyline, stop_count, degraded, strategy)``.  ``degraded`` is True
+    Returns a :class:`SegmentGeometry`.  ``degraded`` is True
     when the result is a straight endpoint chord — the line is approximate, not
     real track: for rail when every strategy failed, for ferry/bus only when the
     local stores refused the box as too large to hold.  Ferry/bus raise
     ``OverpassError`` when no route is found.  ``strategy`` names how the
     geometry was obtained (for logging).
+
+    A train whose ``route_line_prefer`` holds the user's line choice (#780)
+    passes it to the rail resolver, whatever triggered the resolve — a retry,
+    a sweep or the route-line endpoint — since each loads the segment fresh.
 
     Side effect: also sets ``seg.route_hafas_failed`` — True when a train's HAFAS
     stop lookup failed and resolution fell through to the generic two-point OSM
@@ -123,7 +143,8 @@ def _compute_segment_geometry(
                 # entirely for a matched train — the whole point of the move.
                 if len(route.polyline) >= 2:
                     ROUTE_RESOLVES.labels("train", "motis", "false").inc()
-                    return route.polyline, len(stops), False, "motis_trip"
+                    return SegmentGeometry(
+                        route.polyline, len(stops), False, "motis_trip")
             except HafasError as exc:
                 _log.warning(
                     "seg=%s train lookup failed (train=%r): %s — "
@@ -132,24 +153,31 @@ def _compute_segment_geometry(
                 # fall back to two-point geometry
                 seg.route_hafas_failed = True
                 seg.route_error = f"Train lookup failed: {exc}"[:200]
-        rail = get_rail_geometry(stops)
+        if seg.route_line_prefer:
+            rail = get_rail_geometry(
+                stops, prefer_relations=seg.route_line_prefer)
+        else:
+            rail = get_rail_geometry(stops)
         ROUTE_RESOLVES.labels(
             "train", rail.source, str(rail.degraded).lower()).inc()
-        return rail.polyline, len(stops), rail.degraded, rail.strategy
+        return SegmentGeometry(
+            rail.polyline, len(stops), rail.degraded, rail.strategy,
+            [line.to_dict() for line in rail.lines], rail.line_key,
+            rail.preference_found)
 
     if seg.segment_type == "boat":
         ferry = get_ferry_geometry(
             seg.start.lat, seg.start.lon, seg.end.lat, seg.end.lon)
         ROUTE_RESOLVES.labels(
             "boat", ferry.source, str(ferry.degraded).lower()).inc()
-        return ferry.polyline, 2, ferry.degraded, ferry.strategy
+        return SegmentGeometry(ferry.polyline, 2, ferry.degraded, ferry.strategy)
 
     if seg.segment_type == "bus":
         bus = get_bus_geometry(
             seg.start.lat, seg.start.lon, seg.end.lat, seg.end.lon)
         ROUTE_RESOLVES.labels(
             "bus", bus.source, str(bus.degraded).lower()).inc()
-        return bus.polyline, 2, bus.degraded, bus.strategy
+        return SegmentGeometry(bus.polyline, 2, bus.degraded, bus.strategy)
 
     raise ValueError("Route resolution only supported for train, boat, and bus segments")
 
@@ -211,7 +239,8 @@ def _resolve_route_job(
         from src.services.overpass_service import OverpassError
 
         try:
-            polyline, _stops, degraded, strategy = _compute_segment_geometry(seg, params)
+            geom = _compute_segment_geometry(seg, params)
+            polyline, degraded, strategy = geom.polyline, geom.degraded, geom.strategy
             fields = {
                 "route_status": "resolved",
                 "route_polyline": json.dumps(polyline),
@@ -234,7 +263,22 @@ def _resolve_route_job(
                 # segment_json, and it is already computed — until now it was
                 # logged and discarded.
                 "route_strategy": strategy,
+                # The lines this result could have drawn (#780). A result
+                # with none (motis_trip, straight, strategy C, ferry, bus)
+                # writes none, so no stale lines outlive the track they
+                # described. route_line_prefer is never written here: it is
+                # the user's choice, and a verdict that could not draw it
+                # must not erase it (Decision 6).
+                "route_lines": geom.lines,
+                "route_line": geom.line_key,
             }
+            if seg.segment_type == "train" and seg.route_line_prefer:
+                # A matched train draws its own track, which overrides any
+                # line choice without losing it. Every other result was
+                # given the preference, and says whether it drew it.
+                fields["route_line_lost"] = (
+                    False if strategy == "motis_trip"
+                    else not geom.preference_found)
             # The version stamp is narrower than the strategy, and deliberately.
             # It names a generation of the *rail* resolver, so it may only be
             # written when the rail resolver is what ran: a matched train comes
@@ -472,6 +516,12 @@ def update_segment(
                     seg.start.lat != body.start_lat or seg.start.lon != body.start_lon or
                     seg.end.lat != body.end_lat     or seg.end.lon != body.end_lon
                 )
+                # A line choice belongs to its leg (#780): another leg's
+                # relations must not steer this one's resolve.
+                if (coords_changed or seg.date != body.date
+                        or seg.train_number != body.train_number):
+                    seg.route_line_prefer = []
+                    seg.route_line_lost   = False
                 seg.segment_type  = body.segment_type
                 seg.label         = body.label
                 seg.date          = body.date
@@ -482,6 +532,13 @@ def update_segment(
                 if coords_changed or body.route_mode == "great_circle":
                     seg.route_mode     = "great_circle"
                     seg.route_polyline = None
+                    # Lines describe the rail route, which is gone (#780,
+                    # Decision 6b). route_line_prefer stays unless the leg
+                    # changed above, so turning rail back on redraws the
+                    # chosen line.
+                    seg.route_lines     = []
+                    seg.route_line      = None
+                    seg.route_line_lost = False
                 elif body.route_mode == "rail":
                     seg.route_mode = "rail"
                 return
@@ -790,4 +847,133 @@ def resolve_segment_route(
         project_id, seg_id, body.model_dump(), started_at, job_id,
         background_tasks=background_tasks,
     )
+    return {"status": "pending", "route_status": "pending"}
+
+
+class RouteLineRequest(BaseModel):
+    key: Optional[str] = Field(
+        description="One of the segment's route_lines keys to draw that line, "
+                     "or null to drop the choice and let the resolver pick "
+                     "(issue #780)")
+    force: bool = Field(
+        default=False,
+        description="With a key only: must be true when the segment's "
+                     "route_edited flag is set, as for resolve-route. "
+                     "Ignored with key null, which never replaces a manual track.")
+
+
+class RouteLineOut(BaseModel):
+    """Returned by the route-line endpoint: 202 when a resolve was queued."""
+    status: str = Field(description="'pending' when a resolve was queued, else 'ok'")
+    route_status: str = Field(
+        description="Segment route_status after the request: 'pending' when a "
+                     "resolve was queued, else unchanged")
+
+
+@router.put("/{trip_id}/segments/{seg_id}/route-line", response_model=RouteLineOut,
+            summary="Choose which rail line a train segment is drawn on")
+def set_segment_route_line(
+    trip_id: str,
+    seg_id: str,
+    body: RouteLineRequest,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    current_user: Annotated[dict, Depends(get_current_user)],
+):
+    """Choose one of a train segment's ``route_lines``, or drop the choice (#780).
+
+    A key stores that line's relation ids in ``route_line_prefer`` and
+    re-resolves the segment with them preferred: 202, pending, exactly as
+    :func:`resolve_segment_route`, whose ``route_started_at`` token decides
+    between racing resolves. Every later resolve passes the same preference,
+    so the choice outlives retries and sweeps.
+
+    ``key: null`` clears the choice and the lost flag. It re-resolves (202)
+    only when the chosen line is what is drawn now, on a rail route with no
+    manual track; otherwise there is nothing to redraw, and it answers 200
+    with the track left as it is. So a notice that the choice was lost can
+    always be dismissed, and never at the cost of a hand-drawn track.
+    """
+    user_info_id = int(current_user["sub"])
+    started_at = datetime.now(timezone.utc).isoformat()
+    with get_session() as sess:
+        row = resolve_trip(sess, user_info_id, trip_id, min_role="editor")
+        owner_id = row.user_info_id
+        project_id = row.id
+        project = _repo.get_project(sess, project_id, include_heavy=False)
+        if project is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+        seg = _find_segment(project, seg_id)
+        if seg is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Segment not found")
+        if seg.segment_type != "train":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A rail line can only be chosen for a train segment",
+            )
+
+        fields: Dict[str, Any]
+        if body.key is None:
+            fields = {"route_line_prefer": [], "route_line_lost": False}
+            redraw = (bool(seg.route_line_prefer) and not seg.route_line_lost
+                      and seg.route_mode == "rail" and not seg.route_edited)
+        else:
+            if seg.route_mode != "rail":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This segment does not follow rail lines",
+                )
+            line = next((entry for entry in seg.route_lines
+                         if entry.get("key") == body.key), None)
+            if line is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This line is not one of the segment's lines",
+                )
+            if seg.route_edited and not body.force:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This route has a manually edited track. "
+                           "Choosing a line will discard it.",
+                )
+            fields = {
+                "route_line_prefer": list(line.get("relation_ids") or []),
+                "route_line": body.key,
+                "route_line_lost": False,
+            }
+            redraw = True
+
+        if redraw:
+            # The same pending stamp as resolve_segment_route, in the same
+            # write as the choice, so the job loads the choice it must draw.
+            fields.update({
+                "route_status": "pending",
+                "route_error": None,
+                "route_degraded": False,
+                "route_hafas_failed": False,
+                "route_started_at": started_at,
+                "route_degrade_retries": 0,
+            })
+        if not _repo.update_segment_fields(sess, project_id, seg_id, fields):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Segment not found")
+        sess.commit()
+        route_status = "pending" if redraw else seg.route_status
+
+    bust_geo_cache(project_id)
+    if not redraw:
+        # Only route_line_* changed: nothing the map draws, but the trip
+        # payload the share link serves carries the segment dicts.
+        evict_share_links(project_id)
+        return {"status": "ok", "route_status": route_status}
+
+    # No train number or date: the job resolves the rail line between the
+    # endpoints, with the choice preferred, as a resolve-route without them.
+    params: Dict[str, Any] = {}
+    job_id = create_job(owner_id, project_id, seg_id, started_at, params)
+    enqueue(
+        QUEUE_RESOLVE, _resolve_route_job,
+        project_id, seg_id, params, started_at, job_id,
+        background_tasks=background_tasks,
+    )
+    response.status_code = status.HTTP_202_ACCEPTED
     return {"status": "pending", "route_status": "pending"}

@@ -215,7 +215,7 @@ def test_job_success_writes_resolved(env, monkeypatch):
     fake_line = [[24.94, 60.17], [25.0, 62.0], [25.73, 66.50]]
     # (polyline, stop_count, degraded, strategy)
     monkeypatch.setattr(segments_mod, "_compute_segment_geometry",
-                        lambda seg, params: (fake_line, 3, False, "relation_endpoints"))
+                        lambda seg, params: segments_mod.SegmentGeometry(fake_line, 3, False, "relation_endpoints"))
 
     _resolve_route_job(project_id, "seg-1",
                        {"hafas_provider": "vr", "train_number": "273"})
@@ -352,7 +352,7 @@ def test_job_recovers_on_a_later_retry_after_an_unexpected_crash(env, monkeypatc
     monkeypatch.setattr(segments_mod, "warm_geo_cache", lambda *a, **k: None)
     fake_line = [[24.94, 60.17], [25.73, 66.50]]
     monkeypatch.setattr(segments_mod, "_compute_segment_geometry",
-                        lambda seg, params: (fake_line, 2, False, "relation_endpoints"))
+                        lambda seg, params: segments_mod.SegmentGeometry(fake_line, 2, False, "relation_endpoints"))
 
     with pytest.raises(RuntimeError):
         _resolve_route_job(project_id, "seg-1",
@@ -378,7 +378,7 @@ def test_job_degraded_straight_line_is_flagged(env, monkeypatch):
     straight = [[24.94, 60.17], [25.73, 66.50]]
     # (polyline, stop_count, degraded, strategy)
     monkeypatch.setattr(segments_mod, "_compute_segment_geometry",
-                        lambda seg, params: (straight, 2, True, "straight"))
+                        lambda seg, params: segments_mod.SegmentGeometry(straight, 2, True, "straight"))
 
     _resolve_route_job(project_id, "seg-1",
                        {"hafas_provider": "vr", "train_number": "273"})
@@ -468,7 +468,7 @@ def test_three_concurrent_resolves_all_reach_a_terminal_status(env, monkeypatch)
     monkeypatch.setattr(segments_mod, "warm_geo_cache", lambda *a, **k: None)
     monkeypatch.setattr(
         segments_mod, "_compute_segment_geometry",
-        lambda seg, params: ([[24.9, 60.1], [24.7, 59.4]], 2, False, "ferry"),
+        lambda seg, params: segments_mod.SegmentGeometry([[24.9, 60.1], [24.7, 59.4]], 2, False, "ferry"),
     )
 
     # Run sequentially: this asserts each job reaches a verdict, which is the
@@ -499,7 +499,7 @@ def test_a_resolve_never_takes_the_optimistic_lock(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "warm_geo_cache", lambda *a, **k: None)
     monkeypatch.setattr(
         segments_mod, "_compute_segment_geometry",
-        lambda seg, params: ([[24.9, 60.1], [24.7, 59.4]], 2, False, "ferry"),
+        lambda seg, params: segments_mod.SegmentGeometry([[24.9, 60.1], [24.7, 59.4]], 2, False, "ferry"),
     )
 
     # Move the lock out from under the second job before it writes. A writer
@@ -527,7 +527,7 @@ def test_a_structural_save_cannot_clobber_a_landed_resolve(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "warm_geo_cache", lambda *a, **k: None)
     monkeypatch.setattr(
         segments_mod, "_compute_segment_geometry",
-        lambda seg, params: ([[24.9, 60.1], [24.7, 59.4]], 2, False, "ferry"),
+        lambda seg, params: segments_mod.SegmentGeometry([[24.9, 60.1], [24.7, 59.4]], 2, False, "ferry"),
     )
 
     # A structural mutation loads its snapshot while both segments are pending.
@@ -558,7 +558,7 @@ def test_a_superseded_job_cannot_overwrite_a_newer_verdict(env, monkeypatch):
     monkeypatch.setattr(segments_mod, "warm_geo_cache", lambda *a, **k: None)
     monkeypatch.setattr(
         segments_mod, "_compute_segment_geometry",
-        lambda seg, params: ([[1.0, 1.0], [2.0, 2.0]], 2, False, "ferry"),
+        lambda seg, params: segments_mod.SegmentGeometry([[1.0, 1.0], [2.0, 2.0]], 2, False, "ferry"),
     )
 
     # The segment currently belongs to a *newer* trigger.
@@ -646,10 +646,11 @@ def test_hafas_failure_logs_warning_and_falls_back_unchanged(caplog):
                                       "Helsinki on 2026-06-01")), \
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
         mock_rail.return_value = type(
-            "R", (), {"polyline": straight, "degraded": True, "strategy": "straight", "source": "overpass"})()
+            "R", (), {"polyline": straight, "degraded": True, "strategy": "straight", "source": "overpass",
+                      "lines": [], "line_key": None, "preference_found": None})()
 
         with caplog.at_level(logging.WARNING, logger="api.segments"):
-            polyline, stop_count, degraded, strategy = _compute_segment_geometry(
+            polyline, stop_count, degraded, strategy, *_ = _compute_segment_geometry(
                 seg, {"hafas_provider": "vr", "train_number": "273"})
 
     # Fallback behaviour unchanged: two-point geometry still resolved via
@@ -688,7 +689,8 @@ def test_hafas_success_does_not_log_warning(caplog):
                return_value=TrainRoute(hafas_stops, [])), \
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
         mock_rail.return_value = type(
-            "R", (), {"polyline": [[1.0, 1.0]], "degraded": False, "strategy": "relation_uic", "source": "overpass"})()
+            "R", (), {"polyline": [[1.0, 1.0]], "degraded": False, "strategy": "relation_uic", "source": "overpass",
+                      "lines": [], "line_key": None, "preference_found": None})()
 
         with caplog.at_level(logging.WARNING, logger="api.segments"):
             _compute_segment_geometry(
@@ -719,7 +721,7 @@ def test_matched_train_uses_motis_geometry_and_skips_overpass():
     with patch("src.services.hafas_service.get_train_route",
                return_value=TrainRoute(stops, track)), \
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
-        polyline, stop_count, degraded, strategy = _compute_segment_geometry(
+        polyline, stop_count, degraded, strategy, *_ = _compute_segment_geometry(
             seg, {"train_number": "273"})
 
     mock_rail.assert_not_called()
@@ -770,7 +772,8 @@ def test_job_hafas_fallback_flagged_distinctly_from_clean_resolve(env, monkeypat
                                       "Helsinki on 2026-06-01")), \
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
         mock_rail.return_value = type(
-            "R", (), {"polyline": real_line, "degraded": False, "strategy": "straight", "source": "overpass"})()
+            "R", (), {"polyline": real_line, "degraded": False, "strategy": "straight", "source": "overpass",
+                      "lines": [], "line_key": None, "preference_found": None})()
         _resolve_route_job(project_id, "seg-hafas-fail",
                            {"hafas_provider": "vr", "train_number": "273"})
 
@@ -782,7 +785,8 @@ def test_job_hafas_fallback_flagged_distinctly_from_clean_resolve(env, monkeypat
                return_value=TrainRoute(hafas_stops, [])), \
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
         mock_rail.return_value = type(
-            "R", (), {"polyline": real_line, "degraded": False, "strategy": "relation_uic", "source": "overpass"})()
+            "R", (), {"polyline": real_line, "degraded": False, "strategy": "relation_uic", "source": "overpass",
+                      "lines": [], "line_key": None, "preference_found": None})()
         _resolve_route_job(project_id, "seg-clean",
                            {"hafas_provider": "vr", "train_number": "273"})
 
@@ -818,7 +822,8 @@ def test_hafas_failure_reason_is_persisted_on_the_resolved_segment(env, monkeypa
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
         mock_rail.return_value = type(
             "R", (), {"polyline": [[24.9414, 60.1719], [25.7294, 66.5039]],
-                      "degraded": True, "strategy": "straight", "source": "overpass"})()
+                      "degraded": True, "strategy": "straight", "source": "overpass",
+                      "lines": [], "line_key": None, "preference_found": None})()
         _resolve_route_job(project_id, "seg-why",
                            {"hafas_provider": "db", "train_number": "ICE 75"})
 
@@ -848,7 +853,8 @@ def test_a_clean_resolve_leaves_route_error_empty(env, monkeypatch):
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
         mock_rail.return_value = type(
             "R", (), {"polyline": [[1.0, 1.0], [2.0, 2.0]],
-                      "degraded": False, "strategy": "relation_uic", "source": "overpass"})()
+                      "degraded": False, "strategy": "relation_uic", "source": "overpass",
+                      "lines": [], "line_key": None, "preference_found": None})()
         _resolve_route_job(project_id, "seg-ok",
                            {"hafas_provider": "vr", "train_number": "273"})
 
@@ -866,7 +872,8 @@ def test_a_long_hafas_reason_is_truncated_to_200_chars():
                side_effect=HafasError("x" * 500)), \
          patch("src.services.overpass_service.get_rail_geometry") as mock_rail:
         mock_rail.return_value = type(
-            "R", (), {"polyline": [[1.0, 1.0]], "degraded": True, "strategy": "straight", "source": "overpass"})()
+            "R", (), {"polyline": [[1.0, 1.0]], "degraded": True, "strategy": "straight", "source": "overpass",
+                      "lines": [], "line_key": None, "preference_found": None})()
         _compute_segment_geometry(seg, {"hafas_provider": "db", "train_number": "ICE 75"})
 
     assert len(seg.route_error) == 200

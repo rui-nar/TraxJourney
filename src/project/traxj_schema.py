@@ -240,6 +240,16 @@ class _Endpoint(_Model):
     source: str = "auto"
 
 
+class _RouteLine(_Model):
+    """``RailLine.to_dict``: one line a rail resolve could have drawn (#780)."""
+    key: str
+    label: str
+    length_km: float
+    relation_ids: List[int]
+    shortest: bool
+    preview: str
+
+
 class _Segment(_Model):
     id: str = ""
     segment_type: str = "flight"
@@ -260,6 +270,10 @@ class _Segment(_Model):
     route_edited: bool = False
     route_resolver_version: int = 0
     route_strategy: Optional[str] = None
+    route_lines: List[_RouteLine] = []
+    route_line: Optional[str] = None
+    route_line_prefer: List[int] = []
+    route_line_lost: bool = False
 
 
 class _ActivityItem(_Model):

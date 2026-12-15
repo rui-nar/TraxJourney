@@ -208,7 +208,7 @@ def test_activity_refetch_job_queues_the_share_refresh_for_its_trip(env, events,
 def test_route_resolve_job_queues_the_share_refresh_for_its_trip(env, events, monkeypatch):
     line = [[7.36, 46.23], [7.6, 46.3], [7.99, 46.32]]
     monkeypatch.setattr(segments_module, "_compute_segment_geometry",
-                        lambda seg, params: (line, 2, False, "relation_endpoints"))
+                        lambda seg, params: segments_module.SegmentGeometry(line, 2, False, "relation_endpoints"))
     before = _generation(env)
     segments_module._resolve_route_job(env.pid, "seg-1", {})
     _assert_refreshed_for_the_trip(env, events, before)

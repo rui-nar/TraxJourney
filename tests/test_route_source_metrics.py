@@ -86,7 +86,7 @@ class TestResolveCounter:
         with patch(f"src.services.overpass_service.{getter}",
                    return_value=RailGeometry([[1.0, 1.0], [1.5, 1.5], [2.0, 2.0]],
                                              "relation", False, source)):
-            polyline, _, degraded, _ = _compute_segment_geometry(_segment(kind), {})
+            polyline, _, degraded, _, *_ = _compute_segment_geometry(_segment(kind), {})
         assert metric(_NAME, **labels) == before + 1
         assert polyline == [[1.0, 1.0], [1.5, 1.5], [2.0, 2.0]]
         assert degraded is False
@@ -103,7 +103,7 @@ class TestResolveCounter:
         with patch(f"src.services.overpass_service.{getter}",
                    return_value=RailGeometry([[1.0, 1.0], [2.0, 2.0]],
                                              "straight", True, "local")):
-            _, _, degraded, _ = _compute_segment_geometry(_segment(kind), {})
+            _, _, degraded, _, *_ = _compute_segment_geometry(_segment(kind), {})
         assert metric(_NAME, **labels) == before + 1
         assert degraded is True
 

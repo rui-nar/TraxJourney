@@ -446,7 +446,7 @@ class TestLocalMiss:
         before = metric(_RESOLVES, **labels)
 
         with caplog.at_level(logging.WARNING, logger="src.services.overpass_service"):
-            polyline, _, degraded, _ = _compute_segment_geometry(
+            polyline, _, degraded, _, *_ = _compute_segment_geometry(
                 _segment("boat", far[1], far[2]), {})
         assert transport.call_count == 1
         assert metric(_RESOLVES, **labels) == before + 1
@@ -507,7 +507,7 @@ class TestResolveCounter:
         configure(whole_crossing)
         labels = dict(mode="boat", source="local", degraded="false")
         before = metric(_RESOLVES, **labels)
-        polyline, _, degraded, strategy = _compute_segment_geometry(
+        polyline, _, degraded, strategy, *_ = _compute_segment_geometry(
             _segment("boat", WEST, EAST), {})
         assert metric(_RESOLVES, **labels) == before + 1
         assert (degraded, strategy) == (False, "ferry_relation")
