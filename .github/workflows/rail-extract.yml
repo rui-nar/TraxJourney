@@ -481,6 +481,23 @@ jobs:
             gh issue create --title "Rail extract failed" --label rail-data --body "$body"
           fi
 
+      - name: Report a scheduled run whose builds were cancelled
+        # Nobody cancels a scheduled run by hand, so a cancelled build there is
+        # GitHub's six-hour job limit. Publish skips a cancelled build and the
+        # retry workflow re-runs only failures, so without this the month ends
+        # with no release and no report (#782 review, R1-2).
+        if: needs.build.result == 'cancelled' && github.event_name == 'schedule'
+        run: |
+          echo "::error::build legs ended cancelled on a scheduled run (a time limit, most likely); publish and the retry were skipped"
+          body="Rail extract run $RUN_URL: build legs ended cancelled on a scheduled run, most likely GitHub's six-hour job limit. Publish and the automatic retry were skipped; re-run the failed jobs by hand."
+          number=$(gh issue list --label rail-data --state open \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "Rail extract failed" --label rail-data --body "$body"
+          fi
+
       - name: Close the failure report
         if: >-
           needs.plan.result == 'success' &&
