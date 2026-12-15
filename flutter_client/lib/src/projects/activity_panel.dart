@@ -24,6 +24,7 @@ import 'memory_dialog.dart';
 import 'people_screen.dart';
 import 'people_search.dart';
 import 'project_notifier.dart';
+import 'route_line_chooser.dart';
 import 'segment_dialog.dart';
 import '../crypto/encrypted_display.dart';
 
@@ -763,8 +764,22 @@ class _ActivityPanelState extends State<ActivityPanel> {
     // successful resolve, not a failure — but silently rendering nothing here
     // makes it indistinguishable from a full success, so surface it the same
     // way a failure is: a tappable retry affordance.
+    final lineNotice = showsRouteLineLostNotice(seg, segType)
+        ? RouteLineLostNotice(
+            seg: seg,
+            onOpen: () => showRouteLineChooser(context, notifier, seg),
+            onDismiss: () => dismissRouteLineChoice(context, notifier, segId),
+          )
+        : null;
+    Widget withNotice(Widget w) => lineNotice == null
+        ? w
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [lineNotice, w],
+          );
     if (status == 'resolved' && seg['route_degraded'] == true) {
-      return InkWell(
+      return withNotice(InkWell(
         onTap: () => _retrySegmentResolve(context, notifier, seg, segId, segType),
         child: Tooltip(
           message: 'Only a straight line between the endpoints could be '
@@ -777,6 +792,14 @@ class _ActivityPanelState extends State<ActivityPanel> {
                     ?.copyWith(color: theme.colorScheme.tertiary)),
           ]),
         ),
+      ));
+    }
+    if (lineNotice != null) return lineNotice;
+    // The quiet hint (issue #780): this train had other lines to run on.
+    if (showsRouteLineHint(seg, segType)) {
+      return RouteLineHint(
+        seg: seg,
+        onTap: () => showRouteLineChooser(context, notifier, seg),
       );
     }
     return null;
