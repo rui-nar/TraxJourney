@@ -291,13 +291,14 @@ legs:
     # measured (2026-12-11 data, #764): relation_endpoints, 157 km, ends
     # 0.04/0.02 km, on the Copenhagen - Ringsted line opened in 2019; Koege
     # Nord 0.0, Ringsted 0.5, Nyborg 0.3, Roskilde 12.2, Kalundborg 34.0.
-    # Before #764 it took the older line through Roskilde (160 km); ties on
-    # ends now go to the shorter line, and both carry Copenhagen - Odense trains.
+    # Both lines carry Copenhagen - Odense trains: via Koege Nord (157 km) and
+    # the older one through Roskilde (160 km). Since #780 the traveller picks
+    # the line, so the leg pins neither: it requires only Ringsted and Nyborg,
+    # which both pass.
     expect:
       max_endpoint_km: 1
       length_km: [150, 170]
       via:
-        - {label: Koege Nord, lat: 55.4935, lon: 12.1690, within_km: 2}
         - {label: Ringsted, lat: 55.4425, lon: 11.7899, within_km: 2}
         - {label: Nyborg, lat: 55.3137, lon: 10.7962, within_km: 2}
       avoid:

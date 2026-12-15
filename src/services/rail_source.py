@@ -146,7 +146,8 @@ class RailSource(ABC):
     def stations_near(self, lat: float, lon: float, radius_m: float) -> list[dict]:
         """Named stations within *radius_m* metres, nearest first (#780).
 
-        ``{"lat", "lon", "name"}`` each. Concrete and empty here, not abstract:
+        ``{"lat", "lon", "name", "routes"}`` each, ``routes`` being how many
+        route relations stop within 400 m. Concrete and empty here, not abstract:
         a source that holds no names answers nothing, so ``OverpassRailSource``
         and any test double keep working unchanged.
         """
@@ -403,20 +404,18 @@ class LocalRailSource(RailSource):
         """Named stations across every overlapping region, nearest first.
 
         Geofabrik's extracts overlap at borders, so one station can come back
-        from two stores; identical rows collapse to one. A store without names
-        (schema 4 or older) contributes nothing.
+        from two stores; identical rows collapse to one. Each store counts
+        ``routes`` from the relations it holds, so a border station keeps the
+        larger count. A store without names (schema 4 or older) contributes
+        nothing.
         """
-        seen: set[tuple] = set()
-        merged: list[tuple[float, dict]] = []
+        merged: dict[tuple, dict] = {}
         for store in self._stores_near(lat, lon, radius_m):
             for st in _ask(store, store.stations_near, lat, lon, radius_m, default=[]):
                 key = (st["name"], st["lat"], st["lon"])
-                if key in seen:
-                    continue
-                seen.add(key)
-                merged.append((_dist_m(lat, lon, st["lat"], st["lon"]), st))
-        merged.sort(key=lambda t: t[0])
-        return [st for _, st in merged]
+                if key not in merged or st["routes"] > merged[key]["routes"]:
+                    merged[key] = st
+        return sorted(merged.values(), key=lambda st: _dist_m(lat, lon, st["lat"], st["lon"]))
 
     def relations_for_uic_pair(
         self, uic1: str, uic2: str, near: Sequence[tuple[float, float]]
