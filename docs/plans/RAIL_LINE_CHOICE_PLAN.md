@@ -53,18 +53,25 @@ Owner decisions, 2026-12-14:
      - U2's acceptance bounds the cost in time (see U2).
 2. **Up to 3 lines, offered only when there are at least 2, from strategies A and B only.**
    - The default is the line the #764 rules choose today, so nothing changes for anyone who never opens the chooser.
-   - The other lines are ordered by length.
    - Each must pass `_rail_length_ok`, as the drawn line does.
+   - **The other lines offered are distinct ways, not the shortest ones** (revised at delivery, 2026-12-15; see the ledger's "Delivery decisions"). The December France data gives Paris Est → Strasbourg 5 lines: the LGV (437.5 km), two via Metz (456.0, 468.7) and two via Nancy (476.1, 500.4). The two shortest alternatives were both via Metz.
+     - Each other line is first labelled against the default line alone (Decision 3).
+     - Lines that get the same label station are one way to a traveller: only the shortest of them is kept.
+     - The default line and the 2 shortest of what remains are offered. A line with no station label is its own way.
+     - On that leg this offers the LGV, "via Metz" (456.0 km) and "via Nancy" (476.1 km).
+     - A preference may still find any grouped line, offered or not (Decision 6).
    - Strategy C, `straight`, `motis_trip` and manual tracks offer no lines.
    - *Ruled out:* offering lines from strategy C. It is one Dijkstra path with no relations behind it.
-3. **Each line is labelled with the station that tells it apart.**
-   - The line's distinctive stretch is its points more than 5 km from every other line.
-   - Its label is "via <name>", using the named station nearest the middle of that stretch within 10 km.
+3. **Each line is labelled with the best-served station that tells it apart** (revised at delivery, 2026-12-15).
+   - The line's distinctive stretch is its points more than 5 km from every line it is compared with: the default line, when choosing which lines to offer (Decision 2); the other offered lines, for the default line's own label.
+   - Its label is "via <name>", using the named station within 1 km of the distinctive stretch that the most route relations stop at (`routes`, Decision 4). Ties go to the station nearest the middle of the stretch.
+   - *Why:* the station nearest the middle of the stretch was usually a small halt ("via Nançois-Tronville", 4 routes, for the line through Nancy, 42 routes). The number of routes stopping at a station tells towns a traveller knows from halts: Strasbourg 87, Metz 48, Nancy 42, Sarrebourg 14, Lutzelbourg 8.
    - Fallbacks, in order: the name of the relation the line is drawn with, then "Line N".
    - The shortest line is marked `shortest`.
    - Overpass-backed lookups get relation names only. Asking Overpass for station names would add a request against an API that has banned this deployment once (#345).
 4. **The rail store gains station names: schema 5.**
    - `station.name` holds OSM `name`, nullable.
+   - `station.routes` holds the number of distinct route relations with a located node member within 400 m of the station, computed at build time (added at delivery, 2026-12-15, while schema 5 is unreleased). It is 0 when none.
    - The reader accepts schemas 1–5. A store of schema 4 or older answers with no names, so its labels fall back.
    - The box rebuilds each store at its next monthly refresh, because the sidecar's schema changes. The published `.osm.pbf` files already carry the names, so no extract change and no manifest change are needed.
    - *Ruled out:* a separate names table fetched at resolve time. It would be the same data with a second lookup path.
@@ -154,7 +161,7 @@ These are contracts between units. The units in wave 2, and the app unit in wave
   - It has a `to_dict()` that gives these same keys.
 - **Resolver entry point.** `get_rail_geometry(stops, prefer_relations: Optional[Sequence[int]] = None) -> RailGeometry`. It keeps its existing behaviour when `prefer_relations` is None and there are two stops.
 - **Station names** (review R1-7).
-  - `RailSource.stations_near(lat, lon, radius_m) -> list[dict]` returns `{"lat", "lon", "name"}` per named station, nearest first.
+  - `RailSource.stations_near(lat, lon, radius_m) -> list[dict]` returns `{"lat", "lon", "name", "routes"}` per named station, nearest first.
   - On the `RailSource` ABC it is a concrete method that returns `[]`, not an `@abstractmethod`. So `OverpassRailSource` and any test double keep working unchanged.
   - `LocalRailSource` overrides it: it reads schema 5's `station.name`, and gets `[]` from older stores.
 - **Segment fields.**
@@ -296,7 +303,7 @@ These are contracts between units. The units in wave 2, and the app unit in wave
     - grouping 32 synthetic candidates of 6,500 points each takes under 1 s on the CI runner;
     - three stops with the middle one on the longer line draw the longer line;
     - labels use `stations_near` when it returns names and fall back to the relation name, then "Line N".
-  - On a France store built by U1 from the December 2026 extract, Paris Est → Strasbourg gives at least 2 lines: the drawn one about 438 km, another about 500 km labelled with a station within 15 km of Nancy. Its whole resolve takes no more than 1 s longer than on main (3.4 s measured on main for #764), timed the same way on both.
+  - On a France store built from the December 2026 extract with the revised builder, Paris Est → Strasbourg offers 3 lines: the drawn LGV, about 438 km; one labelled with a station within 15 km of Metz; one labelled with a station within 15 km of Nancy (revised at delivery, 2026-12-15). Its whole resolve takes no more than 1 s longer than on main (3.4 s measured on main for #764), timed the same way on both.
   - The route corpus on the December stores (`E:\Dev\rail764`, rebuilt with U1's builder) still gives all 12 rail legs pass.
   - `tests/test_rail_*.py`, `tests/test_overpass_*.py` and `tests/test_route_corpus.py` pass. Collect-only over the suite passes.
 - **Out of scope:** segments and the API; ferry and bus resolvers; `RESOLVER_VERSION`.
