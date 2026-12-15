@@ -516,6 +516,18 @@ def update_segment(
                     seg.start.lat != body.start_lat or seg.start.lon != body.start_lon or
                     seg.end.lat != body.end_lat     or seg.end.lon != body.end_lon
                 )
+                if coords_changed and seg.route_line_prefer:
+                    # Endpoints stored with more than 6 decimals compare
+                    # unequal to the dialog's rounded values; that clears the
+                    # choice without the user having moved anything (I-R1-1).
+                    delta = max(abs(seg.start.lat - body.start_lat),
+                                abs(seg.start.lon - body.start_lon),
+                                abs(seg.end.lat - body.end_lat),
+                                abs(seg.end.lon - body.end_lon))
+                    if delta < 1e-6:
+                        _log.warning("seg=%s line choice cleared by a sub-1e-6 "
+                                     "endpoint change (max delta %.2e)",
+                                     seg.id, delta)
                 # A line choice belongs to its leg (#780): another leg's
                 # relations must not steer this one's resolve.
                 if (coords_changed or seg.date != body.date

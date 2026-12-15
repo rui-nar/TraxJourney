@@ -11,6 +11,7 @@ Covers the segment side of the line choice, against a stubbed rail resolver:
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
 
@@ -621,6 +622,51 @@ def test_an_unchanged_update_keeps_the_choice(env):
     assert seg.route_line_prefer == [200]
     assert seg.route_line == "r200"
     assert len(seg.route_lines) == 3
+
+
+_SUB_MICRO_WARNING = "line choice cleared by a sub-1e-6 endpoint change"
+
+
+def _warned(caplog) -> bool:
+    return any(_SUB_MICRO_WARNING in r.getMessage() for r in caplog.records
+               if r.name == "api.segments")
+
+
+def test_a_sub_micro_degree_endpoint_change_warns_and_clears_the_choice(env, caplog):
+    # Stored with 7 decimals; the dialog saves it back rounded to 6 (I-R1-1).
+    seg_id = _resolved(env)
+    _choose(env, seg_id, "r200")
+    _set(env, seg_id, start=dict(
+        lat=PARIS[0] + 4e-7, lon=PARIS[1]))
+
+    with caplog.at_level(logging.WARNING, logger="api.segments"):
+        _update(env, seg_id, route_mode="rail")
+
+    assert _warned(caplog)
+    assert f"seg={seg_id}" in caplog.text
+    assert _load(env, seg_id).route_line_prefer == []
+
+
+def test_a_real_move_clears_the_choice_without_the_warning(env, caplog):
+    seg_id = _resolved(env)
+    _choose(env, seg_id, "r200")
+
+    with caplog.at_level(logging.WARNING, logger="api.segments"):
+        _update(env, seg_id, end_lat=STRASBOURG[0] + 0.01)
+
+    assert not _warned(caplog)
+    assert _load(env, seg_id).route_line_prefer == []
+
+
+def test_an_identical_update_does_not_warn_and_keeps_the_choice(env, caplog):
+    seg_id = _resolved(env)
+    _choose(env, seg_id, "r200")
+
+    with caplog.at_level(logging.WARNING, logger="api.segments"):
+        _update(env, seg_id, route_mode="rail")
+
+    assert not _warned(caplog)
+    assert _load(env, seg_id).route_line_prefer == [200]
 
 
 def test_turning_off_rail_lines_clears_the_lines_and_keeps_the_choice(env):
