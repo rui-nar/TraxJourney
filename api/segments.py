@@ -870,6 +870,12 @@ class RouteLineOut(BaseModel):
                      "resolve was queued, else unchanged")
 
 
+#: The rail resolver verdicts that draw one of ``route_lines``, so the only ones
+#: whose track can be the user's chosen line (issue #780). A subset of
+#: RAIL_RESOLVER_STRATEGIES: strategy C and ``straight`` draw no line.
+_LINE_CHOICE_STRATEGIES = frozenset({"relation_uic", "relation_endpoints"})
+
+
 @router.put("/{trip_id}/segments/{seg_id}/route-line", response_model=RouteLineOut,
             summary="Choose which rail line a train segment is drawn on")
 def set_segment_route_line(
@@ -889,8 +895,9 @@ def set_segment_route_line(
     so the choice outlives retries and sweeps.
 
     ``key: null`` clears the choice and the lost flag. It re-resolves (202)
-    only when the chosen line is what is drawn now, on a rail route with no
-    manual track; otherwise there is nothing to redraw, and it answers 200
+    only when the chosen line is what is drawn now: a relation verdict on a
+    rail route with no manual track. A matched train's own track is never
+    replaced this way, since nothing could restore it. Otherwise there is nothing to redraw, and it answers 200
     with the track left as it is. So a notice that the choice was lost can
     always be dismissed, and never at the cost of a hand-drawn track.
     """
@@ -915,8 +922,12 @@ def set_segment_route_line(
         fields: Dict[str, Any]
         if body.key is None:
             fields = {"route_line_prefer": [], "route_line_lost": False}
+            # Only a relation verdict draws a chosen line. Any other track —
+            # a matched train's own, which no later lookup may restore, a
+            # chord, a manual one — is not the choice, and stays.
             redraw = (bool(seg.route_line_prefer) and not seg.route_line_lost
-                      and seg.route_mode == "rail" and not seg.route_edited)
+                      and seg.route_mode == "rail" and not seg.route_edited
+                      and seg.route_strategy in _LINE_CHOICE_STRATEGIES)
         else:
             if seg.route_mode != "rail":
                 raise HTTPException(

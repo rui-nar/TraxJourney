@@ -496,6 +496,53 @@ def test_null_on_an_edited_track_never_resolves(env):
     assert env.queued == []
 
 
+def test_null_on_a_matched_train_keeps_its_track(env, monkeypatch):
+    """U3-R1-1: a matched train keeps the choice with the flag off, but its
+    track is the train's own, not the choice, and nothing could restore it."""
+    seg_id = _resolved(env, train_number="TGV 2401")
+    _choose(env, seg_id, "r200")
+    track = _match_train(monkeypatch)
+    _resolve(env, seg_id, {"train_number": "TGV 2401"})
+    before = _load(env, seg_id)
+    assert before.route_strategy == "motis_trip"
+    assert before.route_line_prefer == [200]
+    assert before.route_line_lost is False
+    calls = len(env.rail.calls)
+
+    resp = _put_line(env, seg_id, None)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"status": "ok", "route_status": "resolved"}
+    seg = _load(env, seg_id)
+    assert seg.route_line_prefer == []
+    assert seg.route_line_lost is False
+    assert seg.route_strategy == "motis_trip"
+    assert seg.route_polyline == before.route_polyline
+    assert json.loads(seg.route_polyline) == track
+    assert env.queued == []
+    assert len(env.rail.calls) == calls
+
+
+@pytest.mark.parametrize("strategy", ["straight", "coordinate_dijkstra"])
+def test_null_on_a_track_with_no_line_never_resolves(env, strategy):
+    seg_id = _resolved(env)
+    _choose(env, seg_id, "r200")
+    env.rail.strategy = strategy
+    _resolve(env, seg_id)
+    # The verdict flags the choice lost; clear the flag so the strategy
+    # alone has to keep the track.
+    _set(env, seg_id, route_line_lost=False)
+    before = _load(env, seg_id)
+
+    resp = _put_line(env, seg_id, None)
+    assert resp.status_code == 200, resp.text
+    seg = _load(env, seg_id)
+    assert seg.route_line_prefer == []
+    assert seg.route_line_lost is False
+    assert seg.route_strategy == strategy
+    assert seg.route_polyline == before.route_polyline
+    assert env.queued == []
+
+
 def test_null_on_a_great_circle_train_clears_the_fields(env):
     seg_id = _resolved(env)
     _choose(env, seg_id, "r200")
