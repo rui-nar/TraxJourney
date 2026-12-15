@@ -121,7 +121,7 @@ REVIEW.md defaults apply, with these additions:
 - **Accepted, not addressed** (owner, 2026-12-14): trains already drawn on the wrong line that carry a train number are reached by no sweep. They stay as drawn until their owner re-resolves them or picks a line.
 - **Concurrency.** The new endpoint triggers a resolve exactly as `resolve-route` does. It stamps `route_started_at`, so the existing token guard in `_resolve_route_job` decides between racing resolves. No new locking.
 - **Scale.**
-  - Lines are built from candidates strategies A and B already score, so there is no extra Dijkstra work. Labels add at most 3 store station lookups per resolve.
+  - Lines are built from candidates strategies A and B already score, so there is no extra Dijkstra work. Labels look stations up along each labelled line's own stretch (one local store lookup per 2 km sample). The bound is time: a resolve takes no more than 1 s longer than on main (measured +0.5 to 0.6 s on Paris Est → Strasbourg). Restated at the integrated review, 2026-12-15.
   - The payload grows by about 2 KB per segment that has lines. Most segments have none.
   - The store schema change rebuilds each region's store once on each box, at its next scheduled refresh.
 

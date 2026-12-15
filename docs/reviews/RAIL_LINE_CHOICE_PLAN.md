@@ -185,3 +185,24 @@ DELIVERY.md §5 point 3 (stored data, export format). No envelope questions. Tab
 ## Unit U3 review — round 2, 2026-12-15, reviewed at 68a6ab50 (fixes only)
 
 No findings; the unit review stops here. U3-R1-2's revisit trigger is met (key null on a motis_trip or strategy C segment now takes the 200 path); revisited with no new evidence, its scores are unchanged: still Defer — D10.
+
+## Integrated review — round 1, 2026-12-15, reviewed at 6a3344b4 (Fable reviewer, Opus triager)
+
+Envelope question: the plan's Scale envelope said labels add at most 3 station lookups per resolve; the code does one per 2 km sample of each labelled stretch. Answered by the orchestrator under the owner's silent-run delegation (recommended option): the envelope is restated as the time bound U2's acceptance measures (no more than 1 s over main; +0.5-0.6 s measured).
+
+Floor flag for the owner: I-R1-1 is F3 with a theoretical trigger, kept as a Guard rather than fixed.
+
+### I-R1-1 — A segment-dialog save silently drops the line choice when stored endpoints have more than 6 decimals
+- Location: api/segments.py:515-524; segment_dialog.dart:127-131, :366-369; project_segment_crud_mixin.dart:226-231
+- Trigger: Endpoints stored with more than 6 decimals; the user saves the dialog unchanged -> coordinates rounded to 6 decimals compare unequal -> choice cleared, default redrawn, no notice.
+- Scores: theoretical · silent-wrong · silent · cheap · S · local · inferred
+- Decision: Guard — D4
+- Guard: in update_segment, when coords_changed, route_line_prefer is non-empty and the largest endpoint change is under 1e-6 degrees, log a warning naming the segment and the delta; a test asserts it.
+
+### I-R1-2 — Lines are offered for the matched train's stops, but a chosen line is resolved between the segment's own endpoints
+- Location: api/segments.py:124-160, :974-977; src/services/overpass_service.py:474-476, :508-513
+- Trigger: A shape-less MOTIS match built the lines from the train's stops; the user picks a line -> PUT route-line resolves from the segment endpoints, which snap to other stations -> chosen ids missing -> default drawn with "could not be drawn".
+- Scores: plausible · wrong-visible · user-visible · cheap · S · local · verified
+- Decision: Defer — D10
+- Revisit when: a route-line save on a numbered segment without a matched track ends with route_line_lost true, or R1-4 or U3-R1-3 is taken up (decide the three together: which stops or params the route-line resolve uses).
+
