@@ -152,3 +152,7 @@ Owner, 2026-12-14: table approved as is; no fourth round.
 Outcomes (plan revised):
 - R3-1: fixed — applyResolvedSegment carries the four line fields; local prefer set on save; acceptance case added (U4 Scope, Do 5, acceptance).
 - R3-2: deferred.
+
+## Delivery decisions
+
+- 2026-12-15, U2 escalated (X2): on the December France data Paris Est -> Strasbourg has 5 distinct lines (LGV 437.5, via Metz 456.0 and 468.7, via Nancy 476.1 and 500.4 km). Decision 2 offered the two shortest alternatives, both via Metz; Decision 3 labelled the Nancy line "via Nancois-Tronville". R2-3's revisit trigger (a real leg with 4+ lines) is met. Orchestrator ruling under the owner's silent-run delegation, for the owner to confirm: labels use the named station that the most route relations stop at (new `station.routes`, schema 5 still unreleased); alternatives are deduplicated by their label against the default line before the 2 shortest are kept. Measured route counts (France store): Strasbourg 87, Metz 48, Nancy 42, Champagne-Ardenne TGV 32, Lorraine TGV 16, Sarrebourg 14, Lutzelbourg 8, Nancois-Tronville 4. Plan Decisions 2, 3, 4, Conventions (station names) and U2's acceptance revised. Re-split: fix unit U2b on Opus, on top of U2's work, scope widened to the store files.
